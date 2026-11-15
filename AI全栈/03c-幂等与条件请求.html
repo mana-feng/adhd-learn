@@ -1,0 +1,875 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03c · 幂等与条件请求：让「重试」变成安全动作 · AI 全栈</title>
+<script>(function(){var t=localStorage.getItem('recsys-theme');
+if(t)document.documentElement.setAttribute('data-theme',t);})();</script><style>
+@font-face{font-family:"CodeCJK";
+ src:url("../assets/code-cjk-mono.woff2") format("woff2");
+ font-weight:400;font-style:normal;font-display:swap;}
+
+:root{
+/* ⭐ 字号阶梯：正文 = 1em（body 18px）。其余一律从这几档取，
+   不要再写 .92 / .94 / .95 这种随手值 —— body 18px 下它们相差不到 0.5px，
+   分不出来，只会让后来的人不知道该抄哪一个。 */
+  --fs-xs:.8em;    /* 角标、方向标签 */
+  --fs-sm:.88em;   /* 代码、图注、注解 */
+  --fs-md:.93em;   /* 略小于正文：表格、面板、目录 —— 站内最常用 */
+  --fs-lg:1.14em;  /* h3 */
+  --fs-xl:1.42em;  /* h2 */
+  --fs-2xl:1.9em;  /* h1 */
+--bg:#faf9f6;--fg:#2a2a33;--muted:#6b6b76;--card:#fff;--border:#e6e2d9;
+ --accent:#e8590c;--accent-soft:#fff0e6;--link:#0b6bcb;--quote-bg:#f4f1ea;
+ --code-bg:#282923;--done:#2f9e44;--danger:#c92a2a;--shadow:0 1px 3px rgba(0,0,0,.07)}
+[data-theme="dark"]{--bg:#191a1f;--fg:#e6e4de;--muted:#9a99a2;--card:#22232a;
+ --border:#33343d;--accent:#ff8a3d;--accent-soft:#33261c;--link:#6cb2ff;
+ --quote-bg:#24252c;--done:#51cf66;--danger:#ff6b6b;--shadow:0 1px 3px rgba(0,0,0,.4)}
+@media(prefers-color-scheme:dark){:root:not([data-theme="light"]){
+ --bg:#191a1f;--fg:#e6e4de;--muted:#9a99a2;--card:#22232a;--border:#33343d;
+ --accent:#ff8a3d;--accent-soft:#33261c;--link:#6cb2ff;--quote-bg:#24252c;
+ --done:#51cf66;--danger:#ff6b6b;--shadow:0 1px 3px rgba(0,0,0,.4)}}
+*{box-sizing:border-box}html{scroll-behavior:smooth}
+</style>
+<link rel="stylesheet" href="../assets/reading/lesson-body-base.css">
+<style>
+#scrollbar{position:fixed;top:0;left:0;height:4px;background:var(--accent);width:0;z-index:99}
+header.site{position:sticky;top:0;background:var(--bg);border-bottom:1px solid var(--border);
+ z-index:50;padding:0 16px;opacity:.98}
+header.site .inner{max-width:880px;margin:0 auto;display:flex;align-items:center;gap:10px;
+ height:52px;font-size:14px}
+header.site a{color:var(--fg);text-decoration:none;white-space:nowrap}
+header.site a:hover{color:var(--accent)}
+header.site .title{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+ color:var(--muted);text-align:center}
+header.site button{background:none;border:1px solid var(--border);border-radius:8px;
+ color:var(--fg);cursor:pointer;padding:4px 10px;font-size:14px}
+header.site button:hover{border-color:var(--accent)}
+header.site button.done{background:var(--done);color:#fff;border-color:var(--done)}
+</style>
+<link rel="stylesheet" href="../assets/reading/lesson-prose-base.css">
+<style>
+blockquote{margin:1.2em 0;padding:12px 18px;background:var(--quote-bg);
+ border-left:4px solid var(--accent);border-radius:0 10px 10px 0}
+blockquote p{margin:.4em 0}
+ul,ol{padding-left:1.5em}li{margin:.35em 0}
+</style>
+<link rel="stylesheet" href="../assets/reading/lesson-table-base.css">
+<style>
+code{font-family:"CodeCJK","Sarasa Mono SC","Cascadia Mono","JetBrains Mono",Consolas,NSimSun,monospace;
+ font-size:var(--fs-sm);background:var(--quote-bg);padding:2px 6px;border-radius:5px}
+pre{background:var(--code-bg);border-radius:12px;padding:16px 18px;overflow-x:auto;
+ line-height:1.6;box-shadow:var(--shadow)}
+pre code{background:none;padding:0;color:#f8f8f2;font-size:var(--fs-sm)}
+.codehilite{background:var(--code-bg);border-radius:12px;overflow-x:auto;margin:1.2em 0}
+.codehilite pre{margin:0;background:none;box-shadow:none}
+details{background:var(--card);border:1px solid var(--border);border-radius:12px;
+ padding:12px 18px;margin:1.2em 0;box-shadow:var(--shadow)}
+details summary{cursor:pointer;font-weight:600;color:var(--accent)}
+details[open] summary{margin-bottom:.6em}
+.toc-box{background:var(--card);border:1px solid var(--border);border-radius:12px;
+ padding:10px 18px;margin:1.4em 0;font-size:var(--fs-md)}
+.toc-box summary{cursor:pointer;font-weight:600;color:var(--muted)}
+.toc-box ul{margin:.5em 0;padding-left:1.3em}.toc-box a{text-decoration:none}
+.pagenav{display:flex;gap:14px;margin-top:50px}
+.pagenav a{flex:1;padding:16px 18px;background:var(--card);border:1px solid var(--border);
+ border-radius:14px;text-decoration:none;color:var(--fg);box-shadow:var(--shadow)}
+.pagenav a:hover{border-color:var(--accent)}
+.pagenav .dir{font-size:var(--fs-xs);color:var(--muted)}.pagenav .next{text-align:right}
+.donebar{margin-top:36px;text-align:center}
+.donebar button{font-size:1.05em;padding:12px 34px;border-radius:999px;cursor:pointer;
+ border:2px solid var(--accent);background:var(--accent-soft);color:var(--fg);font-weight:600}
+.donebar button.done{background:var(--done);border-color:var(--done);color:#fff}
+.donebar .hint{font-size:var(--fs-sm);color:var(--muted);margin-top:8px}
+.srcbox{background:var(--card);border:1px solid var(--border);border-left:5px solid var(--accent);
+ border-radius:0 14px 14px 0;padding:16px 20px;margin:0 0 26px;box-shadow:var(--shadow);font-size:var(--fs-md)}
+.srcbox .tag{display:inline-block;background:var(--accent);color:#fff;font-size:var(--fs-xs);
+ padding:2px 10px;border-radius:99px;margin-bottom:8px;font-weight:600}
+.srcbox dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:4px 12px}
+.srcbox dt{color:var(--muted);white-space:nowrap}
+.srcbox dd{margin:0;word-break:break-all}
+.srcbox .warn{margin-top:10px;color:var(--muted);font-size:var(--fs-md);border-top:1px dashed var(--border);padding-top:8px}
+/* ── ASCII 边框图的替代组件 ──────────────────────────────────
+   站里原来用 ┌─┐│└─┘ 画方框。那玩意在窄屏上必然折行错位（中位宽 53 字符、
+   19 处超过 60），而且等宽字体下中英混排本来就对不齐 —— 看着永远是歪的。
+   下面三个组件覆盖了 71 处边框图里的绝大多数形态，全部：
+     · 只用 CSS 变量取色 → 自动跟随深浅色主题
+     · 不设固定宽度 → 任何屏宽都不溢出
+     · 窄屏自动改成单列堆叠                                       */
+
+/* ① 堆叠面板：原「一个大框 + ├──┤ 横隔成几段」 */
+.panels{margin:20px 0;border:1px solid var(--border);border-radius:12px;
+ overflow:hidden;background:var(--card);box-shadow:var(--shadow)}
+.panels .panel{padding:15px 18px;border-top:1px solid var(--border)}
+.panels .panel:first-child{border-top:0}
+.panels .ph{font-weight:700;color:var(--accent);line-height:1.55;margin-bottom:9px}
+.panels .pl{margin:0;padding:0;list-style:none}
+.panels .pl li{position:relative;padding:3px 0 3px 15px;line-height:1.7;font-size:var(--fs-md)}
+.panels .pl li::before{content:"";position:absolute;left:2px;top:.88em;width:5px;height:5px;
+ border-radius:50%;background:var(--accent);opacity:.45}
+.panels .pl b{color:var(--fg);font-weight:600}
+.panels .pt{margin-top:10px;background:var(--accent-soft);color:var(--accent);
+ border-radius:7px;padding:8px 11px;font-size:var(--fs-md);line-height:1.6}
+
+/* ② 单框卡片：原「一个方框，里面几行」 */
+.framecard{margin:18px 0;border:1px solid var(--border);border-radius:12px;
+ padding:15px 18px;background:var(--card);box-shadow:var(--shadow)}
+.framecard .fh{font-weight:700;color:var(--accent);margin-bottom:9px;line-height:1.55}
+.framecard ul{margin:0;padding:0;list-style:none}
+.framecard li{position:relative;padding:3px 0 3px 15px;line-height:1.7;font-size:var(--fs-md)}
+.framecard li::before{content:"";position:absolute;left:2px;top:.88em;width:5px;height:5px;
+ border-radius:50%;background:var(--accent);opacity:.45}
+.framecard .fnote{margin-top:10px;color:var(--muted);font-size:var(--fs-sm);line-height:1.6;
+ border-top:1px dashed var(--border);padding-top:8px}
+
+/* ③ 流程链：原「几个方框用 → 或 ↓ 串起来」。宽屏横排，窄屏自动竖排 */
+.flowchain{display:flex;flex-wrap:wrap;align-items:stretch;gap:0;margin:18px 0}
+.flowchain .fstep{flex:1 1 150px;min-width:0;border:1px solid var(--border);border-radius:10px;
+ background:var(--card);padding:11px 13px;font-size:var(--fs-md);line-height:1.55}
+.flowchain .fstep b{display:block;color:var(--accent);margin-bottom:3px}
+.flowchain .fstep span{color:var(--muted);font-size:var(--fs-md)}
+.flowchain .farrow{flex:0 0 auto;display:flex;align-items:center;justify-content:center;
+ padding:0 9px;color:var(--accent);font-size:var(--fs-lg);opacity:.75}
+@media(max-width:600px){
+ .flowchain{flex-direction:column}
+ .flowchain .fstep{flex:1 1 auto}
+ .flowchain .farrow{padding:5px 0;transform:rotate(90deg)}
+}
+
+/* 图例样式提到基础样式里：原本由 insert_figs 按需注入，但现在正文里也会
+   手写内联 SVG（把拓扑类字符画换掉），那些文件不一定被 insert_figs 碰过。
+   insert_figs 里有 `if "figure.dia{" not in c` 的判断，所以不会重复注入。 */
+figure.dia{margin:22px 0;padding:0}
+figure.dia svg{display:block;width:100%;height:auto;max-width:760px;margin:0 auto}
+figure.dia figcaption{text-align:center;color:var(--muted);font-size:var(--fs-sm);
+ margin-top:8px;line-height:1.6}
+figure.dia .dia-t{font-family:"PingFang SC","Microsoft YaHei",system-ui,sans-serif}
+/* 手机端不要把一整张信息图压成几像素的字。图在自己的容器内横向滑动，
+   正文仍保持正常宽度；800px 覆盖当前图集中最大的 viewBox 宽度。 */
+@media(max-width:640px){
+/* ⭐ 块公式也要能自己横向滚动：pre/表格/图都有兜底，只有它没有 —— 一条长公式会把整页撑出横向滚动条 */
+.katex-display{overflow-x:auto;overflow-y:hidden;padding:2px 0 6px}
+figure.dia{max-width:100%;overflow-x:auto;overflow-y:hidden;padding:0 0 8px;
+ -webkit-overflow-scrolling:touch;overscroll-behavior-x:contain}
+figure.dia::before{content:"图较宽，可左右滑动查看完整内容";display:block;width:max-content;
+ margin:0 0 8px;padding:4px 8px;border-radius:999px;color:var(--muted);font-size:var(--fs-xs);
+ background:var(--quote-bg);letter-spacing:.01em}
+figure.dia svg{width:800px;min-width:800px;max-width:none;margin:0}
+}
+
+.dia-lead{color:var(--muted);font-size:var(--fs-md);margin:14px 0 -6px;line-height:1.65}
+.dia-note{color:var(--muted);font-size:var(--fs-sm);margin:-8px 0 16px;line-height:1.65}
+
+.gapmap{margin:18px 0}
+.gapmap .lead{color:var(--muted);font-size:var(--fs-md);margin-bottom:14px}
+.gaprow{display:grid;grid-template-columns:minmax(120px,1.1fr) minmax(150px,1.5fr) minmax(160px,1.6fr);
+ gap:0;align-items:stretch;border:1px solid var(--border);border-radius:14px;overflow:hidden;
+ margin-bottom:10px;background:var(--card);box-shadow:var(--shadow)}
+.gaprow>div{padding:13px 16px;display:flex;align-items:center;font-size:var(--fs-md);line-height:1.5}
+.gaprow .who{font-weight:700;background:var(--code-bg);color:#f8f8f2;border-right:1px solid var(--border)}
+.gaprow .has{color:var(--fg);border-right:1px dashed var(--border)}
+.gaprow .miss{color:var(--danger,#e5534b);font-weight:600}
+.gaprow .miss::before{content:"缺 ";opacity:.65;font-weight:400}
+.gapdown{text-align:center;font-size:1.6em;color:var(--accent);margin:4px 0 10px;line-height:1}
+.gapfill{border:2px solid var(--accent);border-radius:16px;padding:18px 20px;background:var(--card);
+ box-shadow:var(--shadow)}
+.gapfill b{color:var(--accent);display:block;margin-bottom:10px;font-size:1.05em}
+.gapfill ul{margin:0;padding-left:1.1em;columns:2;column-gap:26px}
+.gapfill li{margin:.28em 0;font-size:var(--fs-md);break-inside:avoid}
+@media(max-width:640px){
+ .gaprow{grid-template-columns:1fr}
+ .gaprow .who{border-right:none;border-bottom:1px solid var(--border)}
+ .gaprow .has{border-right:none;border-bottom:1px dashed var(--border)}
+ .gapfill ul{columns:1}
+}
+::selection{background:var(--accent);color:#fff}
+@media(max-width:640px){body{font-size:16px}header.site .prevnext{display:none}}
+
+pre { line-height: 125%; }
+td.linenos .normal { color: inherit; background-color: transparent; padding-left: 5px; padding-right: 5px; }
+span.linenos { color: inherit; background-color: transparent; padding-left: 5px; padding-right: 5px; }
+td.linenos .special { color: #000000; background-color: #ffffc0; padding-left: 5px; padding-right: 5px; }
+span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 5px; padding-right: 5px; }
+.codehilite .hll { background-color: #49483e }
+.codehilite { background: #272822; color: #F8F8F2 }
+.codehilite .c { color: #959077 } /* Comment */
+.codehilite .err { color: #ED007E; background-color: #1E0010 } /* Error */
+.codehilite .esc { color: #F8F8F2 } /* Escape */
+.codehilite .g { color: #F8F8F2 } /* Generic */
+.codehilite .k { color: #66D9EF } /* Keyword */
+.codehilite .l { color: #AE81FF } /* Literal */
+.codehilite .n { color: #F8F8F2 } /* Name */
+.codehilite .o { color: #FF4689 } /* Operator */
+.codehilite .x { color: #F8F8F2 } /* Other */
+.codehilite .p { color: #F8F8F2 } /* Punctuation */
+.codehilite .ch { color: #959077 } /* Comment.Hashbang */
+.codehilite .cm { color: #959077 } /* Comment.Multiline */
+.codehilite .cp { color: #959077 } /* Comment.Preproc */
+.codehilite .cpf { color: #959077 } /* Comment.PreprocFile */
+.codehilite .c1 { color: #959077 } /* Comment.Single */
+.codehilite .cs { color: #959077 } /* Comment.Special */
+.codehilite .gd { color: #FF4689 } /* Generic.Deleted */
+.codehilite .ge { color: #F8F8F2; font-style: italic } /* Generic.Emph */
+.codehilite .ges { color: #F8F8F2; font-weight: bold; font-style: italic } /* Generic.EmphStrong */
+.codehilite .gr { color: #FF4689 } /* Generic.Error */
+.codehilite .gh { color: #F8F8F2 } /* Generic.Heading */
+.codehilite .gi { color: #A6E22E } /* Generic.Inserted */
+.codehilite .go { color: #66D9EF } /* Generic.Output */
+.codehilite .gp { color: #FF4689; font-weight: bold } /* Generic.Prompt */
+.codehilite .gs { color: #F8F8F2; font-weight: bold } /* Generic.Strong */
+.codehilite .gu { color: #959077 } /* Generic.Subheading */
+.codehilite .gt { color: #66D9EF } /* Generic.Traceback */
+.codehilite .kc { color: #66D9EF } /* Keyword.Constant */
+.codehilite .kd { color: #66D9EF } /* Keyword.Declaration */
+.codehilite .kn { color: #FF4689 } /* Keyword.Namespace */
+.codehilite .kp { color: #66D9EF } /* Keyword.Pseudo */
+.codehilite .kr { color: #66D9EF } /* Keyword.Reserved */
+.codehilite .kt { color: #66D9EF } /* Keyword.Type */
+.codehilite .ld { color: #E6DB74 } /* Literal.Date */
+.codehilite .m { color: #AE81FF } /* Literal.Number */
+.codehilite .s { color: #E6DB74 } /* Literal.String */
+.codehilite .na { color: #A6E22E } /* Name.Attribute */
+.codehilite .nb { color: #A6E22E } /* Name.Builtin */
+.codehilite .nc { color: #A6E22E } /* Name.Class */
+.codehilite .no { color: #66D9EF } /* Name.Constant */
+.codehilite .nd { color: #A6E22E } /* Name.Decorator */
+.codehilite .ni { color: #F8F8F2 } /* Name.Entity */
+.codehilite .ne { color: #A6E22E } /* Name.Exception */
+.codehilite .nf { color: #A6E22E } /* Name.Function */
+.codehilite .nl { color: #F8F8F2 } /* Name.Label */
+.codehilite .nn { color: #F8F8F2 } /* Name.Namespace */
+.codehilite .nx { color: #A6E22E } /* Name.Other */
+.codehilite .py { color: #F8F8F2 } /* Name.Property */
+.codehilite .nt { color: #FF4689 } /* Name.Tag */
+.codehilite .nv { color: #F8F8F2 } /* Name.Variable */
+.codehilite .ow { color: #FF4689 } /* Operator.Word */
+.codehilite .pm { color: #F8F8F2 } /* Punctuation.Marker */
+.codehilite .w { color: #F8F8F2 } /* Text.Whitespace */
+.codehilite .mb { color: #AE81FF } /* Literal.Number.Bin */
+.codehilite .mf { color: #AE81FF } /* Literal.Number.Float */
+.codehilite .mh { color: #AE81FF } /* Literal.Number.Hex */
+.codehilite .mi { color: #AE81FF } /* Literal.Number.Integer */
+.codehilite .mo { color: #AE81FF } /* Literal.Number.Oct */
+.codehilite .sa { color: #E6DB74 } /* Literal.String.Affix */
+.codehilite .sb { color: #E6DB74 } /* Literal.String.Backtick */
+.codehilite .sc { color: #E6DB74 } /* Literal.String.Char */
+.codehilite .dl { color: #E6DB74 } /* Literal.String.Delimiter */
+.codehilite .sd { color: #E6DB74 } /* Literal.String.Doc */
+.codehilite .s2 { color: #E6DB74 } /* Literal.String.Double */
+.codehilite .se { color: #AE81FF } /* Literal.String.Escape */
+.codehilite .sh { color: #E6DB74 } /* Literal.String.Heredoc */
+.codehilite .si { color: #E6DB74 } /* Literal.String.Interpol */
+.codehilite .sx { color: #E6DB74 } /* Literal.String.Other */
+.codehilite .sr { color: #E6DB74 } /* Literal.String.Regex */
+.codehilite .s1 { color: #E6DB74 } /* Literal.String.Single */
+.codehilite .ss { color: #E6DB74 } /* Literal.String.Symbol */
+.codehilite .bp { color: #A6E22E } /* Name.Builtin.Pseudo */
+.codehilite .fm { color: #A6E22E } /* Name.Function.Magic */
+.codehilite .vc { color: #F8F8F2 } /* Name.Variable.Class */
+.codehilite .vg { color: #F8F8F2 } /* Name.Variable.Global */
+.codehilite .vi { color: #F8F8F2 } /* Name.Variable.Instance */
+.codehilite .vm { color: #F8F8F2 } /* Name.Variable.Magic */
+.codehilite .il { color: #AE81FF } /* Literal.Number.Integer.Long */</style><link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<script defer src="../assets/vendor/katex/katex.min.js"></script>
+<script defer src="../assets/vendor/katex/contrib/auto-render.min.js"
+ onload="renderMathInElement(document.body,{delimiters:[{left:'$$',right:'$$',display:true},{left:'$',right:'$',display:false}],throwOnError:false});"></script><link rel="stylesheet" href="../assets/magazine-reading-v1.css">
+<link rel="stylesheet" href="../assets/magazine-rollout/ai-fullstack/remaining.css">
+</head><body class="polish-ai-fullstack-reading" data-magazine-reading="v1" data-magazine-module="ai-fullstack" data-magazine-kind="math-code" data-magazine-scope="remaining-v1">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a href="../index.html">🏠 总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03c · 幂等与条件请求</span>
+  <span class="prevnext"><a href="03b-接口的形状.html">←</a>
+  <a href="04-调用层.html">→</a></span>
+  <button class="js-done-btn">☐ 打卡</button>
+  <button id="themeToggle" title="切换深浅色">🌗</button>
+</div></header>
+<main class="mg-main">
+<header class="mg-cover mg-remaining-cover" data-mg-authored="M14-remaining-03c" data-mg-layout="math"><div class="mg-cover-copy"><p class="mg-kicker">AI全栈 / 03c</p><p class="mg-question">重发一次请求，会不会多做一次业务动作？</p><p class="mg-dek">幂等、安全和响应相同是不同判断；条件请求还要处理并发版本。</p><p class="mg-outcome">能按动作选择幂等键、缓存验证或版本前置条件。</p><p class="mg-route-note"><a href="#idempotency-key">看幂等键的边界</a></p></div></header>
+<span class="mg-reading-start" id="mg-ai-fullstack-03c-reading-start"></span>
+<noscript><p class="polish-noscript" role="note">正文和导航链接仍可阅读；打卡、主题切换与代码、图解工具需要 JavaScript。</p></noscript><details class="toc-box"><summary>📑 本页目录（点开跳转）</summary><div class="toc">
+<ul>
+<li><a href="#_1">🎯 一句话</a></li>
+<li><a href="#ai">🧩 一、为什么这一章在 AI 板块里</a></li>
+<li><a href="#_2">🧩 二、幂等 ≠ 安全 ≠ 相同响应</a></li>
+<li><a href="#idempotency-key">🧩 三、Idempotency-Key：服务端拿到这个头之后</a></li>
+<li><a href="#304">🧱 四、条件请求：那个 304 是怎么来的</a></li>
+<li><a href="#if-match-http">🔍 五、If-Match 就是 HTTP 层的乐观锁</a></li>
+<li><a href="#_3">📋 六、把三件事拼起来</a></li>
+<li><a href="#_4">🔄 换个栈怎么对应</a></li>
+<li><a href="#_5">🔗 这一章连到哪里</a></li>
+<li><a href="#_6">✅ 检查点</a></li>
+<li><a href="#_7">本节回顾</a></li>
+</ul>
+</div>
+</details>
+<h1 id="03c">03c · 幂等与条件请求：让「重试」变成安全动作</h1>
+<p>⏱ <strong>66 分钟</strong> ｜ ⭐ <strong>在别的系统里重试是优化，在 AI 应用里它是默认会发生的事</strong></p>
+<hr />
+<h2 id="_1">🎯 一句话</h2>
+<p><strong>你的接口迟早会收到同一个请求的第二份拷贝 —— 问题不是「怎么不让它发生」，是「它发生时账上会不会多一笔」。</strong>
+三样东西解决它：<code>Idempotency-Key</code>（同一次意图只执行一次）、<code>ETag</code>（没变就别再传一遍）、<code>If-Match</code>（别无声覆盖别人的修改）。</p>
+<hr />
+<h2 id="ai">🧩 一、为什么这一章在 AI 板块里</h2>
+<p>普通 Web 教程把幂等放在「进阶话题」。<strong>在这里它是基础题</strong>，因为本板块自己就在三处<strong>制造</strong>重复请求：</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>哪一章</th>
+<th>它做了什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="04-调用层.html">04 · 调用层</a></td>
+<td>重试白名单让 <code>429</code> / <code>5xx</code> / 超时<strong>自动重发</strong>，而读取超时是<strong>几十秒</strong>量级。⚠️ 那张表的原话：「读取超时要小心，上游可能已在生成，重试 = 付两次钱」</td>
+</tr>
+<tr>
+<td><a href="10-把流式接到界面上.html">10 · 把流式接到界面上</a></td>
+<td>第七节：⚠️ <strong>前端自动重发 = 一次真金白银的新调用</strong>；结论是「一定要自动重试，就必须配合幂等键」</td>
+</tr>
+<tr>
+<td><a href="11-长任务与队列.html">11 · 长任务与队列</a></td>
+<td>第四节开头：任务被执行两次不是「可能」，是「<strong>一定</strong>」</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p>⭐ <strong>根问题只有一句</strong>：出错时客户端<strong>分不出「没做成」和「做成了但回复没送到」</strong> —— 两者在它眼里都只是一个超时。
+它只能二选一：不重试（可能丢单）或重试（可能重复）。<strong>服务端要给同一意图一个可查询、可核对的结果，减少重复副作用。</strong></p>
+</blockquote>
+<p>💀 一个没有幂等保护的 <code>POST /charges</code>：上游生成慢触发 04 章那条自动重试，而上游<strong>其实已经在生成</strong> —— 同一业务意图可能变成两次扣费或生成，⚠️ <strong>全程不报错</strong>，日志里是两条漂亮的 200。</p>
+<hr />
+<h2 id="_2" data-mg-stop>🧩 二、幂等 ≠ 安全 ≠ 相同响应</h2>
+<p>安全（safe）表示客户端没有请求改变资源状态；幂等（idempotent）表示重复相同请求的<strong>预期效果</strong>与一次相同。日志等附带记录可以改变，响应也可以不同。依据 <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-9.2.1">RFC 9110 §9.2.1–2</a>。</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>方法</th>
+<th>安全</th>
+<th>幂等</th>
+<th>备注</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code> / <code>HEAD</code></td>
+<td>✅</td>
+<td>✅</td>
+<td>安全的一定幂等，反过来不成立</td>
+</tr>
+<tr>
+<td><code>PUT</code></td>
+<td>❌</td>
+<td>✅</td>
+<td>⭐ 「把它<strong>替换成</strong>这个样子」</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td>❌</td>
+<td>✅</td>
+<td>⚠️ 第一次 <code>204</code>、第二次 <code>404</code>，<strong>响应不同，它仍然幂等</strong></td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td>❌</td>
+<td>❌</td>
+<td>「再来一件」</td>
+</tr>
+<tr>
+<td><code>PATCH</code></td>
+<td>❌</td>
+<td><strong>看实现</strong></td>
+<td>见下</td>
+</tr>
+</tbody>
+</table></div>
+<p>⚠️ 第三行最常被答错：幂等说的是<strong>状态</strong> —— 两次之后那东西都没了，状态一致，变的只是响应。</p>
+<blockquote>
+<p>⭐ <strong><code>PATCH</code> 幂不幂等全看这条判据</strong>：<strong>「绝对」的操作幂等，「相对」的不幂等。</strong>
+<code>{"title": "新标题"}</code>（赋值）幂等；<code>{"views": "+1"}</code>（增量）不幂等。同理 <code>balance = 70</code> 幂等，<code>balance -= 30</code> 不幂等。</p>
+</blockquote>
+<p>⚠️⚠️ <strong>幂等是你实现出来的协议承诺，不是写了 <code>PUT</code> 就自动有的。</strong> 把 <code>PUT</code> 实现成「往列表里追加一条」照样不幂等 —— 只是它<strong>违反了所有人对 <code>PUT</code> 的预期</strong>，而客户端、代理、重试库全都按那个预期在行动。</p>
+<p>⭐ 这一节兑现的是一张欠条：<a href="04-调用层.html">04</a> 的重试白名单和 <a href="11-长任务与队列.html">11</a> 的死信规则都在讲「<strong>哪些错</strong>该重试」，<strong>没人讲过「哪些请求经得起被重试」</strong>。</p>
+<hr />
+<h2 id="idempotency-key" data-mg-stop>🧩 三、<code>Idempotency-Key</code>：服务端拿到这个头之后</h2>
+<p><a href="11-长任务与队列.html">第 11 章</a>演示了队列消费怎样用稳定任务号和同库事务去重。这一节把边界移到 HTTP 接口。客户端重发同一次业务意图时，接口要识别原操作，并返回它的状态或可重放结果。</p>
+<p>⭐ <strong>客户端传键和服务端算键，差在「谁来判断这是不是同一次意图」</strong>：</p>
+<blockquote>
+<p>同一个用户<strong>故意</strong>用完全相同的参数下两单（买两份一样的、把同一份文档再总结一版）——
+服务端算出的键<strong>一模一样</strong>，第二次被当成重试<strong>吞掉了</strong>。⚠️ 用户没收到任何错，只是东西没出现。</p>
+</blockquote>
+<p><strong>在发起业务操作时生成一次键，重试时复用。</strong>随机生成的 <code>uuid4()</code> 可以作键。每次重发都生成新键，服务端就无法把它关联到原操作。</p>
+<p>服务端要回答四个问题：</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>问题</th>
+<th>答案</th>
+<th>为什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>① 同键、<strong>不同 body</strong></td>
+<td><strong>409</strong>，绝不执行</td>
+<td>⭐ <code>422</code> 说的是「<strong>请求本身有毛病</strong>」，可这里 body 完全合法 —— 毛病在「它和这个键先前绑的那份对不上」，那是<strong>请求与当前状态的冲突</strong></td>
+</tr>
+<tr>
+<td>② <strong>并发</strong>同键</td>
+<td><strong>409</strong>，⚠️ <strong>不要挂着等</strong></td>
+<td>靠唯一约束抢占：插得进去的干活，撞约束的知道有人在干。挂着等意味着两条连接被占几十秒，就是 <a href="06-关系数据库.html">06 章</a>那个「持有时长才是瓶颈」</td>
+</tr>
+<tr>
+<td>③ 同键、同 body</td>
+<td>⭐ <strong>重放第一次的响应</strong></td>
+<td>见下</td>
+</tr>
+<tr>
+<td>④ 键存多久</td>
+<td>由「<strong>客户端最长的重试窗口</strong>」定</td>
+<td>前端手动重试、11 章的退避（<code>MAX_ATTEMPTS = 5</code> 封顶 60 秒）都是分钟级，跨天跑的补偿脚本是天级。🗓️ 常见 24 小时量级，⚠️ <strong>这个数必须写进 API 文档</strong>，客户端才知道超过多久重试就不再安全</td>
+</tr>
+</tbody>
+</table></div>
+<style>#polish-ai-fullstack-idempotency-retry::before{content:"图解 · 可放大阅读";width:auto;white-space:normal}</style>
+<figure class="dia" id="polish-ai-fullstack-idempotency-retry" data-polish-native="V02"><svg style="display:block;width:100%;min-width:0;max-width:360px;height:auto;margin-inline:auto" xmlns="http://www.w3.org/2000/svg" width="360" height="774" viewBox="0 0 360 774" role="img" aria-labelledby="v02-ai-fullstack-idempotency-retry-title v02-ai-fullstack-idempotency-retry-desc" xml:lang="zh-CN">
+<title id="v02-ai-fullstack-idempotency-retry-title">同一意图重试：何时执行，何时重放</title>
+<desc id="v02-ai-fullstack-idempotency-retry-desc">先鉴权确定租户，再用租户与幂等键查询记录。没有记录时原子抢占；已有记录且请求体不同则拒绝，处理中不重复执行，已完成则重放结果。这是本章示例协议，不能保证远程上游恰好执行一次。</desc>
+<style>#polish-ai-fullstack-idempotency-retry svg text{font-family:"Microsoft YaHei","PingFang SC","Noto Sans CJK SC",sans-serif} @media (forced-colors:active){#polish-ai-fullstack-idempotency-retry svg text{fill:CanvasText} #polish-ai-fullstack-idempotency-retry svg rect{fill:Canvas;stroke:CanvasText} #polish-ai-fullstack-idempotency-retry svg path,#polish-ai-fullstack-idempotency-retry svg line{stroke:CanvasText}}</style>
+<rect x="1" y="1" width="358" height="772" rx="16" fill="#ffffff" stroke="#c8d0db"/>
+<text x="20" y="35" font-size="24" font-weight="700" fill="#253047">同一意图重试</text><text x="20" y="66" font-size="24" font-weight="700" fill="#253047">何时执行，何时重放</text><text x="20" y="110" font-size="18" font-weight="400" fill="#253047">先鉴权，再查（租户，键）</text><text x="20" y="137" font-size="18" font-weight="400" fill="#253047">同一次意图，重试沿用同一键</text><rect x="20" y="165" width="320" height="104" rx="12" fill="#eef7f4" stroke="#0f665e" stroke-width="1.5"/><text x="34" y="194" font-size="19" font-weight="700" fill="#0f665e">① 尚无记录 → 原子抢占</text><text x="34" y="222" font-size="18" font-weight="400" fill="#253047">只有成功认领者执行业务</text><text x="34" y="249" font-size="18" font-weight="400" fill="#253047">保存结果，标记为已完成</text><rect x="20" y="287" width="320" height="104" rx="12" fill="#fff5e9" stroke="#8b4518" stroke-width="1.5" stroke-dasharray="6 4"/><text x="34" y="316" font-size="19" font-weight="700" fill="#8b4518">② 已有记录，请求体不同</text><text x="34" y="344" font-size="18" font-weight="400" fill="#253047">拒绝复用：本章示例返回 409</text><text x="34" y="371" font-size="18" font-weight="400" fill="#253047">不执行新的业务操作</text><rect x="20" y="409" width="320" height="104" rx="12" fill="#fff5e9" stroke="#8b4518" stroke-width="1.5" stroke-dasharray="6 4"/><text x="34" y="438" font-size="19" font-weight="700" fill="#8b4518">③ 已有记录，仍在处理中</text><text x="34" y="466" font-size="18" font-weight="400" fill="#253047">返回处理中：本章示例为 409</text><text x="34" y="493" font-size="18" font-weight="400" fill="#253047">按协议稍后查询或重试</text><rect x="20" y="531" width="320" height="104" rx="12" fill="#eef7f4" stroke="#0f665e" stroke-width="1.5"/><text x="34" y="560" font-size="19" font-weight="700" fill="#0f665e">④ 已有记录，处理已完成</text><text x="34" y="588" font-size="18" font-weight="400" fill="#253047">同键、同请求体 → 重放结果</text><text x="34" y="615" font-size="18" font-weight="400" fill="#253047">重放不是再下一个新订单</text><text x="20" y="680" font-size="17" font-weight="400" fill="#253047">四项是互斥情况，不是四个步骤。</text><text x="20" y="707" font-size="17" font-weight="400" fill="#253047">到期、崩溃与上游副作用</text><text x="20" y="734" font-size="17" font-weight="400" fill="#253047">需要额外的恢复和对账设计。</text>
+</svg>
+<figcaption>同一租户和幂等键下，四项是互斥情况。只有首次原子认领成功者执行业务；完成后重放结果。图中 409 是本章协议选择。 <a href="../assets/polish-ai-fullstack-figures/idempotency-retry.svg">单独打开图解</a></figcaption></figure>
+<p class="dia-note">认领后、完成记录前崩溃，会留下 <code>in_progress</code>。下面的教学实现未包含租约、恢复或外部副作用对账；不能仅在 TTL 到期后无条件再调用收费上游。需要保留同一业务意图，核对实际结果，再决定恢复或补偿。</p>
+
+<p>⭐ <strong>③ 是它和「只是去重」的分界线。</strong> 11 章那段返回的是 <code>'skipped'</code>，<strong>在队列侧够用</strong>（投递方不关心结果）；接口侧不行：</p>
+<blockquote>
+<p><strong>客户端之所以重试，恰恰是因为它没收到第一次的响应。</strong>
+你回它一句「这个做过了」，它拿不到订单号、拿不到 job id、拿不到那段结果 —— <strong>等于失败</strong>。</p>
+</blockquote>
+<p>服务端可以保存首次操作的状态码和业务结果，重放时给出同一个订单号。正文可能包含用户信息，留存按<a href="../数据这一关/19-隐私脱敏与留存.html">数据留存规则</a>设计。正在生成的流可能还没有完整结果可重放。响应头发出后也无法改状态码（<a href="05-流式输出.html">第 05 章</a>）。可把创建任务或预留预算与读取结果分开。先用幂等键创建，拿到任务号后再查状态或接收流。</p>
+<p>⭐ <strong>键要有业务作用域。</strong>本例只演示一个订单操作，用 <code>(tenant_id, key)</code> 作主键。真实服务要按租户、操作以及需要的用户边界限定键，每次请求与重放都重新核验访问权。租户范围来自已认证身份与服务端授权关系，幂等键本身不授予访问权。见 <a href="08-认证会话与多租户.html">第 08 章</a>。</p>
+<div class="codehilite" data-code-language="python"><pre><span></span><code><span class="c1"># idem_server.py —— Idempotency-Key 的服务端协议（sqlite3，直接可跑）</span>
+<span class="kn">import</span><span class="w"> </span><span class="nn">sqlite3</span><span class="o">,</span><span class="w"> </span><span class="nn">hashlib</span><span class="o">,</span><span class="w"> </span><span class="nn">json</span>
+
+<span class="n">db</span> <span class="o">=</span> <span class="n">sqlite3</span><span class="o">.</span><span class="n">connect</span><span class="p">(</span><span class="s2">&quot;:memory:&quot;</span><span class="p">)</span>
+<span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">&quot;&quot;&quot;CREATE TABLE idem(</span>
+<span class="s2">  tenant TEXT, key TEXT, fingerprint TEXT,          -- ⭐ 指纹：同键不同 body 靠它认出来</span>
+<span class="s2">  status TEXT,                                      -- in_progress / done</span>
+<span class="s2">  resp_code INTEGER, resp_body TEXT,                -- ⭐ 第一次的响应存这，重试时原样重放</span>
+<span class="s2">  PRIMARY KEY (tenant, key))&quot;&quot;&quot;</span><span class="p">)</span>                    <span class="c1"># ⭐ 键限定在租户内，不能全局唯一</span>
+<span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">&quot;CREATE TABLE orders(id TEXT PRIMARY KEY, tenant TEXT, cents INTEGER)&quot;</span><span class="p">)</span>
+<span class="n">SEQ</span> <span class="o">=</span> <span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">fp_of</span><span class="p">(</span><span class="n">body</span><span class="p">):</span>   <span class="c1"># 固定字段顺序，避免把 JSON 对象的键顺序差异误判成内容变化</span>
+    <span class="k">return</span> <span class="n">hashlib</span><span class="o">.</span><span class="n">sha256</span><span class="p">(</span><span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">body</span><span class="p">,</span> <span class="n">sort_keys</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span><span class="o">.</span><span class="n">encode</span><span class="p">())</span><span class="o">.</span><span class="n">hexdigest</span><span class="p">()</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">create_order</span><span class="p">(</span><span class="n">tenant</span><span class="p">,</span> <span class="n">key</span><span class="p">,</span> <span class="n">body</span><span class="p">):</span>
+    <span class="n">fp</span> <span class="o">=</span> <span class="n">fp_of</span><span class="p">(</span><span class="n">body</span><span class="p">)</span>
+    <span class="k">try</span><span class="p">:</span>
+        <span class="k">with</span> <span class="n">db</span><span class="p">:</span>      <span class="c1"># ⭐ 抢占：唯一约束保证同一时刻只有一个请求能插进来</span>
+            <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">&quot;INSERT INTO idem(tenant,key,fingerprint,status)&quot;</span>
+                       <span class="s2">&quot; VALUES(?,?,?,&#39;in_progress&#39;)&quot;</span><span class="p">,</span> <span class="p">(</span><span class="n">tenant</span><span class="p">,</span> <span class="n">key</span><span class="p">,</span> <span class="n">fp</span><span class="p">))</span>
+    <span class="k">except</span> <span class="n">sqlite3</span><span class="o">.</span><span class="n">IntegrityError</span><span class="p">:</span>
+        <span class="n">r</span> <span class="o">=</span> <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">&quot;SELECT fingerprint,status,resp_code,resp_body FROM idem&quot;</span>
+                       <span class="s2">&quot; WHERE tenant=? AND key=?&quot;</span><span class="p">,</span> <span class="p">(</span><span class="n">tenant</span><span class="p">,</span> <span class="n">key</span><span class="p">))</span><span class="o">.</span><span class="n">fetchone</span><span class="p">()</span>
+        <span class="k">if</span> <span class="n">r</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">!=</span> <span class="n">fp</span><span class="p">:</span>                <span class="c1"># ① 同键不同 body</span>
+            <span class="k">return</span> <span class="mi">409</span><span class="p">,</span> <span class="p">{</span><span class="s2">&quot;code&quot;</span><span class="p">:</span> <span class="s2">&quot;idempotency_key_reused&quot;</span><span class="p">,</span> <span class="s2">&quot;message&quot;</span><span class="p">:</span> <span class="s2">&quot;这个键绑的是另一个请求体&quot;</span><span class="p">}</span>
+        <span class="k">if</span> <span class="n">r</span><span class="p">[</span><span class="mi">1</span><span class="p">]</span> <span class="o">==</span> <span class="s2">&quot;in_progress&quot;</span><span class="p">:</span>     <span class="c1"># ② 并发同键，⚠️ 不挂着等</span>
+            <span class="k">return</span> <span class="mi">409</span><span class="p">,</span> <span class="p">{</span><span class="s2">&quot;code&quot;</span><span class="p">:</span> <span class="s2">&quot;request_in_progress&quot;</span><span class="p">,</span> <span class="s2">&quot;message&quot;</span><span class="p">:</span> <span class="s2">&quot;同一个键正在处理中&quot;</span><span class="p">}</span>
+        <span class="k">return</span> <span class="n">r</span><span class="p">[</span><span class="mi">2</span><span class="p">],</span> <span class="p">{</span><span class="o">**</span><span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">(</span><span class="n">r</span><span class="p">[</span><span class="mi">3</span><span class="p">]),</span> <span class="s2">&quot;replayed&quot;</span><span class="p">:</span> <span class="kc">True</span><span class="p">}</span>   <span class="c1"># ⭐ ③ 重放，不是「跳过」</span>
+
+    <span class="n">SEQ</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span> <span class="o">+=</span> <span class="mi">1</span>
+    <span class="n">out</span> <span class="o">=</span> <span class="p">{</span><span class="s2">&quot;order_id&quot;</span><span class="p">:</span> <span class="s2">&quot;ord_</span><span class="si">%d</span><span class="s2">&quot;</span> <span class="o">%</span> <span class="n">SEQ</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="s2">&quot;cents&quot;</span><span class="p">:</span> <span class="n">body</span><span class="p">[</span><span class="s2">&quot;cents&quot;</span><span class="p">]}</span>
+    <span class="k">with</span> <span class="n">db</span><span class="p">:</span>          <span class="c1"># ⭐ 干活和写响应在同一个事务里（11 章第四节同款理由）</span>
+        <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">&quot;INSERT INTO orders VALUES(?,?,?)&quot;</span><span class="p">,</span> <span class="p">(</span><span class="n">out</span><span class="p">[</span><span class="s2">&quot;order_id&quot;</span><span class="p">],</span> <span class="n">tenant</span><span class="p">,</span> <span class="n">body</span><span class="p">[</span><span class="s2">&quot;cents&quot;</span><span class="p">]))</span>
+        <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">&quot;UPDATE idem SET status=&#39;done&#39;, resp_code=?, resp_body=?&quot;</span>
+                   <span class="s2">&quot; WHERE tenant=? AND key=?&quot;</span><span class="p">,</span> <span class="p">(</span><span class="mi">201</span><span class="p">,</span> <span class="n">json</span><span class="o">.</span><span class="n">dumps</span><span class="p">(</span><span class="n">out</span><span class="p">),</span> <span class="n">tenant</span><span class="p">,</span> <span class="n">key</span><span class="p">))</span>
+    <span class="k">return</span> <span class="mi">201</span><span class="p">,</span> <span class="n">out</span>
+
+
+<span class="n">b</span> <span class="o">=</span> <span class="p">{</span><span class="s2">&quot;cents&quot;</span><span class="p">:</span> <span class="mi">3000</span><span class="p">,</span> <span class="s2">&quot;item&quot;</span><span class="p">:</span> <span class="s2">&quot;pro-plan&quot;</span><span class="p">}</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;① 第一次        &quot;</span><span class="p">,</span> <span class="n">create_order</span><span class="p">(</span><span class="s2">&quot;acme&quot;</span><span class="p">,</span> <span class="s2">&quot;k-1&quot;</span><span class="p">,</span> <span class="n">b</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;② 原样重试      &quot;</span><span class="p">,</span> <span class="n">create_order</span><span class="p">(</span><span class="s2">&quot;acme&quot;</span><span class="p">,</span> <span class="s2">&quot;k-1&quot;</span><span class="p">,</span> <span class="n">b</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;③ 同键换 body   &quot;</span><span class="p">,</span> <span class="n">create_order</span><span class="p">(</span><span class="s2">&quot;acme&quot;</span><span class="p">,</span> <span class="s2">&quot;k-1&quot;</span><span class="p">,</span> <span class="p">{</span><span class="s2">&quot;cents&quot;</span><span class="p">:</span> <span class="mi">9900</span><span class="p">,</span> <span class="s2">&quot;item&quot;</span><span class="p">:</span> <span class="s2">&quot;pro-plan&quot;</span><span class="p">}))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;④ 别的租户同键  &quot;</span><span class="p">,</span> <span class="n">create_order</span><span class="p">(</span><span class="s2">&quot;globex&quot;</span><span class="p">,</span> <span class="s2">&quot;k-1&quot;</span><span class="p">,</span> <span class="n">b</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;⑤ 换个键        &quot;</span><span class="p">,</span> <span class="n">create_order</span><span class="p">(</span><span class="s2">&quot;acme&quot;</span><span class="p">,</span> <span class="s2">&quot;k-2&quot;</span><span class="p">,</span> <span class="n">b</span><span class="p">))</span>
+<span class="k">with</span> <span class="n">db</span><span class="p">:</span>          <span class="c1"># 手动造一个「另一个请求正在处理中」的状态</span>
+    <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">&quot;INSERT INTO idem(tenant,key,fingerprint,status)&quot;</span>
+               <span class="s2">&quot; VALUES(&#39;acme&#39;,&#39;k-3&#39;,?,&#39;in_progress&#39;)&quot;</span><span class="p">,</span> <span class="p">(</span><span class="n">fp_of</span><span class="p">(</span><span class="n">b</span><span class="p">),))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;⑥ 同键正在处理中&quot;</span><span class="p">,</span> <span class="n">create_order</span><span class="p">(</span><span class="s2">&quot;acme&quot;</span><span class="p">,</span> <span class="s2">&quot;k-3&quot;</span><span class="p">,</span> <span class="n">b</span><span class="p">))</span>
+<span class="nb">print</span><span class="p">(</span><span class="s2">&quot;库里的订单：&quot;</span><span class="p">,</span> <span class="n">db</span><span class="o">.</span><span class="n">execute</span><span class="p">(</span><span class="s2">&quot;SELECT id,tenant,cents FROM orders&quot;</span><span class="p">)</span><span class="o">.</span><span class="n">fetchall</span><span class="p">())</span>
+</code></pre></div>
+
+<p>实跑输出：</p>
+<section class="visual-block visual-block-steps" aria-label="操作步骤"><p class="visual-block-title">操作步骤</p><ol class="vb-steps"><li>第一次 (201, {&#x27;order_id&#x27;: &#x27;ord_1&#x27;, &#x27;cents&#x27;: 3000})</li><li>原样重试 (201, {&#x27;order_id&#x27;: &#x27;ord_1&#x27;, &#x27;cents&#x27;: 3000, &#x27;replayed&#x27;: True})</li><li>同键换 body (409, {&#x27;code&#x27;: &#x27;idempotency_key_reused&#x27;, · })</li><li>别的租户同键 (201, {&#x27;order_id&#x27;: &#x27;ord_2&#x27;, &#x27;cents&#x27;: 3000})</li><li>换个键 (201, {&#x27;order_id&#x27;: &#x27;ord_3&#x27;, &#x27;cents&#x27;: 3000})</li><li>同键正在处理中 (409, {&#x27;code&#x27;: &#x27;request_in_progress&#x27;, · })</li><li>库里的订单： [(&#x27;ord_1&#x27;, &#x27;acme&#x27;, 3000), (&#x27;ord_2&#x27;, &#x27;globex&#x27;, 3000), (&#x27;ord_3&#x27;, &#x27;acme&#x27;, 3000)]</li></ol></section>
+<p>② 和 ⑤ 的正文相同，重用同一个键时返回原订单 <code>ord_1</code>，换键则创建 <code>ord_3</code>。④ 是租户隔离的正面用例，同样的键在 Globex 对应它自己的订单 <code>ord_2</code>。本例在重放 JSON 中附加 <code>replayed</code> 标记。实际接口也可使用自定义响应头。</p>
+<hr />
+<h2 id="304">🧱 四、条件请求：那个 304 是怎么来的</h2>
+<p>上面解决的是「写」。<strong>读</strong>这一侧也有重复：用户每隔几秒刷一次会话列表，内容一个字没变，你却把整段 JSON 又发了一遍。</p>
+<h3 id="conditional-read-headers">重看同一份会话，怎样省掉正文</h3>
+<p>第一次读取 <code>c_42</code> 时，浏览器会收到 JSON。服务器给这份表示附上实体标签（Entity Tag，<code>ETag</code>），这里的 <code>"c_42-v7"</code> 对应第 7 版。ETag 由服务器签发，客户端只需要记住并带回它。下列报文使用同一份 UTF-8 JSON 表示。为突出条件，省略了实际服务所需的身份凭证。</p>
+<div class="codehilite" data-code-language="text" data-code-title="读会话 · GET 200 与条件 GET 304"><pre><code>GET /conversations/c_42 HTTP/1.1
+Host: app.example.invalid
+
+
+HTTP/1.1 200 OK
+Date: Mon, 09 Nov 2026 12:00:00 GMT
+ETag: &quot;c_42-v7&quot;
+Cache-Control: private, no-cache
+Content-Type: application/json
+Content-Length: 45
+
+{&quot;id&quot;:&quot;c_42&quot;,&quot;title&quot;:&quot;旧标题&quot;,&quot;version&quot;:7}
+
+GET /conversations/c_42 HTTP/1.1
+Host: app.example.invalid
+If-None-Match: W/&quot;c_42-v7&quot;
+
+
+HTTP/1.1 304 Not Modified
+Date: Mon, 09 Nov 2026 12:00:01 GMT
+ETag: &quot;c_42-v7&quot;
+Cache-Control: private, no-cache
+
+</code></pre></div>
+<p>第二个 GET 带 <code>If-None-Match</code>。对 GET 而言，弱比较允许忽略标签前的 <code>W/</code>，所以 <code>W/"c_42-v7"</code> 与服务器的 <code>"c_42-v7"</code> 匹配。服务器只发 <code>304</code> 和相关响应头，客户端继续显示先前保存的正文。标签不匹配时，服务器正常返回 <code>200</code>、新的标签和正文。先完成身份与访问检查，再判断能否复用表示。</p>
+<p>本例的 <code>private, no-cache</code> 允许私有缓存存储，但每次复用前必须验证。下文用 <code>If-None-Match</code> 做 GET 缓存验证。它也能作为写入前置条件，例如用 <code>If-None-Match: *</code> 表达「仅当目标不存在时才创建」。<a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.2">RFC 9110 §13.1.2</a> · <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.5">304 响应</a>。</p>
+<p><strong>304 省掉正文传输。</strong>浏览器仍发出请求，服务端仍要做鉴权和版本检查。正文大且更新少时更容易见到收益，实际成本要看验证方式。</p>
+<p>服务器可以按选定表示的内容生成标签，也可以用版本字段派生。用版本作强标签时，本示例固定表示格式，并约定会改变该表示的更新都会递增版本。若响应还会因格式、内容编码等变化，要保证强标签能区分不同表示。<code>updated_at</code> 的精度未必够区分每次更新。</p>
+<p><strong>强比较</strong>要求双方都是强标签，且引号内的值相同。<strong>弱比较</strong>只比较引号内的值。<code>If-Match</code> 使用强比较，<code>If-None-Match</code> 使用弱比较。<a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-8.8.3.2">RFC 9110 §8.8.3.2</a>。</p>
+<p><code>Last-Modified</code> 精度只到秒，回滚还会让时间和内容对不上 —— 两个都能给就给 ETag。</p>
+<p>⚠️ <strong>两个必须点破的边界</strong>：</p>
+<ul>
+<li>⭐ <strong>它和 <a href="04-调用层.html">04 章</a>的 LLM 结果缓存是两件事</strong>：那一章问「同样的输入要不要<strong>再问一次模型</strong>」（能否复用取决于上下文、权限、版本与产品要求），这一节问「同样的资源要不要再传一次字节」（省的是流量）。一个在调用层、一个在 HTTP 层，两层都做不冲突。</li>
+<li>即席生成的流未必有可事先验证的完整表示。若应用保存了一个已完成结果，可按普通资源提供独立的读取接口与验证器。</li>
+</ul>
+<details id="http-freshness"><summary>可跳过：先判断新鲜，再决定是否发起条件验证</summary>
+<p><strong>新鲜度回答“可否直接复用”，ETag验证回答“旧表示是否仍可用”。</strong>以允许存储的私有HTTP缓存为例，响应max-age给新鲜寿命；没有它时，显式Expires可用Expires−Date算寿命。共享缓存还须处理s-maxage等适用规则，不能把这个私有缓存算例不加条件照搬。Age是已经积累的年龄，不是“还剩几秒”。</p>
+<p>按RFC9111的保守年龄计算：apparent_age=max(0,收到响应时刻−Date)，corrected_age_value=Age+本次响应延迟；初始年龄取二者最大值，再加驻留缓存的时间。只有 <code>current_age &lt; freshness_lifetime</code> 才是fresh，边界相等已经不新鲜；过期也不等于内容必定变化，通常再用If-None-Match验证，304可更新缓存元信息后继续使用。</p>
+<p><strong>教学手算：</strong>假设max-age=60秒，apparent_age=4秒，Age=10秒，本次请求到响应耗时2秒，之后在缓存里又待15秒，则初始年龄max(4,10+2)=12秒，当前年龄27秒，距寿命还有33秒。这里已明示输入，不是实际浏览器抓包；Date/时钟与传输时间不能都忽略后只看本机存了多久。</p>
+<p>无字段参数的响应 <code>no-cache</code> 允许存储，但每次复用前须成功验证；<code>no-store</code> 要求不存储该请求/响应相关内容，不是“照存、立刻过期”。它们不替代TLS、鉴权或当前ACL，也不保证擦除已存在的所有副本。含私人会话的数据还要明确private/no-store等缓存策略，不能只因有ETag就允许共享缓存。依据 <a href="https://www.rfc-editor.org/rfc/rfc9111.html#section-4.2">RFC9111 §4.2/5.2</a>。</p>
+</details>
+<hr />
+<h2 id="if-match-http">🔍 五、<code>If-Match</code> 就是 HTTP 层的乐观锁</h2>
+<p>同一个会话还可以被改名。A 和 B 都打开第 7 版。A 保存后，B 仍拿着旧标题修改。如果后端只认会话号，B 的提交就可能覆盖 A 刚保存的标题。让客户端带上编辑所基于的版本，服务端就能识别这类丢更新。</p>
+<p><strong>先比较版本，再改数据。</strong>用 GET 取强 <code>ETag</code>，编辑完成后把它放进 <code>If-Match</code>。数据库必须把版本条件和写入放在同一次更新里。这里只演示已经通过授权且仍存在的会话，匹配失败时返回 <code>412 Precondition Failed</code>。数据库更新时仍会加写锁，这样做可以把锁限制在短事务内，避免跨模型调用持锁。</p>
+<div class="codehilite" data-code-language="sql"><pre><span></span><code><span class="k">UPDATE</span><span class="w"> </span><span class="n">docs</span><span class="w"> </span><span class="k">SET</span><span class="w"> </span><span class="n">title</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">?</span><span class="p">,</span><span class="w"> </span><span class="k">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="k">version</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="mi">1</span>
+<span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">id</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">?</span><span class="w"> </span><span class="k">AND</span><span class="w"> </span><span class="k">version</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="o">?</span><span class="w">      </span><span class="c1">-- 已确认记录存在时，版本不匹配导致 0 行更新</span>
+</code></pre></div>
+
+<div class="tw"><table>
+<thead>
+<tr>
+<th>码</th>
+<th>含义</th>
+<th>本章的例子</th>
+<th>客户端该做什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>412</strong></td>
+<td>⭐ <strong>你自己提的前置条件不成立</strong></td>
+<td><code>If-Match</code> 对不上</td>
+<td>重新 <code>GET</code> → 合并 → 再提交</td>
+</tr>
+<tr>
+<td><strong>409</strong></td>
+<td>请求与服务器<strong>当前状态</strong>冲突</td>
+<td>同键不同 body、并发同键</td>
+<td>查看业务 <code>code</code>。若同一操作处理中，按约定查询或等待</td>
+</tr>
+</tbody>
+</table></div>
+<blockquote>
+<p>⭐ <strong>记法：412 是「你提的条件不成立」，409 是「你和服务器现在的状态对不上」。</strong>
+412 的可贵之处是<strong>客户端知道下一步该干什么</strong>；409 往往只能告诉它「别再原样重试了」。</p>
+</blockquote>
+<p>这条编辑接口要求带具体的强标签。缺少 <code>If-Match</code> 时，本例返回 <code>428 Precondition Required</code>。协议还定义了 <code>If-Match: *</code>，它只检查是否存在当前表示。它无法证明版本没变，因此本例的编辑策略要求具体标签。<a href="https://www.rfc-editor.org/rfc/rfc6585.html#section-3">RFC 6585 §3</a> · <a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-13.1.1">RFC 9110 §13.1.1</a>。</p>
+<h3 id="conditional-write-recovery">B 收到 412 后，怎样继续编辑</h3>
+<div class="flowchain" role="list" aria-label="用版本前置条件恢复编辑">
+<div class="fstep" role="listitem"><b>① A 保存</b><span>带 v7，更新成功，库里成为 v8。</span></div>
+<div class="farrow" aria-hidden="true">→</div>
+<div class="fstep" role="listitem"><b>② B 的旧版本被拒</b><span>也带 v7，收到 412。A 的标题保持不变。</span></div>
+<div class="farrow" aria-hidden="true">→</div>
+<div class="fstep" role="listitem"><b>③ B 重新读取并确认</b><span>对照自己的草稿与 A 的修改。确认新标题后，以 v8 提交。</span></div>
+</div>
+<p>本接口的 PUT 替换客户端可编辑的完整字段，这里只有标题。响应里的 <code>id</code> 和版本由服务端管理。成功用 <code>204</code>，省略响应正文，也不在这份 PUT 响应里发送新标签。下一次 GET 再取新表示和标签。<a href="https://www.rfc-editor.org/rfc/rfc9110.html#section-9.3.4">RFC 9110 §9.3.4</a>。</p>
+<div class="codehilite" data-code-language="text" data-code-title="条件写入 · A 成功，B 的旧版本被拒"><pre><code>PUT /conversations/c_42 HTTP/1.1
+Host: app.example.invalid
+If-Match: &quot;c_42-v7&quot;
+Content-Type: application/json
+Content-Length: 23
+
+{&quot;title&quot;:&quot;A 的标题&quot;}
+
+HTTP/1.1 204 No Content
+Date: Mon, 09 Nov 2026 12:00:02 GMT
+
+
+PUT /conversations/c_42 HTTP/1.1
+Host: app.example.invalid
+If-Match: &quot;c_42-v7&quot;
+Content-Type: application/json
+Content-Length: 23
+
+{&quot;title&quot;:&quot;B 的标题&quot;}
+
+HTTP/1.1 412 Precondition Failed
+Date: Mon, 09 Nov 2026 12:00:03 GMT
+Content-Type: application/json
+Content-Length: 34
+
+{&quot;error&quot;:{&quot;code&quot;:&quot;stale_version&quot;}}
+</code></pre></div>
+<p>收到 <code>412</code> 后，B 保留自己的草稿，重新 GET 取 v8。确认把两人的修改合并成一个标题后，再提交。如果又有人先保存，则再次显示冲突，让用户决定下一步。</p>
+<div class="codehilite" data-code-language="text" data-code-title="恢复编辑 · 读 v8，再提交确认后的标题"><pre><code>GET /conversations/c_42 HTTP/1.1
+Host: app.example.invalid
+
+
+HTTP/1.1 200 OK
+Date: Mon, 09 Nov 2026 12:00:04 GMT
+ETag: &quot;c_42-v8&quot;
+Cache-Control: private, no-cache
+Content-Type: application/json
+Content-Length: 47
+
+{&quot;id&quot;:&quot;c_42&quot;,&quot;title&quot;:&quot;A 的标题&quot;,&quot;version&quot;:8}
+
+PUT /conversations/c_42 HTTP/1.1
+Host: app.example.invalid
+If-Match: &quot;c_42-v8&quot;
+Content-Type: application/json
+Content-Length: 37
+
+{&quot;title&quot;:&quot;A 的标题 + B 的补充&quot;}
+
+HTTP/1.1 204 No Content
+Date: Mon, 09 Nov 2026 12:00:05 GMT
+
+</code></pre></div>
+<p><strong>动手核对。</strong>保存为 <code>conditional.py</code>，用 Python 3.11 或以上运行 <code>python conditional.py</code>。函数返回「状态码、响应头、正文」三项。程序只用标准库和 SQLite 内存数据库。它用一个合法标签演示比较规则，省略了认证、HTTP 传输和完整的标签列表解析。</p>
+<div class="codehilite" data-code-language="python" data-code-title="conditional.py · 读验证、写冲突与恢复"><pre><code>import sqlite3
+
+db = sqlite3.connect(&quot;:memory:&quot;)
+db.execute(&quot;CREATE TABLE docs (id TEXT PRIMARY KEY, title TEXT, version INTEGER)&quot;)
+db.execute(&quot;INSERT INTO docs VALUES (&#x27;c_42&#x27;, &#x27;旧标题&#x27;, 7)&quot;)
+db.commit()
+
+
+def current():
+    return db.execute(&quot;SELECT id, title, version FROM docs WHERE id=?&quot;, (&quot;c_42&quot;,)).fetchone()
+
+
+def tag_for(row):
+    # 表示固定，表示发生变化时递增版本。
+    return f&#x27;&quot;{row[0]}-v{row[2]}&quot;&#x27;
+
+
+def GET(if_none_match=None):
+    row = current()
+    tag = tag_for(row)
+    headers = {&quot;ETag&quot;: tag, &quot;Cache-Control&quot;: &quot;private, no-cache&quot;}
+    if if_none_match and if_none_match.removeprefix(&quot;W/&quot;) == tag:
+        return 304, headers, None
+    return 200, headers, {&quot;id&quot;: row[0], &quot;title&quot;: row[1], &quot;version&quot;: row[2]}
+
+
+def PUT(title, if_match=None):
+    if if_match is None:
+        return 428, {}, {&quot;error&quot;: {&quot;code&quot;: &quot;if_match_required&quot;}}
+    row = current()
+    stale = (412, {}, {&quot;error&quot;: {&quot;code&quot;: &quot;stale_version&quot;}})
+    if if_match != tag_for(row):
+        return stale
+    with db:
+        result = db.execute(
+            &quot;UPDATE docs SET title=?, version=version+1 WHERE id=? AND version=?&quot;,
+            (title, row[0], row[2]),
+        )
+    return (204, {}, None) if result.rowcount == 1 else stale
+
+
+first = GET()
+v7 = first[1][&quot;ETag&quot;]
+unchanged = GET(&quot;W/&quot; + v7)
+assert unchanged == (304, first[1], None)
+assert PUT(&quot;缺少标签&quot;)[0] == 428
+assert PUT(&quot;弱标签&quot;, &quot;W/&quot; + v7)[0] == 412
+assert GET() == first
+assert PUT(&quot;A 的标题&quot;, v7) == (204, {}, None)
+assert PUT(&quot;B 的标题&quot;, v7)[0] == 412
+latest = GET(&quot;W/&quot; + v7)
+assert latest[0] == 200 and latest[2][&quot;title&quot;] == &quot;A 的标题&quot;
+assert PUT(&quot;A 的标题 + B 的补充&quot;, latest[1][&quot;ETag&quot;]) == (204, {}, None)
+assert GET()[2] == {&quot;id&quot;: &quot;c_42&quot;, &quot;title&quot;: &quot;A 的标题 + B 的补充&quot;, &quot;version&quot;: 9}
+print(&quot;读旧版 200 → 弱比较 304 → 缺条件 428 → 弱标签写 412&quot;)
+print(&quot;A 保存 204 → B 冲突 412 → 读取新版 200 → 确认合并 204&quot;)
+print(&quot;最终版本&quot;, GET()[1][&quot;ETag&quot;])
+db.close()
+</code></pre></div>
+<p>预期输出依次为 <code>200 → 304 → 428 → 412</code>、<code>204 → 412 → 200 → 204</code>、最终 <code>"c_42-v9"</code>。弱标签能匹配读取条件，但无法通过强比较的写入条件。被拒的写入都没有改变当时的标题。正式应用还要在更新范围内核对租户和对象权限，并处理资源被删除的分支。</p>
+<p>同一种短事务思路也出现在 <a href="06-关系数据库.html#llm">第 06 章的事务边界</a>和<a href="11-长任务与队列.html">第 11 章的条件认领</a>中。先让数据库用一个条件决定能否更新，外部调用在事务之外执行。</p>
+<hr />
+<h2 id="_3">📋 六、把三件事拼起来</h2>
+<p>创建任务时可以用 <code>Idempotency-Key</code> 关联同一意图。读已有表示时用 <code>ETag</code> 和 <code>If-None-Match</code> 验证缓存。基于旧版编辑时用强标签和 <code>If-Match</code> 保护写入。三种检查分别看业务操作、缓存表示和写入所基于的版本。</p>
+<p>接口设计时，先确认业务是创建新操作，还是替换已知资源，再选择方法与保护方式。会产生副作用且允许重发时，约定原操作的标识与可恢复结果。</p>
+
+<p>⚠️ 客户端也有三件事必须配合：① 键<strong>原样带回</strong>；② 尊重 <code>429</code> 带回来的 <code>Retry-After</code>（<a href="12-限流配额与成本护栏.html">12 章</a>讲它怎么从令牌桶算出来）；③ 退避<strong>加抖动</strong>。</p>
+<hr />
+<h2 id="_4">🔄 换个栈怎么对应</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>概念</th>
+<th>Python / FastAPI（本板块主栈）</th>
+<th>Node（Express / Hono）</th>
+<th>Go</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>读请求头</td>
+<td><code>Header(default=None)</code>（下划线自动转连字符）</td>
+<td><code>req.get('Idempotency-Key')</code> / <code>c.req.header(...)</code></td>
+<td><code>r.Header.Get("Idempotency-Key")</code></td>
+</tr>
+<tr>
+<td>幂等键存储</td>
+<td>⭐ 一张带唯一约束的表 —— <strong>就是 06 章那个库</strong></td>
+<td>同左</td>
+<td>同左</td>
+</tr>
+<tr>
+<td>返 304</td>
+<td><code>Response(status_code=304)</code></td>
+<td><code>res.status(304).end()</code></td>
+<td><code>w.WriteHeader(http.StatusNotModified)</code></td>
+</tr>
+<tr>
+<td>⚠️ 自动 ETag</td>
+<td><strong>没有内置</strong>，自己算</td>
+<td>🗓️ Express 有个 <code>etag</code> 应用设置（给 <code>res.send</code> 加弱 ETag）</td>
+<td><code>http.ServeContent</code> 只对<strong>静态文件</strong>处理条件请求</td>
+</tr>
+<tr>
+<td>乐观锁</td>
+<td><code>UPDATE … WHERE version = ?</code> 看受影响行数</td>
+<td>同左</td>
+<td>同左</td>
+</tr>
+</tbody>
+</table></div>
+<p>⭐ <strong>这张表要看出的是：哪些是概念、哪些只是这个框架的叫法。</strong>
+<strong>没有任何一个框架内置 <code>Idempotency-Key</code></strong> —— 它必须落在你的存储上、按你的业务语义决定什么算「同一次意图」，外包不出去。而 ETag/304 有的框架替你做了一半，⚠️ 可它替你做的恰好是「把整个 body 算出来再哈希」那一半 —— 省传输不省计算，真正值钱的版本派生仍然得你自己写。</p>
+<hr />
+<h2 id="_5">🔗 这一章连到哪里</h2>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>去哪</th>
+<th>为什么</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>⭐ <a href="11-长任务与队列.html">11 · 长任务与队列</a></td>
+<td>本章是它第四节末尾「更稳的是让客户端传 <code>Idempotency-Key</code> 头」那句话的下半截。⭐ <strong>两侧一起看</strong>：那边管「同一个任务被<strong>消费</strong>两次」（服务端算键），这边管「同一个请求被发两次」（客户端传键）</td>
+</tr>
+<tr>
+<td>⭐ <a href="04-调用层.html">04 · 调用层</a></td>
+<td>那一章先判断错误可否恢复，再判断原操作能否安全重放。发送后的超时可能需要查询原结果</td>
+</tr>
+<tr>
+<td><a href="10-把流式接到界面上.html">10 · 把流式接到界面上</a></td>
+<td>第七节说「一定要自动重试就必须配合幂等键」—— <strong>服务端那一半在本章第三节</strong>：键怎么存、怎么重放、怎么按租户隔离</td>
+</tr>
+<tr>
+<td>⭐ <a href="06-关系数据库.html">06 · 关系数据库</a></td>
+<td>乐观锁的 <code>version</code> 列和幂等键表都落在那一章的库上。⭐ <strong>反过来也成立</strong>：那一章禁止攥着行锁调外部服务，本章的版本号正是那条禁令下还能用的并发控制</td>
+</tr>
+<tr>
+<td>⭐ <a href="03b-接口的形状.html">03b · 接口的形状</a></td>
+<td>那一章讲资源、方法和状态码的整体选择。本章接着拆开业务重放、缓存验证与写入前置条件</td>
+</tr>
+<tr>
+<td><a href="08-认证会话与多租户.html">08 · 认证、会话与多租户</a></td>
+<td>幂等键需要限定在授权租户和业务范围内，重放前再查当前对象权限</td>
+</tr>
+<tr>
+<td><a href="16-上线前检查单.html">16 · 上线前检查单</a></td>
+<td>那份清单里「同一个 <code>Idempotency-Key</code> 投三次 → 账上只有一笔」，验的就是本章第三节</td>
+</tr>
+</tbody>
+</table></div>
+<hr />
+<h2 id="_6">✅ 检查点</h2>
+<ol>
+<li>「安全」「幂等」「相同响应」分别是什么？<code>DELETE</code> 第二次返 404，它还幂等吗？<code>PATCH</code> 幂不幂等取决于什么？</li>
+<li>客户端传 <code>Idempotency-Key</code> 比服务端自己算键好在哪？客户端唯一的硬规矩是什么？</li>
+<li>同键不同 body 为什么返 409 而不是 422？本例遇到同键正在处理时，客户端下一步该做什么？</li>
+<li>为什么接口重放要给出原结果或查询入口？生成流还没完成时，如何分离创建与读取？</li>
+<li>本例为什么把租户加入幂等键表的主键？实际重放还要检查什么？</li>
+<li><code>304</code> 省掉的是什么、没省掉的是什么？它和 04 章的 LLM 结果缓存差在哪？</li>
+<li><code>412</code> 和 <code>409</code> 怎么分？为什么这个板块更该用乐观锁而不是 <code>SELECT ... FOR UPDATE</code>？</li>
+<li>服务器当前标签为 <code>"c_42-v7"</code>。若带 <code>W/"c_42-v7"</code>，条件 GET 与条件 PUT 各返回什么？写请求没带条件呢？</li>
+</ol>
+<details>
+<summary>👀 答案</summary>
+<ol>
+<li><strong>安全</strong>表示客户端没有请求改变资源状态。<strong>幂等</strong>看重复相同请求的预期效果是否与一次相同。附带日志和响应可以不同 —— <code>DELETE</code> 第二次返 404 仍然幂等，两次之后那东西都没了。<code>PATCH</code> 取决于补丁语义：「绝对」的操作幂等（<code>{"title": "新标题"}</code>），「相对」的不幂等（<code>{"views": "+1"}</code>）。</li>
+<li>服务端算的键<strong>分不出「重试」和「用户故意再来一次」</strong> —— 同一个用户用相同参数下两单，算出的键一样，第二单被当成重试吞掉，用户还收不到任何错。客户端传键把「是不是同一次意图」的判断权交回发起方。硬规矩：发起时生成一次、重试时原样带回；可以首次用 <code>uuid4()</code> 生成。</li>
+<li><code>422</code> 说的是「<strong>请求本身有毛病</strong>」，而这里的 body 可能完全合法，毛病在「它和这个键先前绑的那份对不上」—— 那是请求与当前状态的冲突，所以是 <code>409</code>。本接口约定同键处理中返回独立的错误码。客户端按约定查询状态，或在预算内稍后用原键重试。</li>
+<li>客户端需要原订单号或任务号，才能继续查询。可以先用幂等键创建任务，再按任务号读取状态或流。</li>
+<li>本例同一个键在不同租户可对应不同订单。重放前仍要检查当前访问权。保留时间按业务恢复和客户端重试窗口设计，并写进接口文档。</li>
+<li><code>304</code> 省正文传输，仍有请求往返和授权检查。模型结果缓存决定能否复用生成结果，条件 GET 则验证先前保存的 HTTP 表示是否还能使用。</li>
+<li><code>412</code> 表示前置条件不成立。重新 GET 后比对草稿与新表示，确认后再提交。<code>409</code> 表示请求与当前状态冲突，按业务错误码处理。用短事务检查版本，可把模型调用放在事务之外。</li>
+<li>条件 GET 用弱比较，返回 <code>304</code> 并继续用旧正文。条件 PUT 用强比较，返回 <code>412</code> 且不写入。没有提供写入条件时，本例返回 <code>428</code>。</li>
+</ol>
+</details>
+<hr />
+<h2 id="_7">本节回顾</h2>
+<p>⚡ <strong>走神救援</strong></p>
+<blockquote>
+<p><strong>根问题</strong>：出错时客户端<strong>分不出「没做成」和「做成了但回复没送到」</strong>，只能在丢单和重复之间二选一。服务端的活，是让「重试」不再有代价。</p>
+<p>⭐ 这在本板块是基础题，因为<strong>板块自己就在制造重复</strong>：调用层必须检查超时后的结果和安全重放条件、前端重发是一次真金白银的新调用、队列里任务可能重复执行。</p>
+<p>安全表示客户端没有请求改变资源状态。幂等比较重复相同请求的预期效果，响应和附带日志可以不同。</p>
+<p>⭐ <strong><code>Idempotency-Key</code> 由客户端传，强过服务端自己算</strong>——差别在<strong>谁判断「是不是同一次意图」</strong>：服务端按内容算哈希，会把「用户故意再下一单」当成重试吞掉。</p>
+<p>本例对同键异体或同键处理中都用 409，但用不同错误码。已完成时给出原业务结果。键保留多久、如何查询状态和处理过期，都是接口合同的一部分。</p>
+<p>⭐ 本例按租户和键查记录，重放仍要通过当前授权检查。</p>
+<p>⭐ <strong><code>If-Match</code> 就是 HTTP 层的乐观锁</strong>，治丢更新：两个人都拿着同一版本，后存的无声覆盖先存的，<strong>全程零报错</strong>。服务端只要一条带版本条件的 <code>UPDATE</code>，将版本比较和写入放在同一个短事务内。⭐ <strong>412 是「你提的条件不成立」，409 是「你和服务器当前状态打架」。</strong></p>
+<p>⭐ 这个板块尤其该用乐观锁：写路径是「读 → 调模型几十秒 → 写回」，而攥着行锁调外部服务是明令禁止的。</p>
+<p><strong>对会产生副作用的请求，写清重发能否安全，以及怎样查到原结果。</strong></p>
+</blockquote>
+<p><strong>下一节</strong> 👉 <a href="04-调用层.html">04-调用层.md</a></p>
+<div class="donebar"><button class="js-done-btn" data-long="1">完成了？点这里打卡 ✔</button>
+<div class="hint">打卡记录保存在你的浏览器里，首页能看到总进度</div></div>
+<nav class="pagenav"><a href="03b-接口的形状.html"><div class="dir">← 上一节</div>📐 03b · 接口的形状</a><a class="next" href="04-调用层.html"><div class="dir">下一节 →</div>🔌 04 · 调用层</a></nav>
+</main>
+<script>(function(){
+  var KEY="stack-progress", FILE="03c-\u5e42\u7b49\u4e0e\u6761\u4ef6\u8bf7\u6c42.md";
+  function load(){try{return JSON.parse(localStorage.getItem(KEY))||{}}catch(e){return{}}}
+  function refresh(){var d=!!load()[FILE];
+    document.querySelectorAll('.js-done-btn').forEach(function(b){b.classList.toggle('done',d);
+      b.textContent=d?(b.dataset.long?'✅ 已完成本章（点击撤销）':'✅ 已完成')
+                     :(b.dataset.long?'完成了？点这里打卡 ✔':'☐ 打卡');});}
+  document.querySelectorAll('.js-done-btn').forEach(function(b){b.addEventListener('click',function(){
+    var p=load(); if(p[FILE]){delete p[FILE]}else{p[FILE]=Date.now()}
+    localStorage.setItem(KEY,JSON.stringify(p)); refresh();});});
+  refresh();
+
+  var tt=document.getElementById('themeToggle');
+  if(tt)tt.addEventListener('click',function(){
+    var cur=document.documentElement.getAttribute('data-theme');
+    var dark=cur?cur==='dark':matchMedia('(prefers-color-scheme: dark)').matches;
+    var next=dark?'light':'dark';
+    document.documentElement.setAttribute('data-theme',next);
+    localStorage.setItem('recsys-theme',next);});
+  var bar=document.getElementById('scrollbar');
+  addEventListener('scroll',function(){var h=document.documentElement,
+    m=h.scrollHeight-h.clientHeight;bar.style.width=(m>0?(h.scrollTop/m*100):0)+'%';},{passive:true});
+})();</script><link rel="stylesheet" href="../assets/code-reader.css"><script src="../assets/code-reader.js"></script><script src="../assets/reader-assist.js"></script><script src="../assets/diagram-reader.js"></script><script src="../assets/visual-blocks.js"></script><script src="../assets/glossary.js"></script><link rel="stylesheet" href="../assets/reading-tasks.css"><script defer src="../assets/reading-tasks.js"></script><link rel="stylesheet" href="../assets/polish-ai-fullstack-reader.css"><script defer src="../assets/magazine-reading-v1.js"></script>
+</body></html>
