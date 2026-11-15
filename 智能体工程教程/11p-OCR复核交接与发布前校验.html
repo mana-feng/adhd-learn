@@ -285,12 +285,12 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 
 <header class="mg-cover" style="grid-template-columns:minmax(0,1fr)"><div class="mg-cover-copy">
 <p class="mg-kicker">智能体工程 · 11p</p>
-<p class="mg-question">原图换了位置，下一位维护者怎样找到同一份材料？</p>
+<p class="mg-question">怎样把识别错误和原图位置交给下一位复核者？</p>
 <p class="mg-outcome">读完能做的判断：用指纹、修订正文与复核范围建立可核验交接，不覆盖旧候选。</p>
 </div></header>
 <p><span id="mg-agent-engineering-11p-reading-start" tabindex="-1"></span></p>
 <h1 id="ocr">OCR复核交接与发布前校验</h1>
-<p class="reading-time">⏱ <strong>阅读约 27 分钟</strong> · 动手实践另计</p>
+<p class="reading-time">⏱ <strong>阅读约 33 分钟</strong> · 动手实践另计</p>
 <blockquote>
 <p>本章保留教学代码、路径说明与历史验证结论；完整实验工程和运行记录未随本站及公开仓库分发。命令用于说明调用方式，复现需自行准备对应实现、数据与环境。</p>
 </blockquote>
@@ -302,7 +302,7 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 <p>一句话带走：交接时要锁定“哪张原图、哪份候选、哪版修订、哪些必查项”；清单完整只表示材料能继续核对，发布仍需可信人工验收。</p>
 </blockquote>
 <h2 id="_1">OCR 复核交接流程</h2>
-<p>先看第 1 节的交接包，再到第 4 节核对旧复核不能批准新文字的原因。离线演示比较真实候选与合成记录。处理链为<strong>原图 → 候选 → 修订与清单 → 逐项复核 → 外部验收</strong>。</p>
+<p>先看交接包，再用第 2 节的检修卡生成一条复核待办。处理链为<strong>原图 → 候选 → 修订与清单 → 逐项复核 → 外部验收</strong>。</p>
 <p>本章承接<a href="11o-中文文档解析与字段复核.html">中文文档解析与字段复核</a>，解决“候选产生后，怎样把待办交给下一位复核者”。复用既有校验，不重新识别图片；<a href="11j-表格分块与证据保真.html">表格分块</a>仍等待可信结构。</p>
 <h2 id="1">1. 交接包要让接收者找到同一份材料</h2>
 <p>想象你把“拆伯”改成了“拆卸”，随后只发出一份文字。接收者不知道这是哪个页面，也不知道修改前的输出是什么，更无法判断复核意见是否针对当前版本。把 reviewer 填成某个姓名，并不能补齐这些信息。</p>
@@ -312,23 +312,81 @@ span.linenos.special { color: #000000; background-color: #ffffc0; padding-left: 
 <summary>检查点 1：交接时最容易遗漏的材料是什么？</summary>
 <p>除了原图和文字，还容易漏掉“本次检查范围”。没有必查清单，删掉难核对的一行也可能让剩余项目全部勾满。清单自身需要绑定并保存；其范围是否充分，仍由可信复核过程判断。</p>
 </details>
-<h2 id="2-ocr">2. 先运行不需要OCR环境的演示</h2>
-<p>以下以 <code>knowledge-assistant</code> 为示例工作目录。本章只需 Python 标准库；不需要 Tesseract、语言包、模型服务或网络。对应 Python 命令为：</p>
+<h2 id="2-ocr">2. 从两个字的坐标生成一条待复核记录</h2>
+<p>拿到交接包后，先找到原图上需要核对的字，再生成一条待复核记录。下面用设备检修卡第 1 页练习。</p>
+<figure>
+<img src="assets/ocr-check-card.png" alt="ZX-41 教学设备检修卡，状态一栏写着不得带电拆卸，压力为 0.65 MPa" width="1400" height="1100" loading="lazy" style="max-width:100%;height:auto">
+<figcaption>示例检修卡原图（1,400 × 1,100 像素）。在第 5 行的末尾核对“拆卸”两个字。<a href="assets/ocr-check-card.png">查看原图（可放大）</a></figcaption>
+</figure>
+
+<p>Tesseract 是光学字符识别（OCR）引擎。清晰检修卡的保存候选使用 <code>-l chi_sim</code> 指定简体中文识别模型，<code>--psm 6</code> 假设输入是一整块排版均匀的文字。 下面读的是已经保存的结果，不运行 OCR。结果原来以 TSV 保存，TSV 用制表符分列，每个识别片段带有页码、文字和像素坐标。</p>
+<div class="tw"><table>
+<thead>
+<tr>
+<th>保存的候选文字</th>
+<th>页码</th>
+<th>左边、上边（像素）</th>
+<th>宽、高（像素）</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>拆</td>
+<td>1</td>
+<td>406，556</td>
+<td>39，61</td>
+</tr>
+<tr>
+<td>伯</td>
+<td>1</td>
+<td>444，556</td>
+<td>36，61</td>
+</tr>
+</tbody>
+</table></div>
+<p>原图左上角为坐标原点，横向向右、纵向向下。对照这两个框，候选读成了“拆伯”，原图写的是“拆卸”。下方代码把两个字框合并为一个区域，保留候选和拟修订文字。只用 Python 标准库，将整段保存为 <code>handoff_example.py</code> 后运行 <code>python -X utf8 handoff_example.py</code>。</p>
+<pre><code class="language-python">import csv
+import io
+import json
+
+# 保存的 OCR 输出中，“状态”行最后两个字的 TSV 摘录。
+tsv = (
+    &quot;page_num\tleft\ttop\twidth\theight\ttext\n&quot;
+    &quot;1\t406\t556\t39\t61\t拆\n&quot;
+    &quot;1\t444\t556\t36\t61\t伯\n&quot;
+)
+rows = list(csv.DictReader(io.StringIO(tsv), delimiter=&quot;\t&quot;))
+left = min(int(row[&quot;left&quot;]) for row in rows)
+top = min(int(row[&quot;top&quot;]) for row in rows)
+right = max(int(row[&quot;left&quot;]) + int(row[&quot;width&quot;]) for row in rows)
+bottom = max(int(row[&quot;top&quot;]) + int(row[&quot;height&quot;]) for row in rows)
+record = {
+    &quot;page&quot;: int(rows[0][&quot;page_num&quot;]),
+    &quot;field&quot;: &quot;状态&quot;,
+    &quot;bbox_xywh&quot;: [left, top, right - left, bottom - top],
+    &quot;candidate&quot;: &quot;&quot;.join(row[&quot;text&quot;] for row in rows),
+    &quot;proposed_text&quot;: &quot;拆卸&quot;,
+    &quot;review_status&quot;: &quot;pending&quot;,
+}
+print(json.dumps(record, ensure_ascii=False))
+</code></pre>
+<p>输出一条 JSON 复核待办。合并框左边是 406，右边是 480，因此宽为 74 像素。拟修订文字由看图的人填写，代码只整理坐标和已有文字。</p>
+<pre><code class="language-json">{&quot;page&quot;: 1, &quot;field&quot;: &quot;状态&quot;, &quot;bbox_xywh&quot;: [406, 556, 74, 61], &quot;candidate&quot;: &quot;拆伯&quot;, &quot;proposed_text&quot;: &quot;拆卸&quot;, &quot;review_status&quot;: &quot;pending&quot;}
+</code></pre>
+<p>一次正式交接还需要清单、完整候选和待填写的复核记录。本教程的原实验未重新执行 OCR，也未填写真实人工意见。保存的表格候选使用同一简体中文模型，但分割参数为 --psm 3，由引擎自动分析版面。原 CLI 对两份保存候选和 15 个合成案例分别运行校验。下面两条是原实验调用方式，需要已有 <code>knowledge-assistant</code> 实验工程，读本页的例子无需该工程。</p>
 <pre><code class="language-powershell">python -X utf8 -m unittest test_ocr_handoff_lab -v
 python -X utf8 fixtures/ocr-handoff/demo.py --output .runtime/handoff-first
 </code></pre>
-<p>输出目录必须全新。演示会调用真正的交接 CLI，保存每次输入、退出码、stdout、stderr、交接清单与汇总。它读取两份按字节保存的历史中文 OCR 候选，同时运行另外15个合成案例；两组计数独立。</p>
-<p>两份 OCR 候选来自本教程的示例检修卡与参数表。本次不重跑其 OCR，也不填写真实人工意见。原示例 <code>saved-source-provenance.json</code> 记录原保存位置和副本哈希。两张实际 PNG 仍在 <code>fixtures/chinese-documents</code>。</p>
+<p>原程序要求使用新输出目录，保存退出码和核验清单，避免覆写上次结果。</p>
 <details>
 <summary>检查点 2：演示退出码为0，为什么真实候选仍可能待复核？</summary>
 <p>demo 的0表示所有预期边界都被观察到，包括应该阻断的负例。单次 <code>check</code> 的0只表示记录结构完整；1表示待复核或阻断，2表示输入读取失败、格式拒绝或输出目录已存在。三者都不授权发布。</p>
 </details>
-<h2 id="3">3. 原图搬家可以，旧候选不改写</h2>
-<p>旧候选保存了作者电脑的绝对路径。把材料复制到另一台机器后，该路径通常不存在。不要把旧 JSON 里的路径改成自己的路径再沿用原哈希；这会改变候选内容，旧复核也失去绑定。</p>
-<p>交接 CLI 要求显式 <code>--image</code>，先检验实际PNG及其哈希，再与候选里的原图哈希比较。原记录路径与当前核验路径会一同留在清单。只移动文件且字节相同可以继续；换图、损坏PNG或文字被改写，都不能借用旧绑定。</p>
-<p>现有中文候选与基础OCR模块使用不同的JSON封印格式。新模块先核对中文候选原封印，再建仅在内存中的校验视图，复用 <code>ocr_lab.validate_review</code> 的五项检查。原候选没有被重写或“升级”为新OCR结果。</p>
+<h2 id="3">3. 先核对候选绑定的是哪张原图</h2>
+<p>接手者先核对收到的 PNG 内容。把实际图片的 SHA-256 与候选中登记的原图摘要比较。两者相同，才能把候选的像素框用到这张图。若换了图，按新证据重新识别和复核。</p>
+<p>交接 CLI 再检查保存候选的内容摘要，并逐项核对原图、候选、修订和清单之间的对应关系。它保留原候选，修订和复核分别另存。</p>
 <details>
-<summary>检查点 3：新路径能打开一张看起来一样的图片，就足够吗？</summary>
+<summary>检查点 3：另一张图片看起来一样，就能沿用候选坐标吗？</summary>
 <p>不够。重新压缩、重新截图甚至一个像素的变化，都可能产生新文件。校验只接受与原候选绑定的字节；新图片要作为新证据走完整流程。外观相似不能替代内容绑定。</p>
 </details>
 <h2 id="4">4. 修订正文与复核范围必须一起绑定</h2>
@@ -357,7 +415,7 @@ python -X utf8 fixtures/ocr-handoff/demo.py --output .runtime/handoff-first
 <p>旧复核会因清单变化失效。但若有人重新编造整套记录并绑定，脚本没有理解像素的能力，无法保证发现遗漏。因此可信接收过程必须独立审查清单范围；哈希不是防伪签名，不能替代这一步。</p>
 </details>
 <h2 id="7">7. 读实际结果时分开三个状态</h2>
-<p>2026-10-13，本批对保存的候选和合成记录执行交接 CLI，结果如下。29项新测试通过；与既有OCR/中文模块定向回归共65项通过，其中旧中文smoke实际运行，但不计入本章交接样本分母。</p>
+<p>本教程对保存的候选与合成记录运行了交接 CLI，得到下表结果。29项新测试通过；与既有OCR/中文模块定向回归共65项通过，其中旧中文smoke实际运行，但不计入本章交接样本分母。</p>
 <div class="tw"><table>
 <thead>
 <tr>
@@ -393,7 +451,7 @@ python -X utf8 fixtures/ocr-handoff/demo.py --output .runtime/handoff-first
 </details>
 <h2 id="8">8. 接手下一次复核时先做三件事</h2>
 <p>先打开manifest指出的原图、候选与清单，确认范围和版本；再逐项解释缺什么证据，修订文件另存；最后在可信身份和人工流程下复核当前版本，并保存新记录。接收方应重新运行校验，不能只看发件人截图中的绿色状态。</p>
-<p>想单独体验清晰卡，可使用下面命令。它只生成待填材料，预期退出码1；若想再次运行，换一个新输出目录。填好的真实复核需要由负责的人对照图片完成，本章没有提供自动填表指令。</p>
+<p>有完整实验工程时，可用下面这条原实验命令生成清晰卡的待填材料。它只生成待填材料，预期退出码1；若想再次运行，换一个新输出目录。填好的真实复核需要由负责的人对照图片完成，本章没有提供自动填表指令。</p>
 <pre><code class="language-powershell">python -X utf8 ocr_handoff_lab.py prepare --candidate fixtures/ocr-handoff/saved-clean.candidate.json --image fixtures/chinese-documents/clean.png --review fixtures/ocr-handoff/saved-clean.review-template.json --checklist fixtures/ocr-handoff/real-clean.checklist.json --output .runtime/handoff-clean
 </code></pre>
 <p>在 <code>summary.json</code> 中区分 <code>saved_real_ocr</code> 和 <code>synthetic_fixture</code> 两个分母。结合原图与记录，说明清晰卡为什么待复核、表格为什么阻断，以及合成结构完整为什么仍不能发布。</p>
