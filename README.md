@@ -13,6 +13,14 @@
 
 不知道从哪里开始，可以先读[《大模型全景导论》](https://adhd-learn.manafeng.com/大模型全景导论/index.html)，它用来帮你选方向。
 
+## 课程知识大纲
+
+[下载 Draw.io 课程大纲](./knowledge-architecture.drawio)，在文件页点 **Download raw file**。用 draw.io 桌面版打开，或在 [app.diagrams.net](https://app.diagrams.net/) 选择「设备」后打开下载的文件。
+
+大纲共 32 页，按课程、章节、小节和要点组织，并标出学习路线。这是 2026 年 11 月 13 日的快照。课程后续更新以站点为准，图中的规划项也可能还未实施。
+
+黄色节点标记隐藏规划图层的入口。打开后可以在图层面板查看，节点点击行为取决于打开方式。图中部分原文和维护源链接指向原本地工作区，下载后可能打不开。阅读课程请从[站点首页](https://adhd-learn.manafeng.com/)进入。
+
 ## 页面上的固定零件
 
 大多数课程页带有下面几样东西，用来应对中途被打断的情况：
@@ -93,11 +101,12 @@
 | `index.html` | 总目录 |
 | 23 个板块目录 | 每个目录一个 `index.html` 加若干课程页 |
 | `transformer-four-upgrades.html` | 独立专题页 |
+| `knowledge-architecture.drawio` | 课程知识大纲单文件 |
 | `assets/` | 样式、阅读交互脚本、公式渲染（KaTeX）、字体和图 |
 | `AGENTS.md` | 给协作 Agent 的编辑规则 |
 | `CNAME`、`.nojekyll` | GitHub Pages 部署配置 |
 
-仓库只发布可以直接阅读的页面。维护源、重建脚本、实验工程和 `AGENTS.md` 引用的 `docs/` 规范都只保留在本地，所以 `AGENTS.md` 里指向这些位置的链接在 GitHub 上打不开。
+仓库发布静态站点和课程知识大纲单文件。维护源、重建脚本、实验工程和 `AGENTS.md` 引用的 `docs/` 规范都只保留在本地，所以 `AGENTS.md` 里指向这些位置的链接在 GitHub 上打不开。
 
 课程里的实验目录和命令用于解释实现流程，下载本仓库不能直接运行完整实验。
 
