@@ -7,7 +7,8 @@
 <link rel="stylesheet" href="../assets/lesson-shell-base.css">
 <link rel="stylesheet" href="../assets/reading/lesson-prose-base.css">
 <link rel="stylesheet" href="../assets/numpy-lesson-prose-extras.v1.css">
-<link rel="stylesheet" href="../assets/reading/lesson-table-base.css">
+<link rel="stylesheet" href="../assets/reading/lesson-table-base.css?v=7854626ad1dc">
+<link rel="stylesheet" href="../assets/reading/lesson-bounded-table.v1.css">
 <link rel="stylesheet" href="../assets/numpy-lesson-supplements-before-nav.v1.css">
 <link rel="stylesheet" href="../assets/lesson-page-navigation.v1.css">
 <link rel="stylesheet" href="../assets/numpy-lesson-supplements-after-nav.v1.css"><link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
@@ -231,7 +232,7 @@ with Prefetcher(loader) as batches:
 <tr><td>频繁随机读取单条小对象</td><td>索引数据库、合并存储或本地缓存</td><td>读取尾延迟、缓存命中、并发一致性和淘汰策略</td></tr>
 </tbody></table></div>
 <p>这张表不是格式排名。格式只把某类访问变得更顺手；最终仍要用<strong>相同样本、相同 worker、相同缓存状态</strong>测路径/元数据、内容读取、解压/解码、组 batch 四段时间。</p>
-<details class="g05-content-note" id="nc-mmap-depth" style="max-width:100%;min-width:0;overflow-wrap:anywhere"><summary>深入：从文件路径走到 token 切片（可跳过）</summary>
+<details class="g05-content-note lesson-bounded-table" id="nc-mmap-depth"><summary>深入：从文件路径走到 token 切片（可跳过）</summary>
 <ol><li><strong>文件系统做什么：</strong>用目录/文件名组织数据，记录大小、权限等元数据，管理文件内容的存放与访问，并按相应语义处理持久化。Linux VFS 把路径查找及文件操作接到具体文件系统；路径/元数据命中缓存与否会改变成本，不是每次切片都要重新打开文件。</li>
 <li><strong>mmap 做什么：</strong>把文件的一段关联到进程虚拟地址范围，之后用普通内存访问读取。在 Linux 常规文件映射中，首次访问可能建立页映射或触发缺页取数；数据已在页缓存中时可不必再读设备。映射整个大文件不等于立刻把它全部读进 RAM，也不保证随机访问快。</li>
 <li><strong>切片手算：</strong>假设原始 token 文件从字节 0 开始，每个元素是写入/读取端一致的 uint16、字节序也一致。tokens[100:104] 对应 4 个元素、8 字节，字节范围为 200–207。只有相关内容可用后才能读出值；这个下标例不能证明没有 I/O。</li>
@@ -242,7 +243,7 @@ with Prefetcher(loader) as batches:
 <p>依据：<a href="https://docs.kernel.org/filesystems/vfs.html">Linux VFS</a>、<a href="https://docs.kernel.org/admin-guide/mm/concepts.html">页缓存与内存概念</a>、<a href="https://man7.org/linux/man-pages/man2/mmap.2.html">Linux mmap 的映射/错误边界</a>、<a href="https://numpy.org/doc/stable/reference/generated/numpy.memmap.html">NumPy memmap 模式与布局</a>。以上仅机制说明和下标手算，未运行存储或规模训练实验。</p>
 </details>
 <p id="nc-fsperf-entry"><strong>读得快，还要看分片怎样生成：</strong>读、查元数据和写入可能卡在不同环节。预读、复用打开的文件、合批写与增加并发都有代价；写侧比较还要保持相同的持久化承诺。生成训练分片时可选读下面的对照，主线也可继续看原有格式。</p>
-<details class="g05-content-note" id="nc-fsperf-depth" style="max-width:100%;min-width:0;overflow-wrap:anywhere"><summary>深入：文件性能的读、元数据与写取舍（可跳过）</summary>
+<details class="g05-content-note lesson-bounded-table" id="nc-fsperf-depth"><summary>深入：文件性能的读、元数据与写取舍（可跳过）</summary>
 <ol><li><strong>读侧：</strong>顺序消费分片时，合并零碎读、合理预读可减少等待。随机跳读或只用少量内容时，过度预读会多读无用数据、挤占缓存/带宽；不应只把预读窗口调大。</li>
 <li><strong>元数据侧：</strong>反复 path/open/stat 或海量小文件成为瓶颈时，可打包、复用已打开文件。句柄/元数据缓存占资源，打包也可能增加随机定位、解包成本；目录命名操作、空间分配/extent 布局须按具体 FS/设备验证，不在此展开实现算法。</li>
 <li><strong>写侧：</strong>预处理生成分片时，缓冲和合批可摊薄调用/小写开销；批次更大也会增加等待、占用内存，并可能扩大尚未确认持久化的数据窗口。可重算的临时数据与已承诺可恢复的产物，应采用各自的完成标准。</li>
@@ -290,7 +291,7 @@ FlashAttention 支持 <code>cu_seqlens</code>（变长序列），
 <hr />
 <h2 id="_7">💽 六、存储层次</h2>
 <p id="nc-storage-latency"><strong>延迟和带宽回答不同问题：</strong>DRAM 访问走内存控制器；HDD 冷随机读还受机械寻道/旋转影响，SSD 去掉机械运动但仍有介质、控制器与接口开销，应用文件 I/O 又有队列、文件系统和可能的网络等待。因此大文件的 GB/s 不能直接代表一次小随机读要等多久。下面速率仅作背景示意，不是本机测量或设备排名。</p>
-<details class="g05-content-note" id="nc-storage-depth" style="max-width:100%;min-width:0;overflow-wrap:anywhere"><summary>深入：把数量级与训练等待分开算（可跳过）</summary>
+<details class="g05-content-note lesson-bounded-table" id="nc-storage-depth"><summary>深入：把数量级与训练等待分开算（可跳过）</summary>
 <p><strong>只做单位换算：</strong>假设两次可比读取的延迟分别为 100 ns 与 100 μs，则后者为 100000 ns，是前者的 1000 倍，即 3 个数量级。这是设定值的算术，不是所有 DRAM/SSD 的规格；缓存命中、块大小、队列深度、读写方式和设备都会改变观测。</p>
 <p><strong>延迟可重叠，成本仍存在：</strong>顺序批量读与并发预取能摊薄每次请求开销；若平均供给不足以覆盖训练消耗，再多缓冲也只能暂时延后等待。只有预取及时完成且资源/缓冲充足，才可能把这部分等待隐藏在计算后面，还需看尾延迟和实际 GPU 等待。</p>
 <p><strong>分片还要写出来：</strong>上面的 <a href="#nc-fsperf-depth">读／元数据／写对照</a> 补充预处理生成分片的代价；仅比较读吞吐，不能代表已确认持久化的生成速率。</p>
