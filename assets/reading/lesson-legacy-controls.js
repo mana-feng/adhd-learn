@@ -56,10 +56,12 @@
     refresh();
   });
 
-  addEventListener('scroll', () => {
-    const bar = document.getElementById('scrollbar');
-    if (!bar) return;
-    const range = root.scrollHeight - root.clientHeight;
-    bar.style.width = (range > 0 ? root.scrollTop / range * 100 : 0) + '%';
-  }, { passive: true });
+  if (script.dataset.emitScroll !== 'false') {
+    addEventListener('scroll', () => {
+      const bar = document.getElementById('scrollbar');
+      if (!bar) return;
+      const range = root.scrollHeight - root.clientHeight;
+      bar.style.width = (range > 0 ? root.scrollTop / range * 100 : 0) + '%';
+    }, { passive: true });
+  }
 })();
