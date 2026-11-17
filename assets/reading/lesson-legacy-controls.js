@@ -1,0 +1,65 @@
+(function () {
+  const script = document.currentScript;
+  const key = script.dataset.progressKey;
+  const file = script.dataset.progressFile;
+  const root = document.documentElement;
+  const themeKey = 'recsys-theme';
+  const doneSelector = '.js-done-btn';
+  try {
+    const savedTheme = localStorage.getItem(themeKey);
+    if (savedTheme) root.setAttribute('data-theme', savedTheme);
+  } catch {
+    // System theme remains in effect when storage is unavailable.
+  }
+
+  function load() {
+    try { return JSON.parse(localStorage.getItem(key)) || {}; }
+    catch { return {}; }
+  }
+
+  function refresh() {
+    const done = !!load()[file];
+    for (const button of document.querySelectorAll(doneSelector)) {
+      button.classList.toggle('done', done);
+      button.textContent = done
+        ? (button.dataset.long ? '✅ 已完成本章（点击撤销）' : '✅ 已完成')
+        : (button.dataset.long ? '完成了？点这里打卡 ✔' : '☐ 打卡');
+    }
+  }
+
+  const initialButtons = new MutationObserver(records => {
+    const hasNewButton = records.some(record => Array.from(record.addedNodes).some(node =>
+      node.nodeType === Node.ELEMENT_NODE &&
+      (node.matches(doneSelector) || node.querySelector(doneSelector))
+    ));
+    if (hasNewButton) refresh();
+  });
+  initialButtons.observe(root, { childList: true, subtree: true });
+  document.addEventListener('DOMContentLoaded', () => initialButtons.disconnect(), { once: true });
+
+  document.addEventListener('click', event => {
+    if (!(event.target instanceof Element)) return;
+    const button = event.target.closest('#themeToggle, .js-done-btn');
+    if (!button) return;
+    if (button.id === 'themeToggle') {
+      const current = root.getAttribute('data-theme');
+      const dark = current ? current === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+      const next = dark ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      localStorage.setItem(themeKey, next);
+      return;
+    }
+    const progress = load();
+    if (progress[file]) delete progress[file];
+    else progress[file] = Date.now();
+    localStorage.setItem(key, JSON.stringify(progress));
+    refresh();
+  });
+
+  addEventListener('scroll', () => {
+    const bar = document.getElementById('scrollbar');
+    if (!bar) return;
+    const range = root.scrollHeight - root.clientHeight;
+    bar.style.width = (range > 0 ? root.scrollTop / range * 100 : 0) + '%';
+  }, { passive: true });
+})();
