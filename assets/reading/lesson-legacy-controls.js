@@ -5,11 +5,14 @@
   const root = document.documentElement;
   const themeKey = 'recsys-theme';
   const doneSelector = '.js-done-btn';
-  try {
-    const savedTheme = localStorage.getItem(themeKey);
-    if (savedTheme) root.setAttribute('data-theme', savedTheme);
-  } catch {
-    // System theme remains in effect when storage is unavailable.
+  const manual = script.dataset.controlsInit === 'manual';
+  if (!manual) {
+    try {
+      const savedTheme = localStorage.getItem(themeKey);
+      if (savedTheme) root.setAttribute('data-theme', savedTheme);
+    } catch {
+      // System theme remains in effect when storage is unavailable.
+    }
   }
 
   function load() {
@@ -27,6 +30,34 @@
     }
   }
 
+  function activate(button) {
+    if (button.id === 'themeToggle') {
+      const current = root.getAttribute('data-theme');
+      const dark = current ? current === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
+      const next = dark ? 'light' : 'dark';
+      root.setAttribute('data-theme', next);
+      localStorage.setItem(themeKey, next);
+      return;
+    }
+    const progress = load();
+    if (progress[file]) delete progress[file];
+    else progress[file] = Date.now();
+    localStorage.setItem(key, JSON.stringify(progress));
+    refresh();
+  }
+
+  if (manual) {
+    script.initializeControls = function () {
+      document.querySelectorAll(doneSelector).forEach(button => {
+        button.addEventListener('click', () => activate(button));
+      });
+      refresh();
+      const themeButton = document.getElementById('themeToggle');
+      if (themeButton) themeButton.addEventListener('click', () => activate(themeButton));
+    };
+    return;
+  }
+
   const initialButtons = new MutationObserver(records => {
     const hasNewButton = records.some(record => Array.from(record.addedNodes).some(node =>
       node.nodeType === Node.ELEMENT_NODE &&
@@ -41,19 +72,7 @@
     if (!(event.target instanceof Element)) return;
     const button = event.target.closest('#themeToggle, .js-done-btn');
     if (!button) return;
-    if (button.id === 'themeToggle') {
-      const current = root.getAttribute('data-theme');
-      const dark = current ? current === 'dark' : matchMedia('(prefers-color-scheme: dark)').matches;
-      const next = dark ? 'light' : 'dark';
-      root.setAttribute('data-theme', next);
-      localStorage.setItem(themeKey, next);
-      return;
-    }
-    const progress = load();
-    if (progress[file]) delete progress[file];
-    else progress[file] = Date.now();
-    localStorage.setItem(key, JSON.stringify(progress));
-    refresh();
+    activate(button);
   });
 
   if (script.dataset.emitScroll !== 'false') {
