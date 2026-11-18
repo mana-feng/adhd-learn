@@ -1,5 +1,10 @@
 (function () {
   const script = document.currentScript;
+  if (script.dataset.controlsProfile === 'unguarded-theme') {
+    var t=localStorage.getItem('recsys-theme');
+    if(t)document.documentElement.setAttribute('data-theme',t);
+    return;
+  }
   const key = script.dataset.progressKey;
   const file = script.dataset.progressFile;
   const root = document.documentElement;
@@ -55,7 +60,12 @@
       const themeButton = document.getElementById('themeToggle');
       if (themeButton) themeButton.addEventListener('click', () => activate(themeButton));
     };
-    script.initializeScroll = function () {
+    script.initializeScroll = function (targetId) {
+      if(targetId){
+        const target=document.getElementById(targetId);
+        addEventListener('scroll',function(){var h=document.documentElement, m=h.scrollHeight-h.clientHeight;target.style.width=(m>0?(h.scrollTop/m*100):0)+'%';},{passive:true});
+        return;
+      }
       addEventListener('scroll',function(){var h=document.documentElement,
         m=h.scrollHeight-h.clientHeight;bar.style.width=(m>0?(h.scrollTop/m*100):0)+'%';},{passive:true});
     };
