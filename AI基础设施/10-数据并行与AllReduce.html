@@ -4,7 +4,7 @@
 <title>10 · 数据并行与 AllReduce · AI 基础设施</title>
 <script src="../assets/reading/lesson-legacy-controls.js" data-progress-key="aiinfra" data-progress-file="10-数据并行与AllReduce.md"></script><link rel="stylesheet" href="../assets/numpy-lesson-theme.v1.css"><link rel="stylesheet" href="../assets/reading/lesson-body-base.css"><link rel="stylesheet" href="../assets/lesson-shell-base.css"><link rel="stylesheet" href="../assets/reading/lesson-prose-base.css">
 <link rel="stylesheet" href="../assets/numpy-lesson-prose-extras.v1.css">
-<link rel="stylesheet" href="../assets/reading/lesson-table-base.css">
+<link rel="stylesheet" href="../assets/reading/lesson-table-base.css?v=fed837f4a8541b4b">
 <link rel="stylesheet" href="../assets/numpy-lesson-supplements-before-nav.v1.css">
 
 <link rel="stylesheet" href="../assets/lesson-page-navigation.v1.css">
@@ -141,7 +141,7 @@
 </blockquote>
 <p id="nc-dp-ddp"><strong>先分清名字：</strong>数据并行是一类“模型副本分摊数据”的方法；PyTorch 的 <code>nn.DataParallel</code> 和 <code>DistributedDataParallel</code>（DDP）是不同实现。上图按梯度归约型数据并行理解，下面代码用 DDP。先记住这一区分，就可以继续读原代码；具体机制放在下面。</p>
 <details class="g05-content-note" id="nc-dp-depth"><summary>深入：DP 实现与 DDP 怎样分工（可跳过）</summary>
-<div class="tw"><table style="min-width:38em;table-layout:fixed"><thead><tr><th style="width:22%">比较什么</th><th>nn.DataParallel</th><th>DDP 常用每 GPU 一进程配置</th></tr></thead><tbody>
+<div class="tw"><table class="lesson-table-fixed lesson-table-sized" style="--lesson-table-min-width:38em"><thead><tr><th class="lesson-table-cell-width" style="--lesson-column-width:22%">比较什么</th><th>nn.DataParallel</th><th>DDP 常用每 GPU 一进程配置</th></tr></thead><tbody>
 <tr><td>进程与副本</td><td>单进程多线程；每次 forward 在设备上复制模块。</td><td>多个进程，各自持有模型副本；初始化后不按 DP 的方式每次重新复制。</td></tr>
 <tr><td>输入与输出</td><td>默认沿 batch 维 scatter 输入，各副本执行，再 gather 输出。</td><td>不自动切分输入；调用方用采样器或其他数据分配方式喂各 rank，输出通常留在各进程。</td></tr>
 <tr><td>反向与更新</td><td>副本梯度归约回原模块；最终尺度还取决于输出上的 loss 归约。</td><td>反向触发梯度桶 all-reduce，各 rank 依相同更新规则更新；已有分桶/重叠和 no_sync 见下一节。</td></tr>
@@ -219,7 +219,7 @@
 <section class="visual-block visual-block-flow" aria-label="结果对照"><p class="visual-block-title">结果对照</p><div class="vb-flow"><div class="vb-flow-row"><span class="vb-flow-step">N 张卡排成环，梯度切成 N 份</span></div><div class="vb-flow-row"><span class="vb-flow-step">阶段① ReduceScatter（转 N-1 步）：</span></div><div class="vb-flow-row"><span class="vb-flow-step">每一步，每张卡把手里的一份发给下家、从上家收一份并累加</span></div><div class="vb-flow-row"><span class="vb-flow-step">结束时，第 i 张卡持有【第 i 份的完整求和】</span></div><div class="vb-flow-row"><span class="vb-flow-step">阶段② AllGather（再转 N-1 步）：</span></div><div class="vb-flow-row"><span class="vb-flow-step">把各自那份完整结果传遍全环</span></div><div class="vb-flow-row"><span class="vb-flow-step">结束时，所有卡都有完整的求和结果</span></div></div></section>
 <h3 id="ring-four-gpu">先追踪一份：4 张卡怎样把 A 算成 10</h3>
 <p>把每张卡的梯度都切成 A、B、C、D 四份。只看 A：GPU0～GPU3 的 A 分别是 1、2、3、4，环方向是 0→1→2→3→0。下面的数字是<strong>教学用标量</strong>；真实分片是一段向量，并且 B、C、D 会在其他链路上同时流动。</p>
-<div class="tw"><table style="min-width:42em"><thead><tr><th>阶段</th><th>这一步发生什么</th><th>A 的状态</th></tr></thead><tbody>
+<div class="tw"><table class="lesson-table-minimum" style="--lesson-table-min-width:42em"><thead><tr><th>阶段</th><th>这一步发生什么</th><th>A 的状态</th></tr></thead><tbody>
 <tr><td>RS 第 1 步</td><td>GPU0 把 A=1 发给 GPU1；GPU1 与自己的 A=2 相加</td><td>1+2=3</td></tr>
 <tr><td>RS 第 2 步</td><td>GPU1 把部分和 3 发给 GPU2；GPU2 再加自己的 3</td><td>3+3=6</td></tr>
 <tr><td>RS 第 3 步</td><td>GPU2 把部分和 6 发给 GPU3；GPU3 再加自己的 4</td><td>6+4=<strong>10</strong></td></tr>
@@ -316,7 +316,7 @@
 </blockquote>
 <hr />
 <h2 id="parallel-boundary">🧭 六、它和其他并行方案的边界</h2>
-<div class="tw"><table style="min-width:46em"><thead><tr><th>方案</th><th>设备上放什么</th><th>主要通信</th><th>解决的核心问题</th></tr></thead><tbody>
+<div class="tw"><table class="lesson-table-minimum" style="--lesson-table-min-width:46em"><thead><tr><th>方案</th><th>设备上放什么</th><th>主要通信</th><th>解决的核心问题</th></tr></thead><tbody>
 <tr><td><strong>DDP / AllReduce 数据并行</strong></td><td>每个 rank 都有完整参数、梯度和优化器状态；激活只对应本 rank 的 local microbatch</td><td>同步归约梯度</td><td>模型放得下时，提高训练吞吐；不分片三类模型状态</td></tr>
 <tr><td><strong>参数服务器（Parameter Server）</strong></td><td>worker 计算梯度；中心或分片 server 保存/更新参数</td><td>worker push 梯度、pull 参数；可同步也可异步</td><td>把更新职责放到 server；异步模式还要处理参数陈旧，不等同于 AllReduce</td></tr>
 <tr><td><strong>ZeRO / FSDP</strong></td><td>把优化器状态、梯度、参数中的部分或全部分片</td><td>按阶段使用 reduce-scatter、all-gather 等集合通信</td><td>减少每卡模型状态显存；它仍属于数据并行家族，但通信时机与内容更复杂</td></tr>
