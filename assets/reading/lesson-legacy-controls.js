@@ -55,6 +55,10 @@
       const themeButton = document.getElementById('themeToggle');
       if (themeButton) themeButton.addEventListener('click', () => activate(themeButton));
     };
+    script.initializeScroll = function () {
+      addEventListener('scroll',function(){var h=document.documentElement,
+        m=h.scrollHeight-h.clientHeight;bar.style.width=(m>0?(h.scrollTop/m*100):0)+'%';},{passive:true});
+    };
     return;
   }
 
