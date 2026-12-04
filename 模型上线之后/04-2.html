@@ -1,0 +1,1244 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-2 · 教科书里几乎不提的两种不一致；特征 schema 契约 · 模型上线之后</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="模型上线之后" data-progress-key="ops-progress" data-progress-file="04-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-2 · 教科书里几乎不提的两种不一致；特征 schema 契约</span>
+  <span class="prevnext"><a href="04-1.html" aria-label="上一页">←</a>
+  <a href="04-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">模型上线之后 · 04-2</p>
+  <h1 id="page-title">04-2 · 教科书里几乎不提的两种不一致；特征 schema 契约</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>还有两种不一致教科书几乎不提：线上特征服务超时会返回默认值继续预测，这类降级样本占 2～5%，高峰期可能到 15%，训练集里却一条都没有；target encoding 训练时用全量算、线上只能用滚动统计，长尾类别受影响最大，整体指标看不出来。工程上的解法是特征 schema 契约：让代码检查列顺序、类型、类别词表和归一化参数，把 schema 指纹写进预测日志，高 QPS 时每 100 条抽查 1 条。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>在日志里标记并分开评估降级样本；说出统计类特征口径不一致为什么伤长尾；写一个特征 schema 校验，并为校验失败选择处理策略；说出那次 sklearn 升级事故为什么所有监控都是绿的。</p>
+  <p class="prereq"><strong>先修：</strong>04-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 还有两种，教科书里几乎不提</a><a href="#s2">2. 把它变成工程约束：特征 schema 契约</a><a href="#s3">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为降级样本只占 3%，影响不大。高峰期可能到 15%，而高峰期正是流量和收入最集中的时候（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 还有两种，教科书里几乎不提</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="8">⑧ 线上有&quot;降级样本&quot;，训练数据里没有</h3>
+  <p>信息关系</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>线上：</strong>特征服务 30ms 超时 → 返回默认值 → 模型照常预测</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这类请求占 2~5%（高峰期可能到 15%）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>训练：</strong>离线管道慢慢跑，每个特征都拿得到</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>训练集里一条降级样本都没有</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型从来没见过「一半特征是默认值」的输入</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>它在这些样本上的表现完全不可控</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你以为</th><th scope="col">实际</th></tr></thead>
+  <tbody><tr><th scope="row">降级样本只占 3%，影响不大</th><td>高峰期占 15%，而高峰期正是流量和收入最集中的时候</td></tr><tr><th scope="row">默认值填 0 就行</th><td>0 在很多特征上是有意义的取值，模型会当真信号用</td></tr><tr><th scope="row">训练时随便补一点就行</th><td>补的分布和线上不一样，等于制造了新的不一致</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>两个正确做法：</strong>1. 在线上日志里打一个 is_degraded 标记，训练时把这类样本如实保留，并分开评估这部分的指标。2. 用一个明确的哨兵值（如 -999 或专门的 missing 类别）而不是 0，让模型能学到&quot;这是缺失&quot;而不是&quot;这个值是 0&quot;。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title" id="9-vs"><strong>⑨ 统计类特征的口径：全量 vs 滚动</strong></p>
+  <ul class="xm-structured-list"><li>算一算
+      </li><li class="xm-list-lead"><strong>训练：</strong>target encoding 用整个训练集算类别均值
+      </li><li>「北京」的历史转化率 = 3.2%（用了全部 180 天数据）
+      </li><li class="xm-list-lead"><strong>线上：</strong>只能用截止到此刻的滚动统计
+      </li><li>「北京」的转化率 = 2.9%（用了最近 30 天）
+      </li><li>→ 同一个类别，两边的编码值不一样
+      </li><li class="xm-list-lead"><strong>→ 而且差多少取决于类别：</strong>新类别差得最多
+      </li><li class="xm-list-lead"><strong>注意：</strong>这类不一致有个特别讨厌的性质：它对高频类别影响小、对长尾类别影响大，所以整体指标看不出来，只有长尾人群在悄悄变差。对策：训练时也用滚动窗口算（time-aware target encoding），两边窗口长度一致。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 把它变成工程约束：特征 schema 契约</h2>
+  <p class="xm-labeled-paragraph"><strong>前面所有问题的共同解法是一句话：</strong>别让人去&quot;记住&quot;特征该长什么样，让代码去检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> hashlib, json, numpy </span><span class="k">as</span><span> np</span>
+
+<span class="c1"># ⭐ 训练结束时，把 schema 和模型一起保存</span>
+<span class="k">def</span><span class="nf"> make_contract</span><span>(columns, dtypes, encoders, scaler):</span>
+<span>    spec = {</span>
+<span class="s2">        "columns"</span><span>: </span><span class="nb">list</span><span>(columns),                       </span><span class="c1"># ⭐ 顺序就是契约（挡第⑦条）</span>
+<span class="s2">        "dtypes"</span><span>: {c: </span><span class="nb">str</span><span>(d) </span><span class="k">for</span><span> c, d </span><span class="k">in</span><span class="nb"> zip</span><span>(columns, dtypes)},</span>
+<span class="s2">        "cat_vocab"</span><span>: {c: </span><span class="nb">sorted</span><span>(e.classes_.tolist()) </span><span class="k">for</span><span> c, e </span><span class="k">in</span><span> encoders.items()},</span>
+<span class="s2">        "scaler_mean"</span><span>: scaler.mean_.tolist(),           </span><span class="c1"># ⭐ 归一化参数必须一起存（挡第⑤条）</span>
+<span class="s2">        "scaler_std"</span><span>: scaler.scale_.tolist(),</span>
+<span>    }</span>
+<span>    spec[</span><span class="s2">"fingerprint"</span><span>] = hashlib.md5(</span>
+<span>        json.dumps(spec, sort_keys=</span><span class="k">True</span><span>).encode()).hexdigest()[:</span><span class="mi">12</span><span>]</span>
+<span class="k">    return</span><span> spec</span>
+
+
+<span class="c1"># ⭐ 线上每次构造特征向量时校验，不通过就【拒绝服务】而不是继续算</span>
+<span class="k">def</span><span class="nf"> enforce</span><span>(vec_df, spec, strict=</span><span class="k">True</span><span>):</span>
+<span class="k">    if</span><span class="nb"> list</span><span>(vec_df.columns) != spec[</span><span class="s2">"columns"</span><span>]:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="k">f</span><span class="s2">"特征顺序/集合不符：</span><span>{</span><span class="nb">set</span><span>(vec_df.columns) ^ </span><span class="nb">set</span><span>(spec[</span><span class="s2">'columns'</span><span>])}</span><span class="s2">"</span><span>)</span>
+<span>    bad = []</span>
+<span class="k">    for</span><span> c, vocab </span><span class="k">in</span><span> spec[</span><span class="s2">"cat_vocab"</span><span>].items():</span>
+<span>        unseen = </span><span class="nb">set</span><span>(vec_df[c].astype(</span><span class="nb">str</span><span>)) - </span><span class="nb">set</span><span>(vocab)</span>
+<span class="k">        if</span><span> unseen:</span>
+<span>            bad.append((c, </span><span class="nb">list</span><span>(unseen)[:</span><span class="mi">5</span><span>]))           </span><span class="c1"># ⭐ 未见类别要显式暴露（挡第④条）</span>
+<span class="k">    if</span><span> bad </span><span class="k">and</span><span> strict:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="k">f</span><span class="s2">"出现未见过的类别：</span><span>{bad}</span><span class="s2">"</span><span>)</span>
+<span class="k">    return</span><span> bad</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>fingerprint 这一行值得单独说：把 schema 指纹写进预测日志。事后排查时，你能立刻回答&quot;这条预测是用哪个版本的特征定义算的&quot; —— 而这个问题在没有指纹时，通常要查半天代码提交记录。第 17 章会把它扩展成完整的版本体系。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>&quot;不通过就拒绝服务&quot;这个选择要想清楚：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">策略</th><th scope="col">好处</th><th scope="col">坏处</th><th scope="col">适合</th></tr></thead>
+  <tbody><tr><th scope="row">抛异常，走降级</th><td>错误不会静默扩散</td><td>可用性下降</td><td>风控、金融、医疗</td></tr><tr><th scope="row">记日志 + 继续算</th><td>可用性高</td><td>回到了静默失效 </td><td>只在纯排序场景可考虑</td></tr><tr><th scope="row">抛异常但只抽样校验</th><td>折中，开销低</td><td>有漏网</td><td>高 QPS 场景</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>实践建议：</strong>第三种。每 100 条校验 1 条，开销可以忽略，而任何系统性的 schema 问题在几秒内就会被抽到。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title" id="schema_1"><strong>一个真实的 schema 事故</strong></p>
+  <ul class="xm-structured-list"><li>结果对照
+      </li><li>某风控模型，训练环境 sklearn 0.24 → 生产镜像升级到 1.1
+      </li><li>OneHotEncoder 的 categories_ 排序规则在版本间有差异
+      </li><li>同样的原始数据，one-hot 后的列顺序变了
+      </li><li>现象：
+      </li><li>· 服务不报错 ← 维度一样
+      </li><li>· 预测分数分布几乎没变 ← 监控全绿
+      </li><li>· 通过率从 88% 变成 87.6% ← 在正常波动内
+      </li><li class="xm-list-lead"><strong>两个月后：</strong>坏账率从 1.8% 涨到 4.1% ← 标签延迟 60 天才暴露
+      </li><li class="xm-list-lead"><strong>损失：</strong>两个月的坏账增量
+      </li><li class="xm-list-lead"><strong>三个可以带走的点：</strong>1. 依赖版本本身就是特征定义的一部分 —— 训练和推理的库版本必须锁死（requirements.lock / 同一个镜像）。2. 这个事故里所有监控都是绿的 —— 因为分布真的没变，变的只是列的对应关系。只有 schema 契约（列顺序校验）能挡住它。3. 标签延迟 60 天，意味着它至少烧掉两个月（第 7 章）。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>九种不一致里，真正该记的是它们各自为什么发现不了：特征穿越用了预测时拿不到的字段——离线交叉验证完全发现不了，因为两边都有那个字段；新类别静默映射成 0——把所有没见过的取值当成同一个；特征顺序错位最隐蔽——形状对、类型对、不报错，只是每个权重乘错了特征，表现得就像「模型不行」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>两种教科书不提的：</strong>线上有「降级样本」而训练数据里没有——特征服务超时返回默认值，占比不低，而高峰期占比更高，那正是收入最集中的时候；处方是如实打标记保留，并且用哨兵值而不是 0。另一种是统计口径不同，它对高频类别影响小、长尾影响大，所以整体指标看不出来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>工程解法是特征 schema 契约：</strong>列顺序、类型、类别词表、归一化参数，并把指纹写进预测日志，校验不过就拒绝服务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>那次事故的形状：</strong>升了一个依赖的小版本，编码器的列顺序变了——不报错、分数分布几乎没变、监控全绿，而标签延迟让它两个月后才以坏账率翻倍的形式暴露。教训两条：依赖版本本身就是特征定义的一部分，而且只有列顺序校验能挡住它。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>04-3 讲 Feature Store 怎样让两边从同一份定义取特征，以及时间点正确连接。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 什么是「降级样本」？为什么说&quot;只占 3% 影响不大&quot;是错的？两个正确做法是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 统计类特征的口径不一致有什么讨厌的性质？为什么整体指标看不出来？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. schema 契约里的 fingerprint 有什么用？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 校验不通过时三种策略各适合什么场景？高 QPS 时推荐哪种？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. sklearn 版本升级那个事故里，为什么所有监控都是绿的？什么能挡住它？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 线上特征服务超时会返回默认值继续预测，这类样本占 2~5%，但训练集里一条都没有——模型从没见过&quot;一半特征是默认值&quot;的输入。&quot;3% 影响不大&quot;错在：高峰期能到 15%，而高峰期正是流量和收入最集中的时候。两个正确做法：①日志里打 is_degraded 标记，训练时如实保留并分开评估 ②用明确的哨兵值（如 -999）而不是 0，因为 0 在很多特征上是有意义的取值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 训练用全量算 target encoding、线上只能用滚动窗口，差多少取决于类别，新类别差得最多。讨厌的性质是对高频类别影响小、对长尾影响大，所以整体指标看不出来，只有长尾人群在悄悄变差。对策：训练时也用滚动窗口，两边窗口长度一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 把 schema 指纹写进预测日志，事后能立刻回答&quot;这条预测是用哪个版本的特征定义算的&quot;——没有它时这个问题通常要查半天提交记录。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 抛异常走降级（风控/金融/医疗，错误不会静默扩散）、记日志继续算（回到静默失效，只在纯排序场景可考虑）、抽样校验 + 抛异常（高 QPS 推荐这种：每 100 条查 1 条，开销可忽略，任何系统性问题几秒内就会被抽到）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 因为分布真的没变，变的只是列的对应关系——维度一样、不报错、分数分布几乎不动、通过率只从 88% 到 87.6%（在正常波动内）。只有 schema 契约（列顺序校验）能挡住它；另外依赖版本本身就是特征定义的一部分，训练和推理必须锁死同一个镜像。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-1</span>
+          <span class="chapter-card-title">七种最常见的不一致；怎么发现、怎么根治；检查清单</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-3</span>
+          <span class="chapter-card-title">Feature Store：让两边从同一份定义取特征</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

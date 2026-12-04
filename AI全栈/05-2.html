@@ -1,0 +1,1421 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05-2 · SSE 报文长什么样，浏览器怎样切出完整事件？ · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="05-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">05-2 · SSE 报文长什么样，浏览器怎样切出完整事件？</span>
+  <span class="prevnext"><a href="05-1.html" aria-label="上一页">←</a>
+  <a href="05-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 05-2</p>
+  <h1 id="page-title">05-2 · SSE 报文长什么样，浏览器怎样切出完整事件？</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>本板块的 SSE 帧是一行 data: {JSON} 加一个空行，帧类型放在 JSON 的 type 字段（delta / usage / error / done），错误帧必须同时带 message 和 trace_id。浏览器要凑齐 UTF-8 字节和结束事件的空行，才能交出一条完整事件。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>用 sse() 把一段带换行的文本编成合法的帧；写出一次成功请求的完整事件流；给定几次读取到的字节，判断哪一次才能显示文字。</p>
+  <p class="prereq"><strong>先修：</strong>05-1（为什么选 SSE；事件格式和传输分帧是两层）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. SSE 报文长什么样</a><a href="#s2">2. 自己编一遍：sse() 与两种换行</a><a href="#s3">3. 跟一遍请求：从「我要退货」到完整回复</a><a href="#s4">4. 浏览器读到半个字、半个事件怎么办？</a><a href="#s5">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把模型正文里的换行和 SSE 结束事件的换行混为一谈。前者要用 json.dumps 转义成两个字符，后者才是帧边界（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. SSE 报文长什么样</h2>
+  <p>服务端发送事件（Server-Sent Events，SSE）为持续到来的响应体规定了事件边界。先记住本章用到的三点：data: 是内容、空行结束一帧、冒号开头的行是注释（前端会忽略，正好拿来做心跳）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>本板块的统一帧格式：</strong>每帧一行 data: {JSON}，帧间空一行，帧的类型放在 JSON 负载的 type 字段里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>要点</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>data: {&quot;type&quot;:&quot;delta&quot;,&quot;text&quot;:&quot;你&quot;}</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>data: {&quot;type&quot;:&quot;delta&quot;,&quot;text&quot;:&quot;好&quot;}</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>data: {&quot;type&quot;:&quot;usage&quot;,&quot;in&quot;:120,&quot;out&quot;:8}</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>失败分支用 error 报错，仍可用 done 结束发送，完整轨迹见 05-4 第 1 节。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>data: {&quot;type&quot;:&quot;done&quot;}</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>SSE 协议本身还有一个 event: 行可以给帧起名字，但本板块不用它 —— 这是「跟着消费方走」的选择。第 10 章会讲：浏览器原生的 EventSource 带不了 Authorization header，所以前端一律用 fetch + ReadableStream 手动解析。手动解析器也可以支持 event:、多行 data:、id: 和 retry:，只是本板块选择单行 JSON 的子集，不能把它称为完整 SSE 解析器。原生 EventSource 按规范自动重连，并可携带 Last-Event-ID；fetch 手动消费不会自动获得这些行为，补发还要求服务端保留事件。详见 HTML 标准 §9.2 与 第 10 章的消费约定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把类型放进 JSON 负载，换来的是「一行 JSON.parse 拿到全部信息」：解析路径只有一条。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同理结束帧写 {&quot;type&quot;:&quot;done&quot;} 而不是 [DONE] —— [DONE] 不是合法 JSON，会让统一的 JSON.parse 当场抛 SyntaxError，逼前端在解析前先加一次特判。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>错误帧的字段名统一用 message（不是 code）：前端拿它是要显示给人看的，需要一句话，不是一个枚举值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但错误帧必须多带一个 trace_id —— 第 3 章立的原则是「每个错误带 trace_id 并同时写进日志」，流式这条路上最容易把它漏掉：非流式出错时 trace_id 在那个 500 的 JSON 里，而流式的状态码早已是 200、那个 JSON 根本不会发出来。漏了的后果很具体：用户说「刚才回答到一半崩了」，你手上什么都没有 —— 而这恰恰是本板块最常见的一种失败。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>done 是应用约定的结束标记。客户端要结合此前的事件判断结果，有 error 的回复仍然失败。注释心跳、用量事件和 HTTP 响应体结束都不能代替这项判断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>注意 message 和 trace_id 的分工，两者缺一不可：message 是给人看的一句人话（别塞异常原文，上游报错常带着密钥前缀、内网 IP、SQL 片段）；trace_id 是给你查的，它在日志里对应着完整细节。一句人话 + 一个能报的号，就是这一对的全部用意。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 自己编一遍：sse() 与两种换行</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># sse.py —— SSE 报文自己编一遍。看清楚字节长什么样，坑就少一半</span>
+<span class="k">import</span><span> json</span>
+
+
+<span class="k">def</span><span class="nf"> sse</span><span>(payload):</span>
+<span class="s2">    """把一帧编成 SSE 文本。⭐ 硬规则只有一条：一帧以【空行】结束。</span>
+<span class="s2">    ⭐ 本板块约定：payload 永远是 dict，帧类型放在它的 "type" 字段里。"""</span>
+<span>    body = json.dumps(payload, ensure_ascii=</span><span class="k">False</span><span>)          </span><span class="c1"># ⭐ 永远 JSON 包一层</span>
+<span>    lines = [</span><span class="s2">"data: %s"</span><span> % ln </span><span class="k">for</span><span> ln </span><span class="k">in</span><span> body.split(</span><span class="s2">"\n"</span><span>)]    </span><span class="c1"># 兜底：万一真有换行就拆成多行</span>
+<span class="k">    return</span><span class="s2"> "\n"</span><span>.join(lines) + </span><span class="s2">"\n\n"</span><span class="c1">         # ⭐ 两个 \n：一个收本行，一个收本帧</span>
+
+
+<span class="k">def</span><span class="nf"> comment</span><span>(text=</span><span class="s2">""</span><span>):</span>
+<span class="k">    return</span><span class="s2"> ": %s\n\n"</span><span> % text                 </span><span class="c1"># ⭐ 冒号开头 = 注释帧，用来做心跳</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    wire = </span><span class="s2">""</span><span>.join([sse({</span><span class="s2">"type"</span><span>: </span><span class="s2">"delta"</span><span>, </span><span class="s2">"text"</span><span>: </span><span class="s2">"退"</span><span>}),</span>
+<span>                    comment(</span><span class="s2">"ping"</span><span>),</span>
+<span>                    sse({</span><span class="s2">"type"</span><span>: </span><span class="s2">"delta"</span><span>, </span><span class="s2">"text"</span><span>: </span><span class="s2">"第一行\n第二行"</span><span>}),   </span><span class="c1"># ⭐ 内容里带换行</span>
+<span>                    sse({</span><span class="s2">"type"</span><span>: </span><span class="s2">"usage"</span><span>, </span><span class="s2">"in"</span><span>: </span><span class="mi">120</span><span>, </span><span class="s2">"out"</span><span>: </span><span class="mi">340</span><span>}),</span>
+<span>                    sse({</span><span class="s2">"type"</span><span>: </span><span class="s2">"done"</span><span>})])</span>
+<span class="nb">    print</span><span>(wire.replace(</span><span class="s2">"\n"</span><span>, </span><span class="s2">"\\n\n"</span><span>))       </span><span class="c1"># 把换行显示出来才看得清帧边界</span>
+<span class="c1">    # ⭐ 看第三帧：换行已被 json.dumps 转义成 \n 两个字符，所以它仍然只占【一帧】</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>两个换行问题要分开。① 模型正文里的原始换行会破坏单行 JSON 约定，用 json.dumps 把它转义成 \n 两个字符。② SSE 的两个真实换行用来结束数据行和事件。少了最后的空行，客户端会继续等，甚至在读到响应末尾时丢掉这个未完成事件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 跟一遍请求：从「我要退货」到完整回复</h2>
+  <p>用第 04 章讲过的请求与响应，来跟一遍退货对话。用户点发送后，如果第一段单独到达，页面可以先显示「请」，稍后补成「请提供订单号。」。两段也可能在同一次读取里到达。如果把整段攒在一个 JSON 里，客户端得等生成完才有完整的 JSON 可读。现在把同一条回答分成多次可独立解析的增量事件（delta），每段到达就能更新这条回答。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这条回复经过哪几站</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 浏览器 → 应用后端。用 POST 发送消息列表，并声明想接收事件流。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 应用后端 ↔ 上游模型。校验请求，通过后启动上游生成。后端把上游的文本片段包装成本章的事件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 应用后端 → 浏览器。客户端从同一个 HTTP 响应体持续读字节，按事件顺序追加文本，最后根据结束和错误标记决定界面状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面展示这个接口在应用层看到的方法、头和正文，凭证是占位值。Host、长度和传输分帧由 HTTP 实现处理。输入为一条用户消息，输出和用量数字都为演示设定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>POST /api/chat</span>
+<span>Authorization: Bearer DEMO_TOKEN</span>
+<span>Content-Type: application/json</span>
+<span>Accept: text/event-stream</span>
+<span></span>
+<span>{"messages":[{"role":"user","content":"我要退货"}]}</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>请求头的 Content-Type 描述送去的 JSON，Accept 描述希望收到的格式。下面是校验通过后的响应。usage 的 in 和 out 分别是输入、输出 token 数，单独记账。页面只把两条 delta.text 接成「请提供订单号。」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>200 OK</span>
+<span>Content-Type: text/event-stream</span>
+<span>Cache-Control: no-cache</span>
+<span></span>
+<span>data: {"type":"delta","text":"请"}</span>
+<span></span>
+<span>data: {"type":"delta","text":"提供订单号。"}</span>
+<span></span>
+<span>data: {"type":"usage","in":120,"out":8}</span>
+<span></span>
+<span>data: {"type":"done"}</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 浏览器读到半个字、半个事件怎么办？</h2>
+  <p>HTTP/1.1 的 chunk 和 HTTP/2 的 DATA 帧由 HTTP 实现拆装。浏览器的 reader.read() 拿到响应体的一段字节，每次读到的范围可以跨过这些传输边界。之后还有两层边界需要处理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">读到的内容</th><th scope="col">解码后怎样处理</th><th scope="col">界面文本</th></tr></thead>
+  <tbody><tr><th scope="row">第 1 次：直到「请」的前两个字节 E8 AF</th><td>UTF-8 用 E8 AF B7 编码「请」。解码器先留住未凑齐的两个字节。</td><td>空</td></tr><tr><th scope="row">第 2 次：补到 B7，再读到 &quot;}\n</th><td>解出「请」。文本缓冲已有完整数据行，但还缺结束事件的空行。</td><td>空</td></tr><tr><th scope="row">第 3 次：一个 \n，紧接完整的第二个 delta</th><td>补齐第一条的空行。循环取出两条完整事件，各解析一次 JSON。</td><td>请提供订单号。</td></tr><tr><th scope="row">第 4 次：完整的 usage 和 done</th><td>记用量，收到结束标记。此前没有错误，可以标记完成。</td><td>请提供订单号。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里 \n 代表一个 LF 换行。每次读到字节，用同一个 TextDecoder 以 {stream: true} 解码，结果拼进文本缓冲，再按 \n\n 取出所有完整事件。读完时结束解码，未遇到空行的最后一条事件仍不能交给应用。这个切法限于本章的 LF、单行 data: JSON 子协议。完整 SSE 另支持其他换行形式和多行 data:。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对照 HTTP/1.1 分块编码、UTF-8 流式解码、SSE 事件边界。浏览器代码见 第 10 章。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p><strong>本板块统一帧格式：</strong>每帧一行 data: {JSON}，帧类型放在负载的 type 字段里（delta / usage / error / done）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>不用 SSE 的 event: 行，因为前端是手动解析；结束帧写 {&quot;type&quot;:&quot;done&quot;} 不写 [DONE]——后者不是合法 JSON，会让统一的 JSON.parse 抛错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>错误帧必须多带一个 trace_id，流式最容易漏它：状态码早已是 200，那个装着 trace_id 的 JSON 压根不发，用户只能说「回答到一半崩了」，你查无可查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>浏览器怎么读回来、怎么拼、怎么显示错误帧，在 10 · 把流式接到界面上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>05-3 讲上线后流式为什么会一次性出现，怎样定位是哪一层在缓冲。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 为什么正文内容要用 JSON 包一层再放进 data:？本板块为什么把帧类型放进 JSON 负载，而不用 SSE 的 event: 行？结束帧为什么不写 [DONE]？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 先预测再看答案。第一次读到「请」的前两个字节，第二次补齐该字并读到行尾，第三次才读到空行。哪一次能显示「请」？随后收到 error 和 done 时，这条回答该标为什么状态？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 模型输出里有换行是家常便饭，而本章单行 data: JSON 约定中，未转义换行会破坏 JSON 行；SSE 的事件结束符是空行，规范也支持多行 data: 合并。json.dumps 把换行转义成两个字符，帧就安全了。类型放进负载是跟着消费方走：前端用 fetch 手动解析（EventSource 带不了 Authorization），手动解析器也能支持 event:，只是本课程选择忽略它、限定为单行 JSON 子集；放进负载则一行 JSON.parse 拿到全部信息，解析路径只有一条。同理 [DONE] 不是合法 JSON，会让统一的 JSON.parse 抛 SyntaxError，所以结束帧写成 {&quot;type&quot;:&quot;done&quot;}。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 第三次才能显示「请」。字符完整只是解码成功，空行齐了才有一条可消费的事件。随后收到 error 再收到 done，保留「请」并标为失败、内容未完成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="05-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-1</span>
+          <span class="chapter-card-title">LLM 流式为什么默认选 SSE？</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-3</span>
+          <span class="chapter-card-title">上线后流式为什么一次性出现？找出缓冲的那一层</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

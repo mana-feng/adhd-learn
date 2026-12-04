@@ -1,0 +1,1078 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>16-4 · RoPE 解耦与 MLA 到底省了多少 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="16-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">16-4 · RoPE 解耦与 MLA 到底省了多少</span>
+  <span class="prevnext"><a href="16-3.html" aria-label="上一页">←</a>
+  <a href="16-5.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 16-4</p>
+  <h1 id="page-title">16-4 · RoPE 解耦与 MLA 到底省了多少</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>RoPE 按位置给 k 乘一个旋转矩阵，夹在 query 和上投影之间，吸收就做不成了；DeepSeek 的办法是把位置信息拆成单独的一小段 k^R，内容部分照常吸收。按 DeepSeek-V3 的配置，MLA 每 token 每层缓存 576 个数，约为 MHA 的 1/57、比 GQA-8 还小约 3.5 倍；这些倍数只属于这个配置。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出压缩后的 K 为什么不能直接加 RoPE、DeepSeek 怎样绕过去；按配置算出 MHA、GQA-8、MQA、MLA 每 token 每层各缓存多少；说出目标引擎没有完整 MLA 高效路径时可能出现哪些结果。</p>
+  <p class="prereq"><strong>先修：</strong>16-3；《大模型全景导论》专题 C（RoPE）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. ③ RoPE 解耦：两个优化打架的时候</a><a href="#s2">2. ④ 到底省了多少</a><a href="#s3">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把 DeepSeek 的倍数当成 MLA 的通用收益。它有 128 个头，MHA 那一列显得格外大，换一个模型比例就变（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. ③ RoPE 解耦：两个优化打架的时候</h2>
+  <p>现在有个麻烦。RoPE 是按位置给 k 转一个角度：位置 t 的 k 要乘上一个旋转矩阵 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>R</mi><mi>t</mi></msub></mrow><annotation encoding="application/x-tex">R_t</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>k</mi><mi>t</mi></msub><mo>=</mo><msub><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow></msub><msub><mi>c</mi><mi>t</mi></msub></mrow><annotation encoding="application/x-tex">k_t = W_{UK}c_t</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8444em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03148em;">k</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0315em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal">c</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span>，加了 RoPE 就变成 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>R</mi><mi>t</mi></msub><msub><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow></msub><msub><mi>c</mi><mi>t</mi></msub></mrow><annotation encoding="application/x-tex">R_t W_{UK} c_t</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal">c</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span>。再想做吸收：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><msub><mi>R</mi><mi>s</mi></msub><msub><mi>q</mi><mi>s</mi></msub><msup><mo stretchy="false">)</mo><mi>T</mi></msup><mo stretchy="false">(</mo><msub><mi>R</mi><mi>t</mi></msub><msub><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow></msub><msub><mi>c</mi><mi>t</mi></msub><mo stretchy="false">)</mo><mo>=</mo><msubsup><mi>q</mi><mi>s</mi><mi>T</mi></msubsup><msubsup><mi>R</mi><mi>s</mi><mi>T</mi></msubsup><msub><mi>R</mi><mi>t</mi></msub><msub><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow></msub><msub><mi>c</mi><mi>t</mi></msub><mo>=</mo><msubsup><mi>q</mi><mi>s</mi><mi>T</mi></msubsup><msub><mi>R</mi><mrow><mi>t</mi><mo>−</mo><mi>s</mi></mrow></msub><msub><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow></msub><msub><mi>c</mi><mi>t</mi></msub></mrow><annotation encoding="application/x-tex"> (R_s q_s)^T(R_t W_{UK}c_t)=q_s^T R_s^T R_t W_{UK}c_t=q_s^T R_{t-s}W_{UK}c_t </annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.0913em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">s</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">s</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mclose"><span class="mclose">)</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8413em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span></span></span></span></span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal">c</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.0883em;vertical-align:-0.247em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8413em;"><span style="top:-2.453em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">s</span></span></span><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.247em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8413em;"><span style="top:-2.453em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">s</span></span></span><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.247em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal">c</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.0883em;vertical-align:-0.247em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8413em;"><span style="top:-2.453em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">s</span></span></span><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.247em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">t</span><span class="mbin mtight">−</span><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2083em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal">c</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>中间夹着一个随相对位置变化的旋转，W_UK 挪不过去了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>更准确地说：</strong>RoPE 是相对位置编码，落到分数上是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>R</mi><mrow><mi>t</mi><mo>−</mo><mi>s</mi></mrow></msub></mrow><annotation encoding="application/x-tex">R_{t-s}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8917em;vertical-align:-0.2083em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">t</span><span class="mbin mtight">−</span><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2083em;"><span></span></span></span></span></span></span></span></span></span> —— 它同时依赖查询位置和被查位置，所以没法预先和任何一边的投影矩阵合并。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这一句是整节的支点，如果读着别扭，先去 专题 C · RoPE：位置感 补 RoPE 那一节。关键不是「RoPE 是旋转」这个比喻，是那一章讲清楚的两件事：① 它加在每一层的 Q/K 上（不像正弦编码只加在输入端，所以躲不开）；② 它的效果落到注意力分数上是纯相对的 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>R</mi><mrow><mi>t</mi><mo>−</mo><mi>s</mi></mrow></msub></mrow><annotation encoding="application/x-tex">R_{t-s}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8917em;vertical-align:-0.2083em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">t</span><span class="mbin mtight">−</span><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2083em;"><span></span></span></span></span></span></span></span></span></span>。这两条合起来就是上面「<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow></msub></mrow><annotation encoding="application/x-tex">W_{UK}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span> 挪不过去」的全部原因——不是 DeepSeek 不想吸收，是数学上挪不动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>结果是二选一，而且两个都不能接受：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">选择</th><th scope="col">后果</th></tr></thead>
+  <tbody><tr><th scope="row">放弃吸收，每步展开全部 K</th><td>显存和算力全吃回去，等于白压缩</td></tr><tr><th scope="row">给每个位置偏移各存一份合并矩阵</th><td>数量随上下文长度爆炸</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>DeepSeek 的解法叫「解耦式 RoPE」（decoupled RoPE）：把 k 拆成两半，各管各的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">部分</th><th scope="col">怎么来</th><th scope="col">带 RoPE 吗</th><th scope="col">缓存什么</th></tr></thead>
+  <tbody><tr><th scope="row">内容部分 k^C</th><td>从潜向量 c 展开</td><td>❌ 不带</td><td>只存 c（512 维）</td></tr><tr><th scope="row">位置部分 k^R</th><td>从 hidden 直接投影出一个小向量</td><td>✅ 带</td><td>单独存这 64 维</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>注意力分数变成两项相加：</strong>未缩放的点积是 <code>q^C·k^C + q^R·k^R</code>。通常除以 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msqrt><mrow><msub><mi>d</mi><mi>h</mi></msub><mo>+</mo><msubsup><mi>d</mi><mi>h</mi><mi>R</mi></msubsup></mrow></msqrt></mrow><annotation encoding="application/x-tex">\sqrt{d_h+d_h^R}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.84em;vertical-align:-0.5941em;"></span><span class="mord sqrt"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.2459em;"><span class="svg-align" style="top:-3.8em;"><span class="pstrut" style="height:3.8em;"></span><span class="mord" style="padding-left:1em;"><span class="mord"><span class="mord mathnormal">d</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">h</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord"><span class="mord mathnormal">d</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8231em;"><span style="top:-2.3987em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">h</span></span></span><span style="top:-3.0448em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.00773em;">R</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.3013em;"><span></span></span></span></span></span></span></span></span><span style="top:-3.2059em;"><span class="pstrut" style="height:3.8em;"></span><span class="hide-tail" style="min-width:1.02em;height:1.88em;"><svg xmlns="http://www.w3.org/2000/svg" width="400em" height="1.88em" viewBox="0 0 400000 1944" preserveAspectRatio="xMinYMin slice"><path d="M983 90
+l0 -0
+c4,-6.7,10,-10,18,-10 H400000v40
+H1013.1s-83.4,268,-264.1,840c-180.7,572,-277,876.3,-289,913c-4.7,4.7,-12.7,7,-24,7
+s-12,0,-12,0c-1.3,-3.3,-3.7,-11.7,-7,-25c-35.3,-125.3,-106.7,-373.3,-214,-744
+c-10,12,-21,25,-33,39s-32,39,-32,39c-6,-5.3,-15,-14,-27,-26s25,-30,25,-30
+c26.7,-32.7,52,-63,76,-91s52,-60,52,-60s208,722,208,722
+c56,-175.3,126.3,-397.3,211,-666c84.7,-268.7,153.8,-488.2,207.5,-658.5
+c53.7,-170.3,84.5,-266.8,92.5,-289.5z
+M1001 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.5941em;"><span></span></span></span></span></span></span></span></span>，两项分别是内容维度和位置维度；具体模型还可能为长上下文调整缩放。<a href="https://arxiv.org/abs/2405.04434" target="_blank" rel="noopener">依据：DeepSeek-V2 §2.1.3</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>内容那一项走潜空间，吸收照常做 ✅</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>位置那一项维度只有 64，而且所有头共享同一份（这一点和 MQA 一样），存起来几乎不占地方 ✅</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这一段值得单独记住，它超出 MLA 本身：当两个优化互相打架时，工程上的解法常常不是&quot;选一个&quot;，而是把冲突的那一小部分单独拆出来，让它按老办法走。RoPE 解耦是这个套路最干净的一个例子 —— 64 维的额外开销，买回了整个压缩方案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. ④ 到底省了多少</h2>
+  <p>按 DeepSeek-V3 的注意力配置（128 头、head_dim 128、BF16），每 token 每层：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方案</th><th scope="col">缓存的数字个数</th><th scope="col">相对 MHA</th><th scope="col">每 token 每层字节</th></tr></thead>
+  <tbody><tr><th scope="row">MHA</th><td>2 × 128 × 128 = 32768</td><td>1×</td><td>64 KiB</td></tr><tr><th scope="row">GQA-8</th><td>2 × 8 × 128 = 2048</td><td>1/16</td><td>4 KiB</td></tr><tr><th scope="row">MQA</th><td>2 × 1 × 128 = 256</td><td>1/128</td><td>0.5 KiB</td></tr><tr><th scope="row">MLA</th><td>c 512 + k^R 64 = 576</td><td>≈ 1/57</td><td>1.125 KiB</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>换个说法（DeepSeek-V2 论文里的说法）：MLA 的缓存量相当于&quot;GQA 只分 2.25 组&quot; —— 比 GQA-8 还小 3.5 倍，DeepSeek-V2 论文在其模型和评测设置中报告质量不低于其 MHA 对照。这是论文实验结果，不是换成任意模型、引擎和任务后仍自动成立的定律。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三条要注意的：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 和 GQA 一样，MLA 是架构层面的选择，推理时改不了 —— 选模型时就要看。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. MLA 的高效路径需要推理引擎和注意力内核支持（包括吸收路径与解耦 RoPE）。支持不足时，引擎可能直接拒绝加载、缺少对应内核、走兼容路径，或物化部分 K/V；结果可能表现为报错、速度下降或显存增加，不能预设一定静默展开，也不能预设优势必然全部归零。部署前应查目标版本的模型/后端支持矩阵，并在相同上下文、batch 和 dtype 下实测峰值显存、TTFT、TPOT 与吞吐。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 上面那些倍数是 DeepSeek 的配置。换个模型比例就变 —— 它头特别多（128 个），所以 MHA 那一列显得格外夸张。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>位置编码解耦那一段的教训超出了这个方案本身：两个优化打架时，把冲突的那一小部分拆出来让它按老办法走——很小的额外开销买回了整个压缩方案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>MLA 高效路径需要引擎和内核支持。支持不足时可能拒绝加载、走兼容路径或物化部分 K/V；查支持矩阵，再实测峰值显存与延迟，不要预设一定静默退化或优势全部归零。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《大模型全景导论》专题 C · RoPE：位置感 ｜这里的位置：本章「解耦式 RoPE」的前置。要看的不是「RoPE 是什么」，是那一页讲的位置被混进注意力用的 Q、K，所以注意力分数天然随两个 token 的相对位置变化——正因为它同时依赖查询位置和被查位置，才没法和任何一边的投影矩阵合并，MLA 的吸收才会被卡住。不知道这一条，16-3、16-4 读起来就只是「DeepSeek 拆了个 64 维出来」，不知道为什么非拆不可</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>16-5 讲朴素的 KV 管理浪费在哪、四个能立刻用的优化，并动手算能开多大 batch。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 目标引擎没有完整 MLA 高效路径时，可能出现哪些结果？为什么不能预设它一定静默展开且显存优势归零？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么压缩之后的 K 不能直接加 RoPE？DeepSeek 怎么绕过去的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 引擎可能拒绝加载、缺少对应内核、走兼容路径，或物化部分 K/V；不同结果会分别表现为报错、速度下降或显存增加。应查目标版本的模型/后端支持矩阵，再用相同上下文、batch 与 dtype 实测峰值显存、TTFT、TPOT 和吞吐，不能从“没有专用内核”直接推出唯一行为。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 因为 RoPE 是按位置给 k 乘一个旋转矩阵，而且落到分数上是相对位置 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>R</mi><mrow><mi>t</mi><mo>−</mo><mi>s</mi></mrow></msub></mrow><annotation encoding="application/x-tex">R_{t-s}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8917em;vertical-align:-0.2083em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">t</span><span class="mbin mtight">−</span><span class="mord mathnormal mtight">s</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2083em;"><span></span></span></span></span></span></span></span></span></span> ——它同时依赖查询位置和被查位置，卡在 q 和 c 中间，上投影矩阵挪不过去，吸收就做不成了。DeepSeek 的解法是解耦式 RoPE：把 k 拆成内容部分（从潜向量展开、不带 RoPE）和位置部分 k^R（从 hidden 直接投影出 64 维、带 RoPE、所有头共享），分数 = 两项相加。更一般的教训：两个优化打架时，把冲突的那一小部分单独拆出来让它按老办法走 ——64 维的开销买回了整个压缩方案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="16-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">16-3</span>
+          <span class="chapter-card-title">MLA：存潜向量，「吸收」为什么不用额外花钱</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="16-5.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">16-5</span>
+          <span class="chapter-card-title">朴素管理的浪费与四个能立刻用的优化；算你能开多大 batch</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

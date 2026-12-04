@@ -1,0 +1,838 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09b · 浮点数精度与 NaN 语义 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="09b-浮点数精度与NaN语义.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09b · 浮点数精度与 NaN 语义</span>
+  <span class="prevnext"><a href="09-3.html" aria-label="上一页">←</a>
+  <a href="10-随机数种子与可复现.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 09b</p>
+  <h1 id="page-title">09b · 浮点数精度与 NaN 语义</h1>
+  <p class="question">结果意外变成 0 或 NaN，是输入丢了信息，还是运算用了不合适的规则？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>保住输入差异和减少计算相消是两件事；把 NaN 当作缺失值时，还要明确允许跳过哪些元素。</p>
+  <p class="dek">知识地图 · 先看输入能否区分，再看方差怎么算，最后决定如何对待缺失值。</p>
+  <p class="outcome"><strong>读完会做什么：</strong>手算中心化方差，区分输入量化与相消，并预测 NaN 在两种均值规则下的输出。</p>
+  <p class="prereq"><strong>先修：</strong><a href="08-整数dtype的真相.html">dtype</a> 与 <a href="09-1.html">log 域稳定计算</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#variance">1. 三个不同的数，方差为什么可能算成零？</a><a href="#missing">2. NaN 是传播，还是跳过？</a><a href="#choose">速查：先定位信息在哪一步改变</a><a href="#code">代码核对</a><a href="#checkpoint">✅ 检查点</a><a href="#next">回顾与衔接</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="variance">1. 三个不同的数，方差为什么可能算成零？</h2>
+  <p>输入必须先能区分；若大数只差一点，方差宜先求偏差再平方，避免从两个接近的大数里取很小的差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>浮点数（floating-point number）以有限位数保存有效数字和指数，只能表示离散的数。间隔（spacing）是附近相邻可表示数之间的距离；在 <code>float32</code> 的 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mn>2</mn><mn>24</mn></msup></mrow><annotation encoding="application/x-tex">2^{24}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord"><span class="mord">2</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">24</span></span></span></span></span></span></span></span></span></span></span></span> 处，下一个更大的值相差 <code>2</code>，所以 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mn>2</mn><mn>24</mn></msup><mo>+</mo><mn>1</mn></mrow><annotation encoding="application/x-tex">2^{24} + 1</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8974em;vertical-align:-0.0833em;"></span><span class="mord"><span class="mord">2</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">24</span></span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1</span></span></span></span> 不可表示。把输入舍入成可表示值叫量化（quantization）。一旦不同输入存成同一个值，之后转成 <code>float64</code> 也无法找回它们。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>选三个整数 <code>100000001、100000002、100000003</code>，均值为 <code>100000002</code>。它们以 <code>float32</code> 保存时都舍入为 <code>100000000</code>；以 <code>float64</code> 保存仍是三个不同的数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 251" role="img" aria-label="减完大数后，留下的是误差还是方差？" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 243 Q330 247 7 243 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q104.04 -4 204 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">大数相减：误差还是方差？</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">binary64 输入：100000001、100000002、100000003</text>
+<path d="M32 92 Q159.5 89 287 92 Q292 91 291 97 L291 187 Q292 193 286 192 Q159.5 195 33 192 Q27 193 28 187 L28 97 Q27 91 32 92 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="113" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">两个大数相减</text>
+<text x="38" y="134" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">先分别算均方与均值平方</text>
+<text x="38" y="154" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">在约 10¹⁶ 的位置间隔为 2</text>
+<text x="38" y="174" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">本例浮点差为 0</text>
+<path d="M313 92 Q440.5 89 568 92 Q573 91 572 97 L572 187 Q573 193 567 192 Q440.5 195 314 192 Q308 193 309 187 L309 97 Q308 91 313 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="113" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">先居中再平方</text>
+<text x="319" y="134" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">减去均值：−1、0、1</text>
+<text x="319" y="154" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">平方：1、0、1</text>
+<text x="319" y="174" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">平均：(1+0+1)/3 = 2/3</text>
+<text x="27" y="221" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">若输入先被 float32 舍成同一个数，后续换公式也无法恢复。</text>
+</g>
+</svg>
+<figcaption>追踪 <code>float64</code> 同一组输入的两条计算路径；先中心化能保住小差异，但不能恢复已在 <code>float32</code> 输入中丢失的信息。依据：<a href="https://numpy.org/doc/stable/reference/generated/numpy.var.html" target="_blank" rel="noopener">NumPy <code>var</code></a>、<a href="https://numpy.org/doc/stable/reference/generated/numpy.finfo.html" target="_blank" rel="noopener"><code>finfo</code></a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>总体方差（population variance）量的是一组数据离均值的平均平方距离。若三个值差得不多，应得到小而非必然为零的结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>v</mi><mo>=</mo><mfrac><mn>1</mn><mi>n</mi></mfrac><munderover><mo>∑</mo><mrow><mi>i</mi><mo>=</mo><mn>1</mn></mrow><mi>n</mi></munderover><mo stretchy="false">(</mo><msub><mi>x</mi><mi>i</mi></msub><mo>−</mo><mover accent="true"><mi>x</mi><mo>ˉ</mo></mover><msup><mo stretchy="false">)</mo><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">v=\frac{1}{n}\sum_{i=1}^{n}(x_i-\bar x)^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">v</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.9291em;vertical-align:-1.2777em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3214em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal">n</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord">1</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mop op-limits"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.6514em;"><span style="top:-1.8723em;margin-left:0em;"><span class="pstrut" style="height:3.05em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">i</span><span class="mrel mtight">=</span><span class="mord mtight">1</span></span></span></span><span style="top:-3.05em;"><span class="pstrut" style="height:3.05em;"></span><span><span class="mop op-symbol large-op">∑</span></span></span><span style="top:-4.3em;margin-left:0em;"><span class="pstrut" style="height:3.05em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">n</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.2777em;"><span></span></span></span></span></span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1.1141em;vertical-align:-0.25em;"></span><span class="mord accent"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.5678em;"><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord mathnormal">x</span></span><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="accent-body" style="left:-0.2222em;"><span class="mord">ˉ</span></span></span></span></span></span></span><span class="mclose"><span class="mclose">)</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8641em;"><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>参数：</strong><code>n</code> 是元素总数，要求 <code>n&gt;0</code>，<code>i</code> 从 1 到 <code>n</code>；<code>x_i</code> 是第 <code>i</code> 个同单位的有限值，<code>x̄</code> 是把它们相加再除以 <code>n</code> 的均值；<code>v</code> 是结果，单位为输入单位的平方。平方防止正负偏差抵消；除以 <code>n</code> 是对这组已知数据取平均，对应 <code>ddof=0</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>代入：</strong>三个偏差为 <code>−1、0、1</code>，平方为 <code>1、0、1</code>，得到 <code>(1 + 0 + 1) / 3 = 2/3</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>精确算术中，展开平方后，中间项的平均为 <code>−2x̄²</code>，最后常数项的平均为 <code>+x̄²</code>，所以方差也等于平方的均值减去均值的平方。但浮点中先计算两个约 <code>10¹⁶</code> 的数，舍入后再相减，可能失去差值的有效数字，称为消去误差（cancellation）；此例用 Python <code>float</code> 的顺序求和，两项落到同一个值，结果为 <code>0.0</code>。不是所有环境或求和顺序都得到这个值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="variance">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="missing">2. NaN 是传播，还是跳过？</h2>
+  <p>普通 <code>mean</code> 传播 NaN；把 NaN 明确用作缺失标记时，<code>nanmean</code> 只按非 NaN 值求均值。全 NaN 的切片仍返回 NaN，并发出 <code>RuntimeWarning</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>非数（not a number，NaN）是浮点的特殊值，例如无效运算 <code>0.0 / 0.0</code> 在 NumPy 默认错误配置下产生 NaN 和警告。它不是零，也可能不是缺测：先用 <code>np.isnan</code> 查到它，再决定是否应跳过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 250" role="img" aria-label="忽略 NaN 时，也要改变分母" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 242 Q330 246 7 242 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q113.144 -4 221.85 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">忽略 NaN 时，也要改变分母</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">同一份输入：2、NaN、4</text>
+<path d="M33 92 Q57 89 81 92 Q86 91 85 97 L85 115 Q86 121 80 120 Q57 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="57" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<path d="M95 92 Q119 89 143 92 Q148 91 147 97 L147 115 Q148 121 142 120 Q119 123 96 120 Q90 121 91 115 L91 97 Q90 91 95 92 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="119" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">NaN</text>
+<path d="M157 92 Q181 89 205 92 Q210 91 209 97 L209 115 Q210 121 204 120 Q181 123 158 120 Q152 121 153 115 L153 97 Q152 91 157 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="181" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">4</text>
+<path d="M32 139 Q159.5 136 287 139 Q292 138 291 144 L291 214 Q292 220 286 219 Q159.5 222 33 219 Q27 220 28 214 L28 144 Q27 138 32 139 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">普通平均</text>
+<text x="38" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">NaN 传播到结果</text>
+<text x="38" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">不是把中间那格当 0</text>
+<path d="M313 139 Q440.5 136 568 139 Q573 138 572 144 L572 214 Q573 220 567 219 Q440.5 222 314 219 Q308 220 309 214 L309 144 Q308 138 313 139 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">有效值平均</text>
+<text x="319" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">(2 + 4) / 2 = 3</text>
+<text x="319" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">全 NaN 时结果仍是 NaN</text>
+</g>
+</svg>
+<figcaption>比较同一行中的 NaN 是进入均值运算，还是被排除在求和与计数之外。依据：<a href="https://numpy.org/doc/stable/reference/generated/numpy.nanmean.html" target="_blank" rel="noopener">NumPy <code>nanmean</code></a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p><code>[2, NaN, 4]</code>：传播给出 NaN；跳过后用两个有效值，<code>(2 + 4) / 2 = 3</code>。分母不是 <code>3</code>；忽略缺失和把缺失改成零不是一回事。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>成对比较也要选合同：</strong><code>np.maximum(2, np.nan)</code> 传播 NaN，<code>np.fmax(2, np.nan)</code> 返回 <code>2</code>；两边都为 NaN 时，<code>fmax</code> 也给 NaN。无穷不是 NaN，不会被 <code>nanmean</code> 自动排除。依据：<a href="https://numpy.org/doc/stable/reference/generated/numpy.fmax.html" target="_blank" rel="noopener">NumPy <code>fmax</code></a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="missing">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="choose">速查：先定位信息在哪一步改变</h2>
+  <p>同一个异常值可以来自输入、公式或缺失约定，先判别再选修法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>三类问题的处理入口</caption>
+  <thead><tr><th scope="col">看到什么</th><th scope="col">先查</th><th scope="col">怎么改</th></tr></thead>
+  <tbody><tr><th scope="row">不同输入存成同一个值</th><td>dtype 与浮点间隔</td><td>从输入开始保留所需精度</td></tr><tr><th scope="row">输入不同但朴素方差接近零</th><td>是否用大数相减</td><td>改用中心化方法</td></tr><tr><th scope="row">均值给出 NaN</th><td>是缺测还是计算错误</td><td>确认缺失约定后再选择函数</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="choose">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="code">代码核对</h2>
+  <p>用 <code>np.var</code> 计算总体方差，再对照两种均值规则。断言写预期，本轮只独立复算了教学数据，未在 NumPy 环境执行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>original = [</span><span class="mi">100_000_001</span><span>, </span><span class="mi">100_000_002</span><span>, </span><span class="mi">100_000_003</span><span>]</span>
+<span>x32 = np.array(original, dtype=np.float32)</span>
+<span>x64 = np.array(original, dtype=np.float64)</span>
+<span class="k">assert</span><span> np.all(x32 == np.float32(</span><span class="mi">100_000_000</span><span>))</span>
+<span class="k">assert</span><span> np.isclose(np.var(x64), </span><span class="mi">2</span><span> / </span><span class="mi">3</span><span>)</span>
+<span>missing = np.array([</span><span class="mi">2.0</span><span>, np.nan, </span><span class="mi">4.0</span><span>])</span>
+<span class="k">assert</span><span> np.isnan(np.mean(missing))</span>
+<span class="k">assert</span><span> np.nanmean(missing) == </span><span class="mi">3.0</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="code">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="checkpoint">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">计算</span>1. 三个精确输入 <code>98、101、104</code> 的总体方差是多少？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>均值 <code>(98 + 101 + 104) / 3 = 101</code>；偏差 <code>−3、0、3</code>，平方 <code>9、0、9</code>；总体方差 <code>(9 + 0 + 9) / 3 = 6</code>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">计算</span>2. <code>[NaN, 3, 9, NaN]</code> 的 <code>mean</code> 与 <code>nanmean</code> 分别是什么？全换成 NaN 呢？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p><code>mean</code> 传播 NaN，<code>nanmean</code> 只读 <code>3、9</code>，得 <code>(3 + 9) / 2 = 6</code>。全 NaN 时没有可用分母，<code>nanmean</code> 返回 NaN 并提示警告。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">复习</span>3. <code>int8</code> 的最大值加 1，结果仍用 <code>int8</code> 时，应检查哪一层？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>检查整数 dtype 的范围；<code>127 + 1</code> 超过最大值后按固定宽度回绕成 <code>−128</code>，与浮点计算相消是不同机制。<a href="08-1.html">回看整数回绕</a>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-4">
+  <p class="ml-q-stem" id="mlq-4"><span class="ml-q-tag">总结</span>4. 用一两句话说出怎么区分量化、相消和缺失值处理。</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>量化在存入时就可能合并不同值；相消在计算中可能抹掉小差值；NaN 是否传播取决于选择的运算语义。要点是说明三个问题发生的环节。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="checkpoint">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="next">回顾与衔接</h2>
+  <p>同样是零，先区分输入已经相同，还是公式在计算时丢掉差异；同样是 NaN，先查来源再定处理。下一章 <a href="10-随机数种子与可复现.html">10 · 随机数与可复现</a> 会把复核扩展到随机状态与实验条件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="next">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-3</span>
+          <span class="chapter-card-title">BCE 为什么要写成 log 域；np.errstate：让它报错</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-随机数种子与可复现.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10</span>
+          <span class="chapter-card-title">随机数、种子与可复现</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+
+
+<script src="../assets/analytics.js"></script>
+</body></html>

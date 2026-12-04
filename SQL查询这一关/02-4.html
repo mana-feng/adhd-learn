@@ -1,0 +1,726 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02-4 · 四个安静的语义坑 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="02-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02-4 · 四个安静的语义坑</span>
+  <span class="prevnext"><a href="02-3.html" aria-label="上一页">←</a>
+  <a href="03-聚合与分组.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 02-4</p>
+  <h1 id="page-title">02-4 · 四个安静的语义坑</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>四个坑都不报错：USING(col) 会把同名列合并成一列；NATURAL JOIN 按所有同名列自动连接，有人给两张表加个 updated_at，连接条件就悄悄多一条；连接键要一起看存储类型和列亲和性，SQLite 无类型声明列里的 '1' 和 1 连不上，INTEGER 与 TEXT 列却能相等；连接键是 NULL 时永远连不上，哪怕两边都是 NULL。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 USING 和 ON 在 SELECT * 时的差别；说出 NATURAL JOIN 为什么不该用；用同一对 1 和 '1' 说明无类型列与 INTEGER/TEXT 列的比较结果为什么不同；说出两个 NULL 键为什么配不上对，需要时用什么写法。</p>
+  <p class="prereq"><strong>先修：</strong>02-1；04 NULL 与三值逻辑可以之后再读。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. USING 与 NATURAL JOIN</a><a href="#s2">2. 连接键的存储类型与列亲和性</a><a href="#s3">3. NULL 键永远连不上</a><a href="#s4">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把无类型列连不上的结果推广成「文本 ID 对整数 ID 一律连不上」。结果取决于建表声明、亲和性和比较规则（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. USING 与 NATURAL JOIN</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li>① USING(col) 是 ON a.col = b.col 的简写，但它会把那一列合并成一列。SELECT * 时 ON 版给你两个 order_id，USING 版只给一个。两边列名一样时 USING 更干净。
+      </li><li>② NATURAL JOIN 不要用。它按「所有同名列」自动连接 —— 哪天有人给两张表都加了一个 updated_at，你的连接条件就悄悄多了一条，行数当场不对，而 SQL 一个字没改。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 连接键的存储类型与列亲和性</h2>
+  <p>③ 连接键的存储类型与列亲和性，要一起看。下面的原实验中，a(k)、b(k) 都没有声明类型，因此没有用于这次比较的数值或文本亲和性；它不是已声明 INTEGER 列对 TEXT 列的实验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db2 = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db2.execute(</span><span class="s2">"CREATE TABLE a(k)"</span><span>)          </span><span class="c1"># 无类型声明，存什么是什么</span>
+<span>db2.execute(</span><span class="s2">"CREATE TABLE b(k)"</span><span>)</span>
+<span>db2.executemany(</span><span class="s2">"INSERT INTO a VALUES(?)"</span><span>, [(</span><span class="mi">1</span><span>,), (</span><span class="mi">2</span><span>,)])</span>
+<span>db2.executemany(</span><span class="s2">"INSERT INTO b VALUES(?)"</span><span>, [(</span><span class="s2">"1"</span><span>,), (</span><span class="mi">2</span><span>,)])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"a JOIN b ON a.k=b.k ->"</span><span>, db2.execute(</span>
+<span class="s2">    "SELECT a.k, b.k FROM a JOIN b ON a.k=b.k"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"CAST 之后           ->"</span><span>, db2.execute(</span>
+<span class="s2">    "SELECT a.k, b.k FROM a JOIN b ON CAST(a.k AS TEXT)=CAST(b.k AS TEXT)"</span><span>).fetchall())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">a JOIN b ON a.k=b.k -&gt; [(2, 2)]
+CAST 之后           -&gt; [(1, &#39;1&#39;), (2, 2)]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>上面无类型声明列中的字符串 '1' 与整数 1 没有被亲和性转换成相同类型，所以原结果只剩 [(2, 2)]；旧代码、CAST 对照与历史输出均保留。不能据此断言 CSV/JSON 文本对自增整数一律连不上。实际还要看建表声明、存入后的类型和比较表达式。声明 INTEGER 与 TEXT 列时，SQLite 可在比较前对另一侧应用数值亲和性；可转换的文本 '1' 就能与整数 1 配对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只用同一对值核对这个边界（下面实际执行的是 SQLite，不测性能）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.executescript(</span><span class="s2">"""</span>
+<span class="s2">CREATE TABLE a0(k); CREATE TABLE b0(k);</span>
+<span class="s2">CREATE TABLE ai(k INTEGER); CREATE TABLE bt(k TEXT);</span>
+<span class="s2">INSERT INTO a0 VALUES(1); INSERT INTO b0 VALUES('1');</span>
+<span class="s2">INSERT INTO ai VALUES(1); INSERT INTO bt VALUES('1');</span>
+<span class="s2">"""</span><span>)</span>
+<span>plain = db.execute(</span><span class="s2">"SELECT a0.k,b0.k FROM a0 JOIN b0 ON a0.k=b0.k"</span><span>).fetchall()</span>
+<span>typed = db.execute(</span><span class="s2">"SELECT ai.k,bt.k FROM ai JOIN bt ON ai.k=bt.k"</span><span>).fetchall()</span>
+<span class="k">assert</span><span> plain == []</span>
+<span class="k">assert</span><span> typed == [(</span><span class="mi">1</span><span>, </span><span class="s2">"1"</span><span>)]</span>
+<span class="k">assert</span><span> db.execute(</span><span class="s2">"SELECT typeof(ai.k),typeof(bt.k) FROM ai CROSS JOIN bt"</span><span>).fetchone() == (</span><span class="s2">"integer"</span><span>, </span><span class="s2">"text"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"no affinity:"</span><span>, plain)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"INTEGER / TEXT:"</span><span>, typed)</span>
+<span>db.close()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>断言与输出：</strong>无类型列 []，INTEGER / TEXT 得到 [(1, '1')]；后者存储类型仍是 integer / text，相等来自比较时的转换。两行对照不保证任意脏字符串都会按业务含义相等。应在入库前明确 ID 的类型、格式与转换规则，避免把有前导零等业务标识误当数字。依据：SQLite 比较前的类型转换。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MySQL 8.4 的对应限制也要具体说：字符串列与数字比较时，不能用该字符串列索引作快速值定位；这不等于所有索引或连接路径都失效。其他转换方向、连接策略与访问路径须看目标版本实际计划。此处仅核对官方类型转换说明，本轮没有运行 MySQL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. NULL 键永远连不上</h2>
+  <p>④ 连接键是 NULL 时永远连不上，哪怕两边都是 NULL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db3 = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db3.execute(</span><span class="s2">"CREATE TABLE x(k, v)"</span><span>)</span>
+<span>db3.execute(</span><span class="s2">"CREATE TABLE y(k, w)"</span><span>)</span>
+<span>db3.executemany(</span><span class="s2">"INSERT INTO x VALUES(?,?)"</span><span>, [(</span><span class="mi">1</span><span>, </span><span class="s2">"x1"</span><span>), (</span><span class="k">None</span><span>, </span><span class="s2">"x-null"</span><span>)])</span>
+<span>db3.executemany(</span><span class="s2">"INSERT INTO y VALUES(?,?)"</span><span>, [(</span><span class="mi">1</span><span>, </span><span class="s2">"y1"</span><span>), (</span><span class="k">None</span><span>, </span><span class="s2">"y-null"</span><span>)])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"INNER JOIN ->"</span><span>, db3.execute(</span><span class="s2">"SELECT x.v, y.w FROM x JOIN y ON x.k=y.k"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"LEFT  JOIN ->"</span><span>, db3.execute(</span><span class="s2">"SELECT x.v, y.w FROM x LEFT JOIN y ON x.k=y.k"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"IS 而不是 = ->"</span><span>, db3.execute(</span><span class="s2">"SELECT x.v, y.w FROM x JOIN y ON x.k IS y.k"</span><span>).fetchall())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">INNER JOIN -&gt; [(&#39;x1&#39;, &#39;y1&#39;)]
+LEFT  JOIN -&gt; [(&#39;x1&#39;, &#39;y1&#39;), (&#39;x-null&#39;, None)]
+IS 而不是 = -&gt; [(&#39;x1&#39;, &#39;y1&#39;), (&#39;x-null&#39;, &#39;y-null&#39;)]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>NULL = NULL 判不出真（04 章的正题），所以两个 NULL 键配不上对。这在多数时候是你想要的（「未知」和「未知」当然不该算同一个人），但如果你的连接键真的允许 NULL 并且希望它们相等，SQLite 用 IS、Postgres 用 IS NOT DISTINCT FROM。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p><strong>另外四个安静的坑：</strong>USING 会合并同名列；NATURAL JOIN 不要用（有人加个时间戳字段，连接条件就悄悄多一条）；连接键要同时核存储类型、列亲和性与转换规则：无类型列的失败不能推广到 INTEGER/TEXT；MySQL 字符串列对数字比较的快速索引定位限制，也不是所有路径失效；连接键是 NULL 永远配不上对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>09-计划里的连接与索引失效.html｜为什么：本章只讲连接的语义；连接的顺序和代价、以及 CAST 为什么会毁掉索引，在那一章</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 03-聚合与分组.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 为什么 NATURAL JOIN 不该用？无类型声明列与 INTEGER / TEXT 列比较同一对 1 / '1' 时，SQLite 结果为何不同？MySQL 的字符串列对数字比较限制，具体针对哪个索引用途？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. NATURAL JOIN 按所有同名列自动连接 —— 哪天有人给两张表都加了 updated_at，连接条件就悄悄多一条、行数当场不对，而 SQL 一个字没改。本例无类型声明列不做数值/文本亲和性转换，'1' 与 1 不匹配，原两行实验只剩 [(2, 2)]。声明 INTEGER / TEXT 后，可转换文本可按比较亲和性配对，新增单值对照为 [(1, '1')]。MySQL 8.4 所述限制针对字符串列与数字比较时该字符串索引的快速值定位；其他方向或访问路径需查实际计划，本轮未运行 MySQL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-3</span>
+          <span class="chapter-card-title">连接键的基数；自连接；半连接与反连接</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-聚合与分组.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03</span>
+          <span class="chapter-card-title">聚合与分组：把那张 calls 表的看板真写出来</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

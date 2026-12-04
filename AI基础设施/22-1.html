@@ -1,0 +1,1027 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>22-1 · GPU 在等数据吗？先隔离，再算吞吐账 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="22-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">22-1 · GPU 在等数据吗？先隔离，再算吞吐账</span>
+  <span class="prevnext"><a href="22-数据管线与存储.html" aria-label="上一页">←</a>
+  <a href="22-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 22-1</p>
+  <h1 id="page-title">22-1 · GPU 在等数据吗？先隔离，再算吞吐账</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>先把 dataloader 换成固定的 GPU 张量做对照，step 明显变短，输入路径才成为有力候选，再分段测读取、解码、组 batch 和 H2D。供给率要和同一口径比：单 rank 每步 32 个样本、纯计算 0.40 秒，单 rank 需要 80 样本 / 秒，8 个 rank 全局 640；平均够了，尾延迟和缓冲深度也可能让 GPU 等。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>用固定 GPU 张量对照隔离输入路径瓶颈；算出单 rank 和全局的供给需求，说出 loader 该和哪个数比；说出 profiler 里哪些现象能把输入路径列为候选、为什么不能据此唯一归因。</p>
+  <p class="prereq"><strong>先修：</strong>04 Roofline 与 MFU（dataloader 实验与 profiler）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 五分钟确诊：先隔离，再量化</a><a href="#s2">2. 把「喂得够不够」写成同一本吞吐账</a><a href="#s3">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>拿单 rank 的 loader 速度去和全局需求 640 比。单 rank 的供给只该和单 rank 的 80 样本 / 秒比（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 五分钟确诊：先隔离，再量化</h2>
+  <p>你花了几个月优化模型和并行策略，结果 GPU 仍会周期性地等下一批数据。第 4 章那个&quot;把 dataloader 换成随机张量&quot;的实验之所以排第一位，就是因为数据等待很容易被误诊成&quot;模型慢&quot;。但随机张量只负责隔离候选原因，不能单独证明具体堵在磁盘、网络、解码还是组 batch。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 🧩 骨架：`vocab` 来自你自己的代码，这一段只看写法</span>
+<span class="c1"># ⭐ 实验一：拿掉数据管线</span>
+<span class="k">import</span><span> time</span>
+<span class="k">import</span><span> torch</span>
+<span>fake = torch.randint(</span><span class="mi">0</span><span>, vocab, (B, S), device=</span><span class="s2">'cuda'</span><span>)</span>
+<span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">50</span><span>):</span>
+<span>    train_step(fake)          </span><span class="c1"># 固定张量，完全没有数据加载</span>
+<span class="c1"># → 若 step 明显缩短，把输入路径列为候选；继续分段计时，不能唯一归因</span>
+
+<span class="c1"># ⭐ 实验二：只跑 dataloader，不训练</span>
+<span>t0 = time.time()</span>
+<span>seen_samples = </span><span class="mi">0</span>
+<span>batch_count = </span><span class="mi">0</span>
+<span class="k">for</span><span> i, batch </span><span class="k">in</span><span class="nb"> enumerate</span><span>(loader):</span>
+<span>    first = </span><span class="nb">next</span><span>(</span><span class="nb">iter</span><span>(batch.values())) </span><span class="k">if</span><span class="nb"> isinstance</span><span>(batch, </span><span class="nb">dict</span><span>) </span><span class="k">else</span><span> (batch[</span><span class="mi">0</span><span>] </span><span class="k">if</span><span class="nb"> isinstance</span><span>(batch, (</span><span class="nb">tuple</span><span>, </span><span class="nb">list</span><span>)) </span><span class="k">else</span><span> batch)</span>
+<span>    seen_samples += </span><span class="nb">len</span><span>(first)  </span><span class="c1"># 尾批可能小于配置的 B，按实际样本数累计</span>
+<span>    batch_count += </span><span class="mi">1</span>
+<span class="k">    if</span><span> batch_count >= </span><span class="mi">100</span><span>: </span><span class="k">break</span>
+<span>elapsed = time.time() - t0</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{batch_count}</span><span class="s2"> batches, 数据管线吞吐 </span><span>{seen_samples / elapsed</span><span class="k">:.0f</span><span>}</span><span class="s2"> samples/s"</span><span>)</span>
+<span class="c1"># → 和训练需要的速度对比</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先隔离，再量化</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>固定 GPU 张量明显缩短 step：</strong>输入路径是有力候选；它同时移除了读取、CPU 变换、组批、H2D 和形状波动，不能直接锁定其中一项。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>平均供给率高于平均消耗率仍不够：</strong>尾延迟、缓冲深度和偶发重试可能造成断粮；CPU 同步、进程调度和其他等待也可能制造相似空隙。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>profiler 里的信号（第 4 章）：GPU 时间轴在 step 边界出现有规律空隙是输入路径等待的候选信号，不是唯一诊断。还要把 loader wait、H2D、CPU 同步/调度、collective 和 step time 放到同一时间线排除。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 把「喂得够不够」写成同一本吞吐账</h2>
+  <p>先只看单个 rank。设本地 batch 大小为 b（样本/step），纯训练计算时间为 t_step（秒/step），那么这个 rank 的平均消耗率是：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>R</mi><mrow><mi>n</mi><mi>e</mi><mi>e</mi><mi>d</mi></mrow></msub><mo>=</mo><mfrac><mi>b</mi><msub><mi>t</mi><mrow><mi>s</mi><mi>t</mi><mi>e</mi><mi>p</mi></mrow></msub></mfrac></mrow><annotation encoding="application/x-tex">R_{need}=\frac{b}{t_{step}}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.00773em;">R</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.0077em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">n</span><span class="mord mathnormal mtight">ee</span><span class="mord mathnormal mtight">d</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.3435em;vertical-align:-0.9721em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3714em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"><span class="mord mathnormal">t</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">s</span><span class="mord mathnormal mtight">t</span><span class="mord mathnormal mtight">e</span><span class="mord mathnormal mtight">p</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal">b</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.9721em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>R_need 的单位是样本/秒。它来自“每一步要吃 b 个样本，每一步只有 t_step 秒准备下一批”。若有 N 个数据并行 rank，且每个 rank 都用同样的 b，全局平均消耗率才是 N × R_need；不能把全局吞吐直接和单 rank loader 相比。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>完整代入：</strong>8 个 rank，每个 rank 每步 32 个样本，纯计算一步 0.40 秒。单 rank 需要 32 ÷ 0.40 = 80 样本/秒，全局需要 8 × 80 = 640 样本/秒。若单 rank loader 的长期平均供给是 100 样本/秒，平均余量为 100 ÷ 80 = 1.25 倍；这只是平均账，不是“必不等待”的证明。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">同一 rank 的观测</th><th scope="col">数值</th><th scope="col">能说明什么</th></tr></thead>
+  <tbody><tr><th scope="row">平均 batch 准备时间</th><td>0.32 秒</td><td>平均快于 0.40 秒计算窗，有机会被预取隐藏</td></tr><tr><th scope="row">P95 batch 准备时间</th><td>0.55 秒</td><td>说明分布尾部的某个位置高于 0.40 秒；不同分位数定义下不能据此推出精确超窗比例</td></tr><tr><th scope="row">prep_time &gt; 0.40 的实测比例</th><td>另行统计</td><td>直接回答有多少观测超过一层计算窗；仍不等于每次都造成 GPU 等待</td></tr><tr><th scope="row">预取队列最低深度</th><td>0</td><td>队列曾为空，是供给不足候选；消费者也可能同时被同步、调度或其他阶段阻塞</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里的 P95 是把 batch 准备耗时从小到大排列后，第 95 百分位附近的值；它不等于每 20 步必卡一次，也不能替代超阈值计数。要回答“多少批次超过 0.40 秒”，应直接计算 sum(prep_time &gt; 0.40) ÷ n，其中 n 是观测批次数。判断是否拖慢训练，还要把 loader wait、H2D、CPU 同步/调度、GPU 空隙、collective 与 step time 按同一时间窗对齐，再一次只改一个变量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>实作：量一下流式输入从快照接上的时间</summary>
+  <p>按 <a href="https://huggingface.co/docs/datasets/stream" target="_blank" rel="noopener">Hugging Face Datasets 流式读取文档</a>的示例，在同一分片的两个不同位置保存迭代状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>分别恢复，记录到读出首个样本的耗时和样本 ID。恢复会跳过已完成的分片，但可能从当前分片开头重读再跳到游标；比较时同时记录分片大小和缓存冷热。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>固定数据版本和分片顺序。若启用了 shuffle 或更改了 worker 配置，单独核对恢复后的样本序列。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>最容易被忽略的瓶颈，也最容易被误诊成「模型慢」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>先隔离，再量化：</strong>固定 GPU 张量只把输入路径列为候选，不能直接锁定磁盘或 DataLoader。接着对齐 loader wait、H2D、CPU 同步/调度、GPU 空隙、collective 和 step time。单 rank 平均需求是 本地 batch ÷ 纯计算 step 时间；P95 不等于超窗比例，后者要直接统计 prep_time &gt; t_step 的观测占比。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 4 章 dataloader 实验｜这里的位置：本章是它的展开</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《模型上线之后》04 训练推理一致性 七种不一致｜这里的位置：本章只保证喂得快，不保证喂对；口径、时间窗口、缺失值处理在那边</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>22-2 讲 DataLoader 的六个参数，以及怎样让 H2D 拷贝和计算重叠。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 怎么隔离输入路径瓶颈？为什么平均 samples/s 和 P95 都不能直接给出“实际超窗比例”？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 单 rank 每步 32 个样本，纯计算 0.40 秒，8 个 rank 的单 rank 与全局需求各是多少？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. profiler 里哪些现象可把输入路径列为候选？为什么不能据此唯一归因？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 先把 dataloader 换成固定 GPU 张量做对照，再单独测读取、解码、组 batch、H2D，并把 loader wait、CPU 同步/调度、GPU 空隙、collective 与 step time 对齐。平均供给只说明长期总量；P95 只给尾部位置。实际超窗比例必须直接统计 sum(prep_time &gt; t_step) ÷ n。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 单 rank 为 32 ÷ 0.40 = 80 样本/秒；8 个 rank 全局为 8 × 80 = 640 样本/秒。单 rank loader 应与 80 比，不应和 640 直接比。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. step 边界空隙、loader wait 增长、预取队列见底都能把输入路径列为候选，但 CPU 同步/调度、collective、形状变化等也能产生相似现象；必须对齐多条时间线和阶段计时。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="22-数据管线与存储.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">22</span>
+          <span class="chapter-card-title">数据管线与存储</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="22-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">22-2</span>
+          <span class="chapter-card-title">DataLoader 的六个参数；让 H2D 拷贝也重叠起来</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

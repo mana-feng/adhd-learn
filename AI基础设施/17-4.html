@@ -1,0 +1,1475 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>17-4 · 写时复制的共享、实际怎么用、调度策略 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="17-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">17-4 · 写时复制的共享、实际怎么用、调度策略</span>
+  <span class="prevnext"><a href="17-3.html" aria-label="上一页">←</a>
+  <a href="17-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 17-4</p>
+  <h1 id="page-title">17-4 · 写时复制的共享、实际怎么用、调度策略</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>KV 按块管理加引用计数，相同前缀的块可以被多个请求共享，写入时再复制；块 0 不同，块 1 即使 token 完全一样也不能命中。实际部署先调四个参数。空出一个槽位，新请求还需要足够的 KV 块和本轮计算预算；降低并发上限会压低 P99 TPOT，却可能抬高 P99 TTFT。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出写时复制共享怎样工作、为什么前缀要从头一致才能命中；说出 vLLM 最该调的四个参数；判断降低并发上限后哪段延迟变长了。</p>
+  <p class="prereq"><strong>先修：</strong><a href="17-3.html">17-3 · 块表与 PagedAttention</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 意外的收益：写时复制的共享</a><a href="#s2">2. 实际怎么用</a><a href="#s3">3. 调度策略：吞吐和延迟的旋钮</a><a href="#infra-kv-budget-replay">例题：有空槽也有 token 预算，为什么仍要排队？</a><a href="#s4">4. 条件与依据</a><a href="#s5">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为空出一个序列槽位，新请求就一定能进来。它还要有足够的 KV 块，没做过 Prefill 的还要占本轮的计算预算（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 意外的收益：写时复制的共享</h2>
+  <p>流程图</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>因为 KV Cache 现在是按块管理 + 引用计数的，</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>多个请求可以共享物理块：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 前缀共享：</strong>匹配的输入前缀与缓存身份 → 共享那些块（第 16 章的前缀缓存）
+      </li><li class="xm-list-lead"><strong>② 并行采样：</strong>同一个 prompt 生成 n 个候选 → 共享 prompt 的块
+      </li><li class="xm-list-lead"><strong>③ Beam Search：</strong>各个 beam 共享公共前缀
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>分支要改写尚有空槽的共享块时，先写时复制（Copy-on-Write）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>分支在满块后分歧时，各自分配后续块即可</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上面 ②③ 两条都是「解码策略」的名字，这一章只把它们当负载形态用，没讲它们各自在干什么：《大模型全景导论》06b · 解码策略。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>前缀相同，具体要相同到什么程度？以 vLLM 的自动前缀缓存为例：对完整块查找可复用的 KV。缓存键含当前块的 token ID、前一块的哈希（把更早的上下文串起来）以及适用的额外标识，例如 LoRA、多模态输入或租户隔离信息；还需要在兼容的模型和缓存配置中，且块尚未被淘汰。vLLM 自动前缀缓存设计</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>每块 4 个 token，数字为演示用 token ID。假设参考请求的完整块仍在缓存，除表中条件外其他配置一致。</caption>
+  <thead><tr><th scope="col">请求</th><th scope="col">块 0</th><th scope="col">块 1</th><th scope="col">可复用什么？</th></tr></thead>
+  <tbody><tr><th scope="row">参考请求</th><td>1 2 3 4</td><td>5 6 7 8</td><td>两块均已缓存</td></tr><tr><th scope="row">新请求，后半段变了</th><td>1 2 3 4</td><td>5 6 9 8</td><td>只匹配块 0</td></tr><tr><th scope="row">新请求，开头变了</th><td>9 2 3 4</td><td>5 6 7 8</td><td>两块都不匹配：块 1 的历史变了</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>相同文本要先经相同的输入构造与分词，才能比较 token ID。命中减少的是对既有前缀的 Prefill 重算，后续输出仍须生成。共享块可同时被多个活跃请求引用，其中一个结束不会让另一个失去这块缓存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>解码策略的区别也会改变容量账本：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li>① Beam Search 和「并行采样 n 个候选」看着都是 n 条路，用途完全相反：beam 是全局按累计对数概率排序取前 k，目标是「最可能的那一句」，所以 k 条 beam 常常只差一两个词；并行采样是 n 次独立抽签，目标恰恰是「不一样的 n 个结果」。那一章的明确结论：要 n 个不同的候选就采样 n 次，别用 beam search。
+      </li><li>② 不共享时，k 条 beam 可能各自持有一份 KV Cache，包括重复的前缀；
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但块共享只能省掉公共前缀那部分，分歧之后每条 beam 的显存还是各算各的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>那一章还有一个真实的搬运事故：</strong>把翻译服务调好的 num_beams=5 原样搬到「生成营销文案」上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是 PagedAttention 最漂亮的地方：同一个物理块可以存下多条序列都需要的那段 KV，避免为同一份可复用数据重复占空间。而共享前缀在 Agent、多候选生成、树搜索里到处都是。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 实际怎么用</h2>
+  <p>下方是保留的 vLLM 配置片段。实际运行需要兼容的 GPU 和 vLLM、可访问的模型权重，并提前定义 prompts。其中 FP8 可降低 KV 数据量；能否容纳两倍并发还受权重、工作区、块数与调度限制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">from</span><span> vllm </span><span class="k">import</span><span> LLM, SamplingParams</span>
+
+<span>llm = LLM(</span>
+<span>    model=</span><span class="s2">"meta-llama/Llama-3.1-8B-Instruct"</span><span>,</span>
+<span>    tensor_parallel_size=</span><span class="mi">2</span><span>,           </span><span class="c1"># 张量并行（第 12 章）</span>
+<span>    gpu_memory_utilization=</span><span class="mi">0.90</span><span>,      </span><span class="c1"># ⭐ 留 10% 余量，调高能装更多 KV</span>
+<span>    max_model_len=</span><span class="mi">8192</span><span>,               </span><span class="c1"># ⭐ 别设太大，它限制请求上下文，不是为每个请求预留全部长度</span>
+<span>    enable_prefix_caching=</span><span class="k">True</span><span>,       </span><span class="c1"># ⭐ 前缀缓存（第 16 章）</span>
+<span>    kv_cache_dtype=</span><span class="s2">"fp8"</span><span>,             </span><span class="c1"># 降低 KV 字节数；并发上限仍需实测</span>
+<span>    enable_chunked_prefill=</span><span class="k">True</span><span>,      </span><span class="c1"># ⭐ 避免长 prefill 造成 TPOT 毛刺</span>
+<span>)</span>
+
+<span>outs = llm.generate(prompts, SamplingParams(temperature=</span><span class="mi">0.7</span><span>, max_tokens=</span><span class="mi">512</span><span>))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>四个最该调的参数：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">参数</th><th scope="col">作用</th><th scope="col">调法</th></tr></thead>
+  <tbody><tr><th scope="row">gpu_memory_utilization</th><td>单实例可使用的 GPU 显存比例（还包括权重、激活等）</td><td>从 0.90 起，OOM 就降</td></tr><tr><th scope="row">max_model_len</th><td>最大上下文</td><td>按实际需求设，核对容量与请求上限，不等于逐请求静态预留</td></tr><tr><th scope="row">max_num_seqs</th><td>每轮最多调度的序列数</td><td>吞吐/延迟的权衡旋钮</td></tr><tr><th scope="row">enable_chunked_prefill</th><td>分块 prefill</td><td>有长输入时比较启用前后的 TTFT 和 TPOT</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 调度策略：吞吐和延迟的旋钮</h2>
+  <p>第 2 轮空了一个序列槽位，为什么有时 C 还是进不来？新请求还需要足够的 KV 块，若尚未 Prefill，还要为输入 token 留本轮计算预算。即使空槽够用，这两个约束之一也可能迫使它排队。已在运行的请求若需要更多 KV 块而池已满，引擎可能暂停部分请求并回收它们的块，之后重算或从别处恢复。这叫抢占（Preemption），行为取决于实现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>看一个新场景：</strong>本轮最多处理 8 个输入位置。两个已在解码的请求各处理 1 个位置，新请求 D 还需要 Prefill 12 个位置。先让两条解码前进，本轮剩 8－2＝6 个位置，D 先处理 6 个。如果下一轮的条件相同，D 再处理剩下的 12－6＝6 个位置。这里的预算按本轮待处理位置数计，位置的计算成本并不保证相等；预算够用也要有 KV 空间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对已在生成的请求，这个安排能限制一轮塞入的 Prefill 工作。对 D 来说，要等两轮才能处理完整个输入。如果源源不断的解码总把预算占满，D 就会一直等。可比较为排队任务保留部分预算、等待越久优先级越高等策略，同时记录最长等待、超时与分组尾延迟。vLLM 分块 Prefill 与抢占说明</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">策略</th><th scope="col">适合</th></tr></thead>
+  <tbody><tr><th scope="row">FCFS（先来先服务）</th><td>优先照顾先到者；若队首任务暂时放不下，后到的短任务也可能被挡住</td></tr><tr><th scope="row">优先级队列</th><td>区分紧急程度；高优先级持续到达时，要检查低优先级是否长期等不到</td></tr><tr><th scope="row">最短作业优先</th><td>降低平均延迟（但需要预测输出长度，难）</td></tr><tr><th scope="row">限制 max_num_seqs</th><td>控制 P99 延迟的候选旋钮，仍需压测排队效应</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>P99是延迟分布的第 99 百分位，观察的是最慢一小部分请求附近的表现。若更低的 max_num_seqs 让生成间隔变短，但更多请求在队列里等，TTFT 的 P99 可能反而变差。按第 20 章的服务目标（Service Level Objective，SLO），在同一负载下并排测 P99 TTFT、P99 TPOT、吞吐和超时率，再决定序列上限与 token 预算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="infra-kv-budget-replay">例题：有空槽也有 token 预算，为什么仍要排队？</h2>
+  <p>用一个缩小的调度器逐轮算。KV 池只有 7 个物理块，每块 4 个位置。每轮预算是 8 个输入位置，先处理正在解码的请求。为便于手算，忽略共享、预留、抢占和其它内存开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>初始状态。</strong> A 的 KV 长度为 8，占 2 块。B 的长度为 5，也占 2 块。C 刚到，有 12 个待处理的输入位置。假设调度器还允许再接一个序列。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>每轮同时核对计算预算和可用块</caption>
+  <thead><tr><th scope="col">时刻</th><th scope="col">A / B 占块</th><th scope="col">C 占块</th><th scope="col">剩余物理块</th></tr></thead>
+  <tbody><tr><th scope="row">开始前</th><td>2 / 2</td><td>0</td><td>3</td></tr><tr><th scope="row">第一轮末</th><td>3 / 2</td><td>2</td><td>0</td></tr><tr><th scope="row">第二轮末</th><td>3 / 2</td><td>2</td><td>0</td></tr><tr><th scope="row">A 完成并释放后</th><td>0 / 2</td><td>2</td><td>3</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>第一轮。</strong> A、B 各处理一个位置，A 从 8 到 9，刚好跨过块边界。可用块从 3 变 2。C 得到剩下的 6 个计算位置，6 个 KV 正好需要这两块。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>第二轮。</strong> A 和 B 分别来到 10 和 7，都不用新块。虽然计算预算还有 6 个位置，C 已经占了两块，只能再填 2 个位置。若允许缩小分块，它可以从 6 走到 8；处理余下的 4 个位置需要等空块释放。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>看图怎么定位等待。</strong> 同一轮记录执行 token 数、空闲 KV 块与队列长度。如果计算预算剩余而 KV 块用尽，单调大 token 预算不会腾出块。可在相同请求下对照序列上限、块的释放与抢占次数，再读 TTFT 和输出间隔。<a href="https://docs.vllm.ai/en/latest/configuration/optimization/" target="_blank" rel="noopener">vLLM 调优指南：分块 Prefill 与抢占</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 条件与依据</h2>
+  <p>分页主要减少 KV 预留与碎片，不降低模型本身对每个 token 的 KV 需求。原论文的利用率与 2–4 倍吞吐是指定基线和负载下的报告，不能拆成分页或连续批处理各自的通用提速比。调度仍可能排队和抢占；P/D 分离需按实际链路、并行度和传输重叠测量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong><a href="https://arxiv.org/abs/2309.06180" target="_blank" rel="noopener">PagedAttention 原论文（SOSP 2023）</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>前缀共享靠块表和引用计数，命中要求从第一块起都一致；调度时要同时看槽位、KV 块和计算预算，再按吞吐和尾延迟权衡。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 16 章 前缀缓存｜这里的位置：</strong>靠 PagedAttention 的块共享实现</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 20 章 SLO｜这里的位置：</strong>调度策略的目标</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《模型上线之后》18 成本与容量 3 秒抖动变成 22 分钟不可用｜这里的位置：联系：重算和排队可能彼此放大；用实际负载压测并发上限</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong><a href="17-2.html">17-2 · 跨机 P/D 分离</a>：如果把两阶段拆给不同机器，KV 要搬多远？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 为什么块 1 的 token 完全一样，块 0 不同却仍不能命中块 1？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 降低并发上限后，P99 TPOT 降低，P99 TTFT 却升高。哪段时间可能增加了？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 后块的 K 和 V 取决于前面的上下文。块 0 变化也改变了块 1 的前缀哈希，即使块 1 自身的 token ID 一致也不能复用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 队列等待可能增加。看首 token 延迟的分解、按请求类型的尾延迟和超时率，再判断吞吐是否值得这笔等待。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="17-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">17-3</span>
+          <span class="chapter-card-title">PagedAttention：用块表把逻辑位置映射到物理块</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="17-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">17-2</span>
+          <span class="chapter-card-title">P/D 分离的那笔账：KV 要跨机搬</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

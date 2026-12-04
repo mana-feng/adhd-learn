@@ -1,0 +1,1063 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05-4 · 分数为什么会虚高？数据泄漏与评估流程 · 机器学习与深度学习基础</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+
+</head><body class="lesson-page" data-module="机器学习与深度学习基础" data-progress-key="mlbase-progress" data-progress-file="05-4.md" data-legacy-lesson="ml-05">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">05-4 · 分数为什么会虚高？数据泄漏与评估流程</span>
+  <span class="prevnext"><a href="05-3.html" aria-label="上一页">←</a>
+  <a href="05a-正则化与调参实验.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">机器学习与深度学习基础 · 05-4</p>
+  <h1 id="page-title">05-4 · 分数为什么会虚高？数据泄漏与评估流程</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>会看标签或统计全体数据的步骤，例如选特征、目标编码、标准化、填缺失和过采样，都要在每折内部重新拟合；方案冻结后才评估测试集。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>运行纯噪声实验，看提前用全部标签挑特征怎样把准确率从接近 0.5 抬到 0.83；为目标编码安排交叉拟合；按六步流程从开发数据走到冻结后的测试。</p>
+  <p class="prereq"><strong>先修：</strong>05-3（三份数据与交叉验证）、03（标准化）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 什么是数据泄漏</a><a href="#s2">2. 纯噪声实验</a><a href="#s3">3. 放进每折内部的步骤</a><a href="#s4">4. 目标编码要交叉拟合</a><a href="#s5">5. 同源样本</a><a href="#s6">6. 一套可照抄的评估流程</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="s1">1. 什么是数据泄漏</h2>
+  <p><strong>结论：</strong>开发流程用到了本该隔离的信息，离线分数就会虚高。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>特征泄漏：</strong>预测时还拿不到的信息进了训练特征，例如事后才产生的字段。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>评估泄漏：</strong>验证集或测试集的信息流回了模型、预处理或设置选择。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 纯噪声实验</h2>
+  <p><strong>结论：</strong>200 个样本、5,000 列纯噪声、随机标签：先用全部标签挑 20 列再做交叉验证，准确率 0.83；只在每折训练部分里挑，准确率 0.55，接近瞎猜的 0.5。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>原因：</strong>5,000 列里总有几列碰巧和标签相关；先用全部标签挑，就等于让验证标签参与了选择，之后再切分也撤销不了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>0.55 和 0.5 的差别属于有限样本的正常波动；代码见本页末尾。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 放进每折内部的步骤</h2>
+  <p><strong>结论：</strong>凡是要看标签、或要统计全体数据的步骤，都放进流水线，在每折的训练部分重新拟合。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>需要折内拟合的步骤</caption>
+  <thead><tr><th scope="col">类型</th><th scope="col">例子</th></tr></thead>
+  <tbody><tr><th scope="row">会看标签</th><td>特征选择、目标编码</td></tr><tr><th scope="row">会统计全体数据</th><td>标准化、缺失值填充</td></tr><tr><th scope="row">会改变样本</th><td>过采样（如 SMOTE）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>scikit-learn 的 Pipeline 放不进改变样本数的重采样器；过采样用 imbalanced-learn 的 Pipeline，它只在训练时重采样。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 目标编码要交叉拟合</h2>
+  <p><strong>结论：</strong>用类别的历史标签平均值编码时，训练行自己的标签不能参与自己的编码。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi mathvariant="normal">enc</mi><mo>⁡</mo><mo stretchy="false">(</mo><mi>c</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mn>1</mn><msub><mi>n</mi><mi>c</mi></msub></mfrac><munder><mo>∑</mo><mrow><mi>i</mi><mo>:</mo><mtext> </mtext><msub><mi>x</mi><mi>i</mi></msub><mo>=</mo><mi>c</mi></mrow></munder><msub><mi>y</mi><mi>i</mi></msub></mrow><annotation encoding="application/x-tex">\operatorname{enc}(c)=\frac{1}{n_c}\sum_{i:\,x_i=c}y_i</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mop"><span class="mord mathrm">enc</span></span><span class="mopen">(</span><span class="mord mathnormal">c</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.6992em;vertical-align:-1.3778em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3214em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"><span class="mord mathnormal">n</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">c</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord">1</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.836em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mop op-limits"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.05em;"><span style="top:-1.8723em;margin-left:0em;"><span class="pstrut" style="height:3.05em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">i</span><span class="mrel mtight">:</span><span class="mspace mtight" style="margin-right:0.1952em;"></span><span class="mord mtight"><span class="mord mathnormal mtight">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3281em;"><span style="top:-2.357em;margin-left:0em;margin-right:0.0714em;"><span class="pstrut" style="height:2.5em;"></span><span class="sizing reset-size3 size1 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.143em;"><span></span></span></span></span></span></span><span class="mrel mtight">=</span><span class="mord mathnormal mtight">c</span></span></span></span><span style="top:-3.05em;"><span class="pstrut" style="height:3.05em;"></span><span><span class="mop op-symbol large-op">∑</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.3778em;"><span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>参数说明</strong></p>
+  <ul class="xm-structured-list"><li><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>c</mi></mrow><annotation encoding="application/x-tex">c</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal">c</span></span></span></span>：某个类别取值；<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>n</mi><mi>c</mi></msub></mrow><annotation encoding="application/x-tex">n_c</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal">n</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">c</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span>：训练数据里属于 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>c</mi></mrow><annotation encoding="application/x-tex">c</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal">c</span></span></span></span> 的行数
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>代入：</strong>某个类别在训练集里只有 1 行时，不做交叉拟合的编码就等于它自己的标签，模型直接“看到”了答案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>外层训练折：</strong>再分内层折，每行用其他内层折算出的编码（交叉拟合）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>外层验证折：</strong>用整个外层训练折得到的映射，只做转换。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>scikit-learn 的 TargetEncoder：fit_transform 会自动做交叉拟合；先 fit 再对同一批训练行 transform 则不会。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 同源样本</h2>
+  <p><strong>结论：</strong>同一用户的多条记录、同一家族的序列，随机切会把几乎一样的样本分到两边，测到的是记忆。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>按组切分（05-3）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>《科学问题怎么变成模型》07：</strong>同一份数据只改切分方式，R² 从 0.707 降到 −1.199。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">6. 一套可照抄的评估流程</h2>
+  <p><strong>结论：</strong>先定目标和切分，再在开发数据里比较方案，最后冻结、只测一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 按部署目标定切分边界：时间、用户或组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 留出测试集，之后不再碰。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 在开发数据里用交叉验证比较方案，预处理放进每折。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 在验证数据上选阈值等设置（05-2）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 用全部开发数据重新拟合选定的流水线。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. 冻结模型、阈值、指标和口径，在测试集上评估一次；测试反馈若导致修改，这批数据就成了开发数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer="b" role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">单选</span>1. 纯噪声实验的两种写法只改了选特征的时点。哪一步让离线分数虚高？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">最近质心分类器</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">先用全部标签挑特征</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">五折交叉验证</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="d"><span class="ml-q-key">D</span><span class="ml-q-text">固定随机种子</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：B</strong></p>
+  <p>先挑特征让验证折的标签参与了选择。</p>
+  </details>
+  </div><div class="ml-q" data-answer="b" role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">单选</span>2. 为什么要在看测试结果之前锁定方案？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">测试集太小</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">看过再改，测试反馈就参与了选择，测试分数不再独立</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">锁定后训练更快</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：B</strong></p>
+  <p>改过方案后，这批测试数据就成了开发数据。</p>
+  </details>
+  </div><div class="ml-q" data-answer="b" role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">单选</span>3. 同事把训练集和验证集合起来重训，想用原验证集再选阈值。可以吗？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">可以</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">不可以：原验证集已参与新版拟合，要用另一份没参与拟合的数据</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：B</strong></p>
+  <p>原验证集已经被新版模型见过，用它选阈值会高估效果。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 纯噪声上的数据泄漏实验：特征和标签毫无关系</span>
+<span class="k">import</span><span> random</span>
+
+<span>rng = random.Random(</span><span class="mi">0</span><span>)</span>
+<span>n, d, k, folds = </span><span class="mi">200</span><span>, </span><span class="mi">5000</span><span>, </span><span class="mi">20</span><span>, </span><span class="mi">5</span>
+<span>X = [[rng.gauss(</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>) </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(d)] </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(n)]</span>
+<span>y = [rng.randint(</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>) </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(n)]</span>
+
+<span class="k">def</span><span class="nf"> top_features</span><span>(rows):</span>
+<span class="s2">    """按两类均值之差的绝对值，挑出 k 个看起来最有用的特征。"""</span>
+<span>    pos = [i </span><span class="k">for</span><span> i </span><span class="k">in</span><span> rows </span><span class="k">if</span><span> y[i] == </span><span class="mi">1</span><span>]</span>
+<span>    neg = [i </span><span class="k">for</span><span> i </span><span class="k">in</span><span> rows </span><span class="k">if</span><span> y[i] == </span><span class="mi">0</span><span>]</span>
+<span>    score = [</span><span class="nb">abs</span><span>(</span><span class="nb">sum</span><span>(X[i][j] </span><span class="k">for</span><span> i </span><span class="k">in</span><span> pos) / </span><span class="nb">len</span><span>(pos) - </span><span class="nb">sum</span><span>(X[i][j] </span><span class="k">for</span><span> i </span><span class="k">in</span><span> neg) / </span><span class="nb">len</span><span>(neg)) </span><span class="k">for</span><span> j </span><span class="k">in</span><span class="nb"> range</span><span>(d)]</span>
+<span class="k">    return</span><span class="nb"> sorted</span><span>(</span><span class="nb">range</span><span>(d), key=score.__getitem__, reverse=</span><span class="k">True</span><span>)[:k]</span>
+
+<span class="k">def</span><span class="nf"> centroid_accuracy</span><span>(train, test, feats):</span>
+<span class="s2">    """最近质心分类：离哪一类的平均点更近就判哪一类。"""</span>
+<span>    cent = {}</span>
+<span class="k">    for</span><span> c </span><span class="k">in</span><span> (</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>):</span>
+<span>        rows = [i </span><span class="k">for</span><span> i </span><span class="k">in</span><span> train </span><span class="k">if</span><span> y[i] == c]</span>
+<span>        cent[c] = [</span><span class="nb">sum</span><span>(X[i][j] </span><span class="k">for</span><span> i </span><span class="k">in</span><span> rows) / </span><span class="nb">len</span><span>(rows) </span><span class="k">for</span><span> j </span><span class="k">in</span><span> feats]</span>
+<span class="k">    def</span><span class="nf"> predict</span><span>(i):</span>
+<span>        dist = {c: </span><span class="nb">sum</span><span>((X[i][j] - m) ** </span><span class="mi">2</span><span class="k"> for</span><span> j, m </span><span class="k">in</span><span class="nb"> zip</span><span>(feats, cent[c])) </span><span class="k">for</span><span> c </span><span class="k">in</span><span> (</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>)}</span>
+<span class="k">        return</span><span class="nb"> min</span><span>(dist, key=dist.get)</span>
+<span class="k">    return</span><span class="nb"> sum</span><span>(predict(i) == y[i] </span><span class="k">for</span><span> i </span><span class="k">in</span><span> test) / </span><span class="nb">len</span><span>(test)</span>
+
+<span>order = </span><span class="nb">list</span><span>(</span><span class="nb">range</span><span>(n))</span>
+<span>rng.shuffle(order)</span>
+<span>parts = [order[f::folds] </span><span class="k">for</span><span> f </span><span class="k">in</span><span class="nb"> range</span><span>(folds)]</span>
+<span>leaky_feats = top_features(</span><span class="nb">range</span><span>(n))          </span><span class="c1"># 错误：用全部标签先挑特征</span>
+<span>leaky, proper = [], []</span>
+<span class="k">for</span><span> f </span><span class="k">in</span><span class="nb"> range</span><span>(folds):</span>
+<span>    test = parts[f]</span>
+<span>    train = [i </span><span class="k">for</span><span> g </span><span class="k">in</span><span class="nb"> range</span><span>(folds) </span><span class="k">if</span><span> g != f </span><span class="k">for</span><span> i </span><span class="k">in</span><span> parts[g]]</span>
+<span>    leaky.append(centroid_accuracy(train, test, leaky_feats))</span>
+<span>    proper.append(centroid_accuracy(train, test, top_features(train)))  </span><span class="c1"># 正确：只在训练折里挑</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"先用全部数据挑特征：五折平均准确率 </span><span>{</span><span class="nb">sum</span><span>(leaky) / folds</span><span class="k">:.2f</span><span>}</span><span class="s2">"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"在每折训练部分里挑：五折平均准确率 </span><span>{</span><span class="nb">sum</span><span>(proper) / folds</span><span class="k">:.2f</span><span>}</span><span class="s2">"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果（2 行）</figcaption><pre class="xm-output-body">先用全部数据挑特征：五折平均准确率 0.83
+在每折训练部分里挑：五折平均准确率 0.55</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+<hr><h2 id="sources">依据</h2><ul class="lesson-sources"><li>scikit-learn 用户指南：常见陷阱与推荐做法（数据泄漏）、Pipeline、TargetEncoder 的交叉拟合</li><li>imbalanced-learn 文档：Pipeline</li><li>Kaufman 等（2012）Leakage in Data Mining: Formulation, Detection, and Avoidance</li><li>《数据这一关》14：数据泄漏的七种来源</li></ul>
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="05-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-3</span>
+          <span class="chapter-card-title">训练分高、验证分低说明什么？偏差、方差与交叉验证</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05a-正则化与调参实验.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05a</span>
+          <span class="chapter-card-title">正则化与调参实验</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

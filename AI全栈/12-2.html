@@ -1,0 +1,1195 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12-2 · 配额与全局预算怎样扣才不超？护栏挂在哪一层 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="12-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">12-2 · 配额与全局预算怎样扣才不超？护栏挂在哪一层</span>
+  <span class="prevnext"><a href="12-1.html" aria-label="上一页">←</a>
+  <a href="12-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 12-2</p>
+  <h1 id="page-title">12-2 · 配额与全局预算怎样扣才不超？护栏挂在哪一层</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>配额和全局预算都是一个账本加一条带条件的扣减语句，判断和扣减必须写在同一条 UPDATE 的 WHERE 里，否则两个并发请求会一起通过。调用前按可计费上限预扣，调用后按真实用量结算。护栏要在网关、认证后的中间件和调用层三处各拦一类。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>写出带条件的扣减语句，说出「先 SELECT 再 UPDATE」的缝在哪；读懂示例输出，说出最后一次调用被谁拦下；说出三处拦截各拦什么，只在中间件拦会漏掉什么。</p>
+  <p class="prereq"><strong>先修：</strong>12-1；03 后端骨架（第四节埋下的 quota 空壳依赖）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 配额与全局预算拉闸</a><a href="#s2">2. 在哪一层拦</a><a href="#s3">3. 中间件这一层怎么接线</a><a href="#s4">回顾与衔接</a><a href="#_13">✅ 检查点</a><a href="#s6">选读：把配额扣减迁到有限库存</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>只在中间件拦。一个 Agent 请求内部循环调了 40 次模型，中间件只看到 1 次请求，钱是在调用层花的（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 配额与全局预算拉闸</h2>
+  <p class="xm-labeled-paragraph"><strong>这两件事的形状是一样的：</strong>一个账本 + 一条带条件的扣减语句。关键是判断和扣减必须在同一条语句里 —— 「先 SELECT 看看够不够、再 UPDATE 扣掉」中间那道缝，会让两个并发请求都看到「还够」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE quota(user TEXT PRIMARY KEY, used INTEGER, cap INTEGER)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE budget(day TEXT PRIMARY KEY, spent INTEGER, cap INTEGER)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO quota VALUES(?,0,100)"</span><span>, [(</span><span class="s2">"u1"</span><span>,), (</span><span class="s2">"u2"</span><span>,)])  </span><span class="c1"># 单位：分</span>
+<span>db.execute(</span><span class="s2">"INSERT INTO budget VALUES('2026-08-07',0,150)"</span><span>)</span>
+<span>db.commit()</span>
+
+
+<span class="k">class</span><span> Blocked(</span><span class="nb">Exception</span><span>):</span>
+<span class="k">    pass</span>
+
+
+<span class="k">def</span><span class="nf"> reserve</span><span>(user, day, cents):</span>
+<span class="s2">    """调模型【之前】先预扣。返回 ok / quota / budget_stop。"""</span>
+<span class="k">    try</span><span>:</span>
+<span class="k">        with</span><span> db:   </span><span class="c1"># ⭐ 抛异常自动回滚：不会留下「全局扣了、个人没过」的脏账</span>
+<span class="c1">            # ⭐ 条件写在 WHERE 里，不是先 SELECT 再 if —— 那道缝就是超发的来源</span>
+<span class="k">            if</span><span> db.execute(</span><span class="s2">"UPDATE quota SET used=used+? WHERE user=? AND used+?&#x3C;=cap"</span><span>,</span>
+<span>                          (cents, user, cents)).rowcount == </span><span class="mi">0</span><span>:</span>
+<span class="k">                raise</span><span> Blocked(</span><span class="s2">"quota"</span><span>)</span>
+<span class="k">            if</span><span> db.execute(</span><span class="s2">"UPDATE budget SET spent=spent+? WHERE day=? AND spent+?&#x3C;=cap"</span><span>,</span>
+<span>                          (cents, day, cents)).rowcount == </span><span class="mi">0</span><span>:</span>
+<span class="k">                raise</span><span> Blocked(</span><span class="s2">"budget_stop"</span><span>)</span>
+<span class="k">    except</span><span> Blocked </span><span class="k">as</span><span> e:</span>
+<span class="k">        return</span><span class="nb"> str</span><span>(e)</span>
+<span class="k">    return</span><span class="s2"> "ok"</span>
+
+
+<span class="k">for</span><span> u </span><span class="k">in</span><span> [</span><span class="s2">"u1"</span><span>, </span><span class="s2">"u1"</span><span>, </span><span class="s2">"u1"</span><span>, </span><span class="s2">"u2"</span><span>, </span><span class="s2">"u2"</span><span>]:</span>
+<span class="nb">    print</span><span>(u, reserve(u, </span><span class="s2">"2026-08-07"</span><span>, </span><span class="mi">40</span><span>))</span>
+<span class="nb">print</span><span>(db.execute(</span><span class="s2">"SELECT user, used FROM quota"</span><span>).fetchall(),</span>
+<span>      db.execute(</span><span class="s2">"SELECT spent FROM budget"</span><span>).fetchone())</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>输出是 ok / ok / quota / ok / budget_stop，最后 [('u1', 80), ('u2', 40)] (120,)。注意最后一次：u2 的个人配额还够（40 + 40 ≤ 100），是全局日预算拦下的（120 + 40 &gt; 150）；而且因为异常触发了回滚，u2 的 used 停在 40 而不是脏成 80。这就是第三层护栏存在的意义。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>预扣要在调用之前，结算要在调用之后。调用前你只有一个估的 token 数（输出多少还不知道），所以流程是：按可计费上限预留预算 → 调用 → 拿到真实用量后结算，释放多预留的部分。只在调用后记账，等于在超支之后才知道超支了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>预算拉闸要告警到人，但恢复不能只靠等几秒。它看账本是否还有余额；依赖故障熔断看上游是否恢复，是两道不同的门：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">门 / 状态</th><th scope="col">现在怎么处理</th><th scope="col">何时恢复 / 转移</th></tr></thead>
+  <tbody><tr><th scope="row">预算拉闸</th><td>预扣后会超支就拒绝新调用</td><td>真实结算释放预留、预算窗口重置或经授权调额后，重新检查余额；不靠探测请求恢复</td></tr><tr><th scope="row">故障熔断 · closed</th><td>正常调用，统计约定窗口内的依赖失败</td><td>达到配置的失败阈值与最小样本量 → open</td></tr><tr><th scope="row">故障熔断 · open</th><td>快速拒绝或降级，暂停向坏依赖发请求</td><td>冷却到期 → half-open，只放限量探测</td></tr><tr><th scope="row">故障熔断 · half-open</th><td>限制探测并发，其余流量仍拒绝或降级，避免刚恢复就被压垮</td><td>探测达到成功条件 → closed；探测失败 → open 并重新冷却</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>失败分类、阈值、最小样本量、冷却时间和探测并发要按依赖与流量配置，没有通用固定值；故障恢复也不会补回预算，两道门都允许才发起调用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>把配额扣减迁到有限库存（见页末）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 在哪一层拦</h2>
+  <p>三处都要拦，各拦不同的东西。只在一处拦，另外两类攻击面全裸着。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">位置</th><th scope="col">拦什么</th><th scope="col">为什么必须在这一层</th></tr></thead>
+  <tbody><tr><th scope="row">网关 / 反向代理</th><td>按 IP 的粗粒度洪水、超大请求体</td><td>这一层的请求还没进你的进程，最便宜。但它不知道「谁是谁」</td></tr><tr><th scope="row">应用中间件</th><td>按用户/租户限流、检查配额</td><td>认证之后才知道用户是谁。要放在认证之后、业务逻辑之前</td></tr><tr><th scope="row">调用层</th><td>每次调模型前预扣、之后记账</td><td>这里能在发出前确定模型和用量上限，返回后再拿实际用量和缓存命中。一次请求可能调 5 次模型，中间件那层看不见</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>只在中间件拦的典型漏洞：一个 Agent 请求内部循环调了 40 次模型。中间件看到的是「1 次请求」，全都放行 —— 钱是在调用层花的，护栏也得在调用层。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 中间件这一层怎么接线</h2>
+  <p>第 3 章第四节埋了两个空壳依赖，其中 quota 就是留给这一章的挂载点（另一个 current_user 留给第 8 章）。现在把它填上：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>本例的输入合同：</strong>rate为有限正数，桶配置有效，待序列化的原始wait为有限非负实数。负数、NaN、正负无穷和非数值明确排除，不应传入转换；本教学片段未实现这类配置校验，不能据此声称服务会拒绝非法配置。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>内部小数不直接上HTTP头。Retry-After允许HTTP-date或非负十进制整数秒，本例选数字形式，语法为ASCII [0-9]+，对原始wait向上取整：0.004→1、0.5→1、1→1、1.004→2；精确零→0合法。不能先round再ceil，否则小正等待会变成0或偏小值。依据 RFC9110 §10.2.3。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> math</span>
+<span class="k">from</span><span> typing </span><span class="k">import</span><span> Annotated</span>
+
+<span class="k">from</span><span> fastapi </span><span class="k">import</span><span> Depends, FastAPI, Header, HTTPException</span>
+<span class="k">from</span><span> fastapi.testclient </span><span class="k">import</span><span> TestClient</span>
+
+
+<span class="k">class</span><span> Bucket:</span>
+<span class="s2">    """12-1 第 3 节那个令牌桶，缩到最短：⚠️ 省掉了按时间补令牌那半截（完整版在 12-1 第 3 节）。</span>
+<span class="s2">    本段的重点不是桶怎么写，是【它挂在哪】。"""</span>
+
+<span class="k">    def</span><span> __init__(self, rate=</span><span class="mi">2.0</span><span>, burst=</span><span class="mi">3</span><span>):</span>
+<span>        self.rate, self.tokens = rate, </span><span class="nb">float</span><span>(burst)</span>
+
+<span class="k">    def</span><span class="nf"> take</span><span>(self):</span>
+<span class="k">        if</span><span> self.tokens >= </span><span class="mi">1</span><span>:</span>
+<span>            self.tokens -= </span><span class="mi">1</span>
+<span class="k">            return</span><span class="k"> True</span><span>, </span><span class="mi">0.0</span>
+<span class="k">        return</span><span class="k"> False</span><span>, (</span><span class="mi">1</span><span> - self.tokens) / self.rate   </span><span class="c1"># 差多少 ÷ 滴速</span>
+
+
+<span>app = FastAPI()</span>
+<span>BUCKETS = {}          </span><span class="c1"># ⚠️ 单进程演示用；多实例部署必须放 Redis（12-1）</span>
+
+
+<span class="k">def</span><span class="nf"> current_user</span><span>(authorization: Annotated[</span><span class="nb">str</span><span>, Header()] = </span><span class="s2">""</span><span>):</span>
+<span class="k">    if</span><span class="k"> not</span><span> authorization.startswith(</span><span class="s2">"Bearer "</span><span>):</span>
+<span class="k">        raise</span><span> HTTPException(</span><span class="mi">401</span><span>, </span><span class="s2">"unauthorized"</span><span>)</span>
+<span class="k">    return</span><span> {</span><span class="s2">"uid"</span><span>: authorization[</span><span class="mi">7</span><span>:]}            </span><span class="c1"># 第 8 章换成真的 token 校验</span>
+
+
+<span class="k">def</span><span class="nf"> guard</span><span>(user: Annotated[</span><span class="nb">dict</span><span>, Depends(current_user)]):</span>
+<span class="c1">    # ⭐ 依赖套依赖：顺序天然就是「认证之后、业务之前」，不用在每个路由开头手写</span>
+<span>    ok, wait = BUCKETS.setdefault(user[</span><span class="s2">"uid"</span><span>], Bucket()).take()</span>
+<span class="k">    if</span><span class="k"> not</span><span> ok:</span>
+<span class="k">        raise</span><span> HTTPException(</span><span class="mi">429</span><span>, </span><span class="s2">"rate limited"</span><span>, headers={</span><span class="s2">"Retry-After"</span><span>: </span><span class="nb">str</span><span>(math.ceil(wait))})</span>
+<span class="k">    return</span><span> user                                  </span><span class="c1"># 配额扣减（12-2 第 1 节的 reserve）也挂在这里</span>
+
+
+<span class="nf">@app.post</span><span>(</span><span class="s2">"/chat"</span><span>)</span>
+<span class="k">def</span><span class="nf"> chat</span><span>(user: Annotated[</span><span class="nb">dict</span><span>, Depends(guard)]):</span>
+<span class="k">    return</span><span> {</span><span class="s2">"uid"</span><span>: user[</span><span class="s2">"uid"</span><span>]}                  </span><span class="c1"># ⭐ 业务函数里一行限流代码都没有</span>
+
+
+<span>c = TestClient(app)</span>
+<span>h = {</span><span class="s2">"Authorization"</span><span>: </span><span class="s2">"Bearer u1"</span><span>}</span>
+<span class="nb">print</span><span>(</span><span class="s2">"u1 连打 5 次:"</span><span>, [c.post(</span><span class="s2">"/chat"</span><span>, headers=h).status_code </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">5</span><span>)])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"被拒时 Retry-After:"</span><span>, c.post(</span><span class="s2">"/chat"</span><span>, headers=h).headers[</span><span class="s2">"Retry-After"</span><span>], </span><span class="s2">"秒"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"换成 u2:"</span><span>, c.post(</span><span class="s2">"/chat"</span><span>, headers={</span><span class="s2">"Authorization"</span><span>: </span><span class="s2">"Bearer u2"</span><span>}).status_code)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"不带 token:"</span><span>, c.post(</span><span class="s2">"/chat"</span><span>).status_code)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>示例预期输出：</strong>[200, 200, 200, 429, 429]，内部等待0.5秒在响应中表示为 Retry-After: 1；换成u2是 200（桶是按用户分的，一个人打爆不该影响别人），不带token是401（还没进到限流就被上一层依赖拦了）。这里区分标准库可核对的字段转换与需另行运行的FastAPI/TestClient服务示例。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>代码末尾的注释指的是示意挂点。真正接线时，用户级检查可以在认证后做；每次模型尝试的金额预留要在调用层再原子检查一次，一次网页请求里的多次模型调用也各自过账。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>三件事值得注意：</strong>① 业务函数 chat() 里一行限流代码都没有——这就是第 3 章说「依赖注入不是花架子」的兑现；② 顺序是靠依赖链保证的，不是靠你记得把中间件注册在正确的位置（第 16 章那条「限流中间件挂在认证之前所以永远拿不到用户」就是手写顺序才会犯的错）；③ 换到 Node / Go 就是中间件，Depends 这个名字会过期，「每请求要做的事得有统一的地方挂」不会。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>护栏分别挂在网关、认证后的中间件和调用层；调用前原子预扣，调用后按真实用量结算并记钱，多实例共享限流与预算状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>03 · 后端骨架｜为什么：</strong>那一章第四节埋的 quota 空壳依赖就是12-2 第 2、3 节的挂载点：限流和配额接在哪、为什么「认证之后、业务之前」这个顺序不用你自己记</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>12-3 讲超限之后怎么办，以及每次调用该记哪三个维度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_13">✅ 检查点</h2>
+  <p>1. 为什么配额扣减的条件必须写在 UPDATE 的 WHERE 里？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 示例代码最后一次调用被谁拦下的？u2 的 used 为什么停在 40？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 三处拦截各拦什么？只在中间件拦会漏掉什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 「先 SELECT 看够不够、再 UPDATE 扣」中间有一道缝，两个并发请求会都看到「还够」。写进 WHERE 才是一次原子的「判断 + 扣减」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 被全局日预算拉闸拦的 —— u2 个人配额还够（40+40 ≤ 100），但日预算 120+40 &gt; 150。used 停在 40 是因为抛异常触发了回滚，没留下「全局扣了、个人没过」的脏账。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 网关拦按 IP 的洪水和超大请求体（最便宜，但不知道谁是谁）；中间件按用户限流、查配额（放在认证之后、业务逻辑之前）；调用层预扣和记账（只有这里知道用了哪个模型、多少 token、有没有命中缓存）。只在中间件拦，一个内部循环调 40 次模型的 Agent 请求会被当成「1 次」放行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">选读：把配额扣减迁到有限库存</h2>
+  <p>同一活动内，以可信用户＋稳定请求号建立唯一记录，绑定商品与正整数数量的参数指纹：同号同参重放结果，同号异参拒绝。首次有效请求在同一数据库事务中认领请求、在库存足够时条件扣减，并保存订单预占与可靠处理意图；失败整体回滚。请求号规则复用 03c 的幂等合同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>手算最后 1 件：</strong>A 预占后余 0，B 的条件扣减失败；A 的响应丢失时先按原号查结果，不能再扣一次。完成与取消/到期只能从预占状态原子迁移到一个终态：完成先成功，取消不释放；取消先成功，在同一事务归还一次，重复取消不再归还，迟到完成不得继续。外部结果未知时先查单核对，不能凭超时释放后又盲目完成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>教学假设 1 万人在 1 秒内各请求 1 次，入口平均约 1 万请求/秒，重试另计；这不是已测容量。准入速率、队列容量和等待上限须按下游能力验证，满载明确拒绝；可靠投递复用 11 章。本框只迁移账本不变量，万人容量、外部支付和真实并发均待验收。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="12-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12-1</span>
+          <span class="chapter-card-title">为什么护栏要三层？令牌桶与固定窗口的边界漏洞</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="12-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12-3</span>
+          <span class="chapter-card-title">超限之后怎么办？成本归因要记哪三个维度</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

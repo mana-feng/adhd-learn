@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>18d · 稀疏 Embedding 工程：TorchRec 与 Monolith · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+
+
+
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="18d-稀疏Embedding工程.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">18d · 稀疏 Embedding 工程：TorchRec 与 Monolith</span>
+  <span class="prevnext"><a href="18c-2.html" aria-label="上一页">←</a>
+  <a href="18d-1.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 18d<span class="badge-new">新页 · 网址待定</span></p>
+  <h1 id="page-title">18d · 稀疏 Embedding 工程：TorchRec 与 Monolith</h1>
+  <p class="question">大表放不下、热门 ID 又集中到同一张卡时，应该切表还是改变表的管理方式？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>TorchRec 用分片和流水线分担训练存储与搬运；Monolith 用按键区分的动态表管理长尾和时间变化。两者解决的是不同问题。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>算权重和训练状态，比较分片容量与热点负载，手算布谷鸟哈希插入，并解释频次与过期为何都不能替代容量预算。</p>
+  <p class="prereq"><strong>先修：</strong><a href="07-特征工程.html">推荐特征工程</a>、<a href="15-4.html#embedding">Embedding 存储与在线更新</a>；选读<a href="../AI基础设施/14-并行策略怎么组合.html">并行策略</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 1 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">本章术语（6 条）</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>本章地图：</strong>先算每卡放多少、查多少 → 再决定动态表保留哪些键。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../推荐算法/18d-1.html">18d-1 · 亿级稀疏表怎么切：TorchRec 分片与流水线</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../推荐算法/18d-2.html">18d-2 · 无冲突哈希与动态淘汰：Monolith 与仿真实验</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">本章术语（6 条）</h2>
+  <p>稀疏嵌入（sparse embedding）：按编号查向量，一个批次通常只访问整表的一小部分。例如只查这批样本里的物品 ID。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>分片（sharding）：</strong>把参数拆开存放。例如按表（TW）、按行（RW）、按列（CW），或在节点内按行切表（TRW）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>全交换（All-to-All）：</strong>各进程按目的地互发不同数据。例如把各卡批次里的 ID 发给对应分片。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>热点倾斜（hot-key skew）：</strong>负载集中到少数高频键。例如行级切分的容量均衡，某个热门 ID 仍只在一张卡上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>布谷鸟哈希（Cuckoo Hashing）：全键有多个候选位置，插入时可搬迁已有键。例如两个 ID 的第一槽相同，仍能分别保存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>频次过滤与生存时间（Time to Live，TTL）：没达到频次的 ID 暂不分配；长期未活跃的已分配 ID 可以淘汰。例如先不为只出现一次的键分配独立向量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong><a href="https://meta-pytorch.org/torchrec/concepts.html" target="_blank" rel="noopener">TorchRec 概念文档</a>与 <a href="https://arxiv.org/abs/2209.07663" target="_blank" rel="noopener">Monolith</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="18c-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">18c-2</span>
+          <span class="chapter-card-title">PEPNet 门控调制与多场景切片对比实验</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="18d-1.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">18d-1</span>
+          <span class="chapter-card-title">亿级稀疏表怎么切：TorchRec 分片与流水线</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+
+
+<script src="../assets/analytics.js"></script>
+</body></html>

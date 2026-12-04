@@ -1,0 +1,851 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>11-2 · 一份长文档从已接收到已完成：状态怎么让前端知道 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="11-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">11-2 · 一份长文档从已接收到已完成：状态怎么让前端知道</span>
+  <span class="prevnext"><a href="11-1.html" aria-label="上一页">←</a>
+  <a href="11-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 11-2</p>
+  <h1 id="page-title">11-2 · 一份长文档从已接收到已完成：状态怎么让前端知道</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>接收和完成要分开查：接收时在同一事务里保存任务和待发布记录，队列的接收确认只说明消息到了中间件，页面仍查任务的持久状态，消费端提交结果后才确认投递。前端默认用轮询拿状态，进度报阶段不报百分比。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>沿一份长文档摘要任务，说出每一步写了什么、页面该显示什么；说出转发进程来不及标记已发布就中断时会发生什么；为状态查询选轮询间隔。</p>
+  <p class="prereq"><strong>先修：</strong>11-1；03c 幂等与条件请求。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 一份长文档从已接收到已完成</a><a href="#s2">2. 状态怎么让前端知道</a><a href="#s3">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把轮询间隔设成几百毫秒。一个三分钟的任务会发出上千个「好了没」（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 一份长文档从已接收到已完成</h2>
+  <p>用户提交长文档摘要，页面立即显示「已接收」。如果服务器刚返回就重启，重新打开页面还能查到这份任务吗？答案取决于返回前已经保存了什么。先沿着同一个任务号 job-17 看一遍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 应用提交：</strong>同一事务保存任务和待发布记录，再返回 202。
+      </li><li class="xm-list-lead"><strong>② 队列接收：</strong>转发进程发布任务号，按中间件的确认约定记录已发。
+      </li><li class="xm-list-lead"><strong>③ Worker 保存结果：</strong>事务提交摘要与完成状态后，才确认本次投递（ACK）。
+      </li><li class="xm-list-lead"><strong>④ 页面查询：</strong>按同一任务号查看排队、运行、完成或失败的状态。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>POST /api/summary-jobs 接收 {&quot;doc_id&quot;:&quot;doc-17&quot;}。本例在认证与文档授权后，按当前租户、操作和幂等键确定任务号，保存后返回 202 Accepted 与 {&quot;job_id&quot;:&quot;job-17&quot;,&quot;status&quot;:&quot;queued&quot;,&quot;status_url&quot;:&quot;/api/jobs/job-17&quot;}。页面从收到 202 起就可查询，轮询与 worker 并行，服务端每次查询都检查读取权限。202 表示请求已被接收处理，HTTP 状态码本身没有承诺落盘或最终完成。本接口额外承诺数据库提交后才返回接收。若响应在路上丢失，用同一个幂等键重试可取回原任务；同键对应不同内容应拒绝。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果用数据库当队列，worker 直接在 jobs 表认领，任务记录本身就可以作为待办。如果还要发给外部消息中间件，只写任务表后就可能在发布前崩溃，先发布则可能让 worker 收到尚未提交的任务。将任务记录与待发布记录写进同一个数据库事务，一起提交或一起回滚，这叫事务发件箱（Transactional Outbox）。转发进程稍后读取已提交的发件箱，把任务号送进队列。任务已入库、消息中间件已接收、摘要已完成是三个分别可查的状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>发布后若还没标记已发就中断，恢复后同一个任务号可能发布两次。worker 保存结果后若还没发出 ACK 就断线，也可能再次收到消息。下面的 SQLite 示例用结果表的任务号唯一约束防止重复保存，且将保存结果和更新成功状态放在同一事务。用 Python 3 运行这段标准库代码。内存数据库模拟同库事务，列表模拟已送达的消息，运行期间没有真实队列或模型调用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span class="k">from</span><span> contextlib </span><span class="k">import</span><span> closing</span>
+
+
+<span class="k">def</span><span class="nf"> accept</span><span>(db, job_id, doc_id, fail=</span><span class="k">False</span><span>):</span>
+<span class="k">    with</span><span> db:</span>
+<span>        created = db.execute(</span>
+<span class="s2">            "INSERT INTO jobs VALUES (?, ?, 'queued') "</span>
+<span class="s2">            "ON CONFLICT(job_id) DO NOTHING"</span><span>, (job_id, doc_id),</span>
+<span>        ).rowcount</span>
+<span class="k">        if</span><span> created:</span>
+<span class="k">            if</span><span> fail:</span>
+<span class="k">                raise</span><span class="nb"> RuntimeError</span><span>(</span><span class="s2">"模拟提交前中断"</span><span>)</span>
+<span>            db.execute(</span><span class="s2">"INSERT INTO outbox VALUES (?, 0)"</span><span>, (job_id,))</span>
+<span class="k">        elif</span><span> db.execute(</span>
+<span class="s2">            "SELECT doc_id FROM jobs WHERE job_id = ?"</span><span>, (job_id,),</span>
+<span>        ).fetchone()[</span><span class="mi">0</span><span>] != doc_id:</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"同一任务号对应了不同文档"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> relay</span><span>(db, deliveries, mark_sent):</span>
+<span>    pending = db.execute(</span><span class="s2">"SELECT job_id FROM outbox WHERE sent = 0"</span><span>)</span>
+<span class="k">    for</span><span> (job_id,) </span><span class="k">in</span><span> pending.fetchall():</span>
+<span>        deliveries.append(job_id)  </span><span class="c1"># 模拟中间件已接收</span>
+<span class="k">        if</span><span> mark_sent:</span>
+<span class="k">            with</span><span> db:</span>
+<span>                db.execute(</span><span class="s2">"UPDATE outbox SET sent = 1 WHERE job_id = ?"</span><span>, (job_id,))</span>
+
+
+<span class="k">def</span><span class="nf"> consume</span><span>(db, job_id):</span>
+<span>    doc_id, = db.execute(</span><span class="s2">"SELECT doc_id FROM jobs WHERE job_id = ?"</span><span>, (job_id,)).fetchone()</span>
+<span class="k">    with</span><span> db:</span>
+<span>        created = db.execute(</span>
+<span class="s2">            "INSERT INTO results VALUES (?, ?) ON CONFLICT(job_id) DO NOTHING"</span><span>,</span>
+<span>            (job_id, </span><span class="k">f</span><span class="s2">"</span><span>{doc_id}</span><span class="s2"> 的模拟摘要"</span><span>),</span>
+<span>        ).rowcount</span>
+<span class="k">        if</span><span> created:</span>
+<span>            db.execute(</span><span class="s2">"UPDATE jobs SET status = 'succeeded' WHERE job_id = ?"</span><span>, (job_id,))</span>
+<span class="k">    return</span><span class="nb"> bool</span><span>(created)  </span><span class="c1"># 此后才允许确认投递</span>
+
+
+<span class="k">with</span><span> closing(sqlite3.connect(</span><span class="s2">":memory:"</span><span>)) </span><span class="k">as</span><span> db:</span>
+<span>    db.executescript(</span><span class="s2">"""</span>
+<span class="s2">        CREATE TABLE jobs (job_id TEXT PRIMARY KEY, doc_id TEXT, status TEXT);</span>
+<span class="s2">        CREATE TABLE outbox (job_id TEXT PRIMARY KEY, sent INTEGER);</span>
+<span class="s2">        CREATE TABLE results (job_id TEXT PRIMARY KEY, summary TEXT);</span>
+<span class="s2">    """</span><span>)</span>
+<span class="k">    try</span><span>:</span>
+<span>        accept(db, </span><span class="s2">"job-failed"</span><span>, </span><span class="s2">"doc-17"</span><span>, fail=</span><span class="k">True</span><span>)</span>
+<span class="k">    except</span><span class="nb"> RuntimeError</span><span>:</span>
+<span class="k">        pass</span>
+<span class="k">    assert</span><span> db.execute(</span><span class="s2">"SELECT COUNT(*) FROM jobs"</span><span>).fetchone() == (</span><span class="mi">0</span><span>,)</span>
+<span class="k">    assert</span><span> db.execute(</span><span class="s2">"SELECT COUNT(*) FROM outbox"</span><span>).fetchone() == (</span><span class="mi">0</span><span>,)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"提交前失败：任务 0，待发布 0"</span><span>)</span>
+
+<span>    accept(db, </span><span class="s2">"job-17"</span><span>, </span><span class="s2">"doc-17"</span><span>)</span>
+<span>    accept(db, </span><span class="s2">"job-17"</span><span>, </span><span class="s2">"doc-17"</span><span>)  </span><span class="c1"># 模拟 202 丢失后的同意图重试</span>
+<span class="k">    try</span><span>:</span>
+<span>        accept(db, </span><span class="s2">"job-17"</span><span>, </span><span class="s2">"doc-99"</span><span>)</span>
+<span class="k">    except</span><span class="nb"> ValueError</span><span>:</span>
+<span class="k">        pass</span>
+<span class="k">    else</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> AssertionError</span><span>(</span><span class="s2">"同一任务号改用其他文档时应拒绝"</span><span>)</span>
+<span class="k">    assert</span><span> db.execute(</span><span class="s2">"SELECT COUNT(*) FROM jobs"</span><span>).fetchone() == (</span><span class="mi">1</span><span>,)</span>
+<span class="k">    assert</span><span> db.execute(</span><span class="s2">"SELECT COUNT(*) FROM outbox"</span><span>).fetchone() == (</span><span class="mi">1</span><span>,)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"已接收：queued"</span><span>)</span>
+
+<span>    deliveries = []</span>
+<span>    relay(db, deliveries, mark_sent=</span><span class="k">False</span><span>)  </span><span class="c1"># 发出后中断，没标记已发</span>
+<span>    relay(db, deliveries, mark_sent=</span><span class="k">True</span><span>)</span>
+<span class="k">    assert</span><span> deliveries == [</span><span class="s2">"job-17"</span><span>, </span><span class="s2">"job-17"</span><span>]</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"发布记录："</span><span>, deliveries)</span>
+
+<span class="k">    assert</span><span> consume(db, deliveries[</span><span class="mi">0</span><span>])</span>
+<span class="c1">    # 第一次结果已提交，ACK 前断线；先重投，再处理重复发布的另一份。</span>
+<span class="k">    assert</span><span class="k"> not</span><span> consume(db, deliveries[</span><span class="mi">0</span><span>])</span>
+<span class="k">    assert</span><span class="k"> not</span><span> consume(db, deliveries[</span><span class="mi">1</span><span>])</span>
+<span class="k">    assert</span><span> db.execute(</span><span class="s2">"SELECT COUNT(*) FROM results"</span><span>).fetchone() == (</span><span class="mi">1</span><span>,)</span>
+<span class="k">    assert</span><span> db.execute(</span><span class="s2">"SELECT status FROM jobs"</span><span>).fetchone() == (</span><span class="s2">"succeeded"</span><span>,)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"任务成功：保存摘要 1 条"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>依次看到「提交前失败：</strong>任务 0，待发布 0」、「已接收：queued」、「发布记录：['job-17', 'job-17']」和「任务成功：保存摘要 1 条」。同一个任务号两次发布、三次模拟消费，数据库中仍只有一条完成结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实际系统可在调用模型前先检查任务是否完成，减少重复工作；并发时还要用上文的认领和下文的租约控制。SQLite 示例只证明本地结果提交的去重，模型调用与计费不会随数据库事务一起回滚。若外部尝试是否成功无法确定，先按稳定操作号查询或进入待核对，按 第 04 章的重试条件和第 12 章的账本规则决定下一步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>协议与模式依据见 RFC 9110 的 202、事务发件箱及 RabbitMQ 的发布确认与消费确认。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 状态怎么让前端知道</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">轮询</th><th scope="col">SSE 推送</th></tr></thead>
+  <tbody><tr><th scope="row">后端</th><td>无状态，哪台机器都能答</td><td>连接钉死在某台机器上，扩容和滚动更新都要处理</td></tr><tr><th scope="row">延迟</th><td>一个轮询间隔</td><td>近实时</td></tr><tr><th scope="row">选它</th><td>默认。分钟级任务，2–5 秒轮一次完全够</td><td>秒级进度条，或任务本身就有流式输出</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最常见的错：</strong>轮询间隔写成 200 毫秒 —— 一个跑 3 分钟的任务就发了 900 个「好了没」。用退避式轮询：前 10 秒 1 秒一次，之后拉到 5 秒。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>进度报阶段，别报百分比。LLM 任务时长不可预测，百分比可能长时间停在同一数值，而卡住的进度条比没有进度条更让人焦虑。给可数的：「已处理 3 / 12 个分片」。进度要写在 jobs 表的一列里；写在 worker 内存里，worker 一崩前端就永远停在 40%。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>接收与完成分开查。接收时保存任务和所需的待发布记录。队列接收确认只表示到达中间件，页面仍查任务的持久状态；消费端提交结果后才确认投递。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>状态怎么让前端知道：</strong>默认轮询（无状态、哪台机器都能答）。别把间隔写成几百毫秒——三分钟的任务会发出上千个「好了没」。进度报阶段不报百分比（LLM 时长不可预测，百分比可能长时间停在同一数值），而且进度要写在表里不是 worker 内存里，否则它一崩前端永远停在 40%。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>05 · 流式输出｜为什么：</strong>另一条岔路：单次对话生成也慢，但用户就坐在那儿等 —— 那是流式解决的问题，能流式就不要上队列。本章管的是另一类：用户等不了、必须先走人的活</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>03b · 接口的形状｜为什么：</strong>11-2 第 2 节那张「状态怎么让前端知道」的表只给了轮询和 SSE 两条路 —— 它的上游是一个建模问题：长任务该不该有自己的资源（202 Accepted + 一个 jobs 资源）。那一章讲这个</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>11-3 讲任务被重复执行时怎么办，以及失败以后哪些该重试、怎么退避。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 队列已接收摘要消息，但转发进程来不及写「已发」就重启。恢复后会怎样？此时页面能把 202 当作完成吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 发件箱还显示待发布，所以恢复后可能重复发布同一个任务号。消费端按任务号去重，保存结果并提交成功状态后才确认投递。页面按状态地址查到 succeeded 才显示完成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="11-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11-1</span>
+          <span class="chapter-card-title">什么时候必须异步？后台任务的三档做法</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="11-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11-3</span>
+          <span class="chapter-card-title">任务重复执行和反复失败：幂等、重试与死信</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

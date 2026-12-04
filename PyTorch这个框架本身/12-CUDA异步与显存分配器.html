@@ -1,0 +1,880 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12 · CUDA 异步与显存分配器 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="12-CUDA异步与显存分配器.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">12 · CUDA 异步与显存分配器</span>
+  <span class="prevnext"><a href="11-优化器与梯度工程.html" aria-label="上一页">←</a>
+  <a href="13-混合精度与GradScaler.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 12</p>
+  <h1 id="page-title">12 · CUDA 异步与显存分配器</h1>
+  <p class="question">为什么 Python 已经拿到结果张量，GPU 还在算，显存也没还给系统？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>CUDA 流决定何时可以执行，分配器决定何时可以重用显存，这两个时刻不能混为一谈。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>安排跨流依赖与张量寿命，解释两个显存计数为何不同。</p>
+  <p class="prereq"><strong>先修：</strong>知道<a href="01-张量到底是什么.html">张量有底层存储</a>，CPU 与 GPU 可以是不同设备。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#streams">1. 为什么计时必须等 GPU？</a><a href="#memory">2. 为什么释放张量后保留量不降？</a><a href="#code">3. 把计时边界写进代码</a><a href="#check">✅ 检查点</a><a href="#review">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 314" role="img" aria-label="CPU 提交结束，不代表 GPU 已算完" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 306 Q330 310 7 306 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q142.968 -4 280.33 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">CPU 提交结束，不代表 GPU 已算完</text>
+<text x="27" y="86" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">CPU</text>
+<path d="M105 94H556" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M110 67 Q137.214 64 164.429 67 Q169.429 66 168.429 72 L168.429 87 Q169.429 93 163.429 92 Q137.214 95 111 92 Q105 93 106 87 L106 72 Q105 66 110 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="137.214" y="84" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">入队</text>
+<text x="27" y="127" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">GPU</text>
+<path d="M105 135H556" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M174.429 108 Q362.714 105 551 108 Q556 107 555 113 L555 128 Q556 134 550 133 Q362.714 136 175.429 133 Q169.429 134 170.429 128 L170.429 113 Q169.429 107 174.429 108 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="362.714" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">执行内核</text>
+<text x="105" y="158" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">0</text>
+<text x="169.429" y="158" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">1</text>
+<text x="233.857" y="158" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">2</text>
+<text x="298.286" y="158" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">3</text>
+<text x="362.714" y="158" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">4</text>
+<text x="427.143" y="158" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">5</text>
+<text x="491.571" y="158" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">6</text>
+<text x="556" y="158" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">7</text>
+<text x="568" y="158" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">ms</text>
+<path d="M32 175 Q159.5 172 287 175 Q292 174 291 180 L291 250 Q292 256 286 255 Q159.5 258 33 255 Q27 256 28 250 L28 180 Q27 174 32 175 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="196" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">执行顺序</text>
+<text x="38" y="217" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">用 wait_stream 等待依赖</text>
+<text x="38" y="237" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">什么时候可以读取结果</text>
+<path d="M313 175 Q440.5 172 568 175 Q573 174 572 180 L572 250 Q573 256 567 255 Q440.5 258 314 255 Q308 256 309 250 L309 180 Q308 174 313 175 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="196" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">内存寿命</text>
+<text x="319" y="217" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">用 record_stream 告知分配器</text>
+<text x="319" y="237" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">什么时候可以重用这块内存</text>
+<text x="27" y="284" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">时间是教学假设，不是 GPU 跑分。</text>
+</g>
+</svg>
+<figcaption>在两条时间线上区分主机入队和 GPU 执行，再去显存账上区分活跃张量与分配器保留量。依据：<a href="https://docs.pytorch.org/docs/stable/notes/cuda.html" target="_blank" rel="noopener">PyTorch CUDA 语义</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="streams">1. 为什么计时必须等 GPU？</h2>
+  <p>CUDA 运算通常异步入队；测指定流上一段运算，要让设备事件记录两端，读数前等待结束事件完成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>Python 返回表示任务已提交，不表示设备执行完毕。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>CUDA 流（stream）是设备上的有序任务序列。同一流按入队先后执行；不同流可能并发，不能假定有先后。主机是发起调用的 CPU，kernel 是排到设备上执行的计算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>演示时间线：</strong>从主机时钟 <code>0 ms</code> 开始，提交在 <code>1 ms</code> 返回；假设设备计算恰在 <code>1 ms</code> 开始、<code>7 ms</code> 结束。主机调用耗时 <code>1−0=1 ms</code>，这段设备计算耗时 <code>7−1=6 ms</code>。实际设备可能还有排队，这不是实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>CUDA 事件（event）是插入流的标记。把计时事件放在待测运算前后；结束事件完成后，才能用 <code>start.elapsed_time(end)</code> 读毫秒。事件测的是两个设备标记之间的间隔，不保证只含某个 kernel 的计算时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>跨流还有两个独立问题。假设流 A 生产张量，流 B 读取它：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">担心什么</th><th scope="col">用什么</th><th scope="col">保证什么</th></tr></thead>
+  <tbody><tr><th scope="row">B 过早读</th><td>B 调用 <code>wait_stream(A)</code></td><td>B 此后排的工作等待 A 当时已提交的工作</td></tr><tr><th scope="row">B 读取时显存被复用</th><td><code>tensor.record_stream(B)</code></td><td>分配器在释放这块张量存储后，推迟过早复用</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只登记寿命不会让 B 等 A；只让 B 等 A，也不表示 B 用完之前这块内存不会被交回分配器。也可以自行安排同步并保证寿命，但要负责每条用过这块存储的流。依据：<a href="https://docs.pytorch.org/docs/stable/notes/cuda.html#cuda-streams" target="_blank" rel="noopener">CUDA semantics: CUDA streams</a>、<a href="https://docs.pytorch.org/docs/stable/generated/torch.Tensor.record_stream.html" target="_blank" rel="noopener"><code>Tensor.record_stream</code></a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="memory">2. 为什么释放张量后保留量不降？</h2>
+  <p><code>memory_allocated()</code> 数活跃张量占用；<code>memory_reserved()</code> 数缓存分配器管理的总量，不等于全设备总用量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>保留量减去分配量，并不等于现在可以全部还给系统的显存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>缓存分配器（caching allocator）留住部分已取得的显存，以便下次请求复用，而不必次次向 CUDA 重新申请。<code>empty_cache()</code> 可释放缓存中未占用且可释放的块，不会释放仍被张量占用的显存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>演示账：</strong>保留 <code>48 MiB</code>，活跃 <code>16 MiB</code>，差额是 <code>48−16=32 MiB</code>。例如在原生分配器中，若一个大内存段被切块而仍有活跃块，同段的空闲块未必能单独释放出去。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 250" role="img" aria-label="保留量大于活跃量，不等于显存泄漏" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 242 Q330 246 7 242 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q138.72 -4 272 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">保留量大于活跃量，不等于显存泄漏</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">分配器账：保留 48 MiB（本例演示值）</text>
+<path d="M33 92 Q95.5 89 158 92 Q163 91 162 97 L162 115 Q163 121 157 120 Q95.5 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="95.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">活跃</text>
+<path d="M172 92 Q234.5 89 297 92 Q302 91 301 97 L301 115 Q302 121 296 120 Q234.5 123 173 120 Q167 121 168 115 L168 97 Q167 91 172 92 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="234.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">差额</text>
+<path d="M311 92 Q373.5 89 436 92 Q441 91 440 97 L440 115 Q441 121 435 120 Q373.5 123 312 120 Q306 121 307 115 L307 97 Q306 91 311 92 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="373.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">差额</text>
+<path d="M32 139 Q159.5 136 287 139 Q292 138 291 144 L291 214 Q292 220 286 219 Q159.5 222 33 219 Q27 220 28 214 L28 144 Q27 138 32 139 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">活跃张量占 16 MiB</text>
+<text x="38" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">memory_allocated()</text>
+<text x="38" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">仍被引用的张量不被清缓存释放</text>
+<path d="M313 139 Q440.5 136 568 139 Q573 138 572 144 L572 214 Q573 220 567 219 Q440.5 222 314 219 Q308 220 309 214 L309 144 Q308 138 313 139 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">差额 32 MiB</text>
+<text x="319" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">可能含缓存、等待回用或碎片</text>
+<text x="319" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">不保证可立即全部释放</text>
+</g>
+</svg>
+<figcaption>看差额应填在哪一栏，别把差额当作可立即释放量。依据：<a href="https://docs.pytorch.org/docs/stable/notes/cuda.html#memory-management" target="_blank" rel="noopener">PyTorch CUDA 内存管理</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p><code>nvidia-smi</code> 从驱动看，还可能计入 CUDA 上下文或库的显存，不能用它替代这两个 PyTorch 计数。遇到内存不足（OOM），先检查是否还持有旧张量，再看分配器的统计；缓存不是唯一解释。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="code">3. 把计时边界写进代码</h2>
+  <p>完成标记要放在同一流，先同步结束标记再取设备时间；这个小例不用于比较性能。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span class="k">if</span><span class="k"> not</span><span> torch.cuda.is_available():</span>
+<span class="k">    raise</span><span class="nb"> RuntimeError</span><span>(</span><span class="s2">"This example requires CUDA"</span><span>)</span>
+
+<span>x = torch.ones((</span><span class="mi">256</span><span>, </span><span class="mi">256</span><span>), device=</span><span class="s2">"cuda"</span><span>)</span>
+<span>start = torch.cuda.Event(enable_timing=</span><span class="k">True</span><span>)</span>
+<span>end = torch.cuda.Event(enable_timing=</span><span class="k">True</span><span>)</span>
+<span>start.record()</span>
+<span>y = x @ x</span>
+<span>end.record()</span>
+<span>end.synchronize()</span>
+<span class="nb">print</span><span>(start.elapsed_time(end), torch.cuda.memory_allocated(), torch.cuda.memory_reserved())</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>输出字段依次是毫秒、已分配字节、已保留字节；<code>y</code> 保持活跃。依赖 CUDA 版 PyTorch 和可用 GPU，仅做语法核验，未实跑，不给参考耗时。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="check">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">计算</span>1. 主机从 <code>0 ms</code> 发起调用，<code>2 ms</code> 返回；设备在 <code>5 ms</code> 开始、<code>9 ms</code> 结束。主机调用和设备计算各用了多久？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p><code>2−0=2 ms</code> 与 <code>9−5=4 ms</code>。主机返回到设备开工之间还有等待，不能把 <code>2 ms</code> 当作 GPU 计算时间。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">计算</span>2. 保留 <code>80 MiB</code>、分配 <code>24 MiB</code>，差额多少？可以断定清缓存能立刻还多少吗？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p><code>80−24=56 MiB</code>。不知道可释放内存段有多少，不能直接作此断定；仍活跃的 <code>24 MiB</code> 不由清缓存释放。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">复习</span>3. 保存一条计算的 loss 张量，而不是把它变成普通标量，为什么可能延长某些张量的寿命？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>在梯度记录开启时，loss 张量可能连接着计算图；持有它可能保留这条引用链，特别是还未做反向时。回看 <a href="02-autograd怎么建图.html#_6">02 · 图的内存</a>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-4">
+  <p class="ml-q-stem" id="mlq-4"><span class="ml-q-tag">总结</span>4. 一两句话区分等待生产流和登记张量被另一个流使用。</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>参考：<code>wait_stream</code> 解决跨流先后，<code>record_stream</code> 解决分配器何时可以重用张量内存。要点：执行顺序不是存储寿命。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="review">本节回顾</h2>
+  <p>遇到一个异常读数，先问它是主机时间、设备时间，还是分配器计数，再选诊断工具。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>下一章追踪运算精度与更新安全性：</strong><a href="13-混合精度与GradScaler.html">13 · 混合精度与 GradScaler</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="11-优化器与梯度工程.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11</span>
+          <span class="chapter-card-title">优化器与梯度工程</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="13-混合精度与GradScaler.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">13</span>
+          <span class="chapter-card-title">混合精度与 GradScaler</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+
+
+<script src="../assets/analytics.js"></script>
+</body></html>

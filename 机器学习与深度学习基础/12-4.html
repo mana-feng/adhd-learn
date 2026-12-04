@@ -1,0 +1,1232 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12-4 · 同一张图，应该交回什么；IoU 与检测计分 · 机器学习与深度学习基础</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="机器学习与深度学习基础" data-progress-key="mlbase-progress" data-progress-file="12-4.md" data-legacy-lesson="ml-12">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">12-4 · 同一张图，应该交回什么；IoU 与检测计分</span>
+  <span class="prevnext"><a href="12-3.html" aria-label="上一页">←</a>
+  <a href="13-RNN与序列建模.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">机器学习与深度学习基础 · 12-4</p>
+  <h1 id="page-title">12-4 · 同一张图，应该交回什么；IoU 与检测计分</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>同一张图要先定交回什么：分类交回整图标签，检测交回每个目标的框、类别和分数，语义分割给每个像素标类别，实例分割给每个目标一张掩码。检测框的位置用交并比衡量：标注框 (1,1,5,4) 和预测框 (2,1,6,4) 的交集面积 9、并集面积 15，IoU = 0.60。评估时一个标注最多匹配一个预测：两个框都圈住同一个梨，只有分数高的那个算真正例，另一个算假正例。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>为一个任务选对分类、检测、语义分割或实例分割；手算两个框的 IoU，并运行代码核对；按 IoU 门槛和一对一匹配，算出检测的精确率和召回率。</p>
+  <p class="prereq"><strong>先修：</strong>12-3；05 评估与过拟合（精确率与召回率）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 同一张图，应该交回什么</a><a href="#s2">2. 画框偏了一格，算对吗</a><a href="#s3">3. 两个预测框都圈着同一个梨，能算两次吗</a><a href="#s4">回顾与衔接</a><a href="#_12">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为两个框都和标注重合 0.60，就都算对。一个标注只能匹配一次，分数低的那个记为假正例（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 同一张图，应该交回什么</h2>
+  <p>传送带上有两个靠得很近的梨。只要决定把整张照片送去哪个品类队列，交回「梨」就够了。机器人要抓取时，还得知道两个梨分别在哪。质检要沿着每个梨的轮廓量面积，框进来的背景也会干扰结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>12-3 第 4 节说过，卷积特征图还保留空间网格。这里要先选输出头，也就是把特征变成任务答案的最后一段网络。先看四种答案，留意「两个梨」在什么时候变成两个可区分的对象。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+    <svg viewBox="0 0 160 100" role="img" aria-label="同一张双梨图，整图输出标签梨" class="wb-svg" data-wb-styled="1" style="--wb-max-w:160px">
+      <rect x="8" y="8" width="144" height="84" rx="6" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+      <path d="M57 25c-10 0-10 13-16 21-22 27 4 37 16 37s38-10 16-37c-6-8-6-21-16-21Z" fill="var(--wb-rule,#b8b3a6)" stroke="var(--wb-ink,#344453)" />
+      <path d="M102 25c-10 0-10 13-16 21-22 27 4 37 16 37s38-10 16-37c-6-8-6-21-16-21Z" fill="var(--wb-rule,#b8b3a6)" stroke="var(--wb-ink,#344453)" />
+    </svg>
+    
+  <figcaption>图像分类（Image Classification） 给整图一个标签。这里输出「梨」。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+    <svg viewBox="0 0 160 100" role="img" aria-label="检测结果在两个梨外各画一个矩形框" class="wb-svg" data-wb-styled="1" style="--wb-max-w:160px">
+      <rect x="8" y="8" width="144" height="84" rx="6" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+      <path d="M57 25c-10 0-10 13-16 21-22 27 4 37 16 37s38-10 16-37c-6-8-6-21-16-21Z" fill="var(--wb-rule,#b8b3a6)" stroke="var(--wb-ink,#344453)" />
+      <path d="M102 25c-10 0-10 13-16 21-22 27 4 37 16 37s38-10 16-37c-6-8-6-21-16-21Z" fill="var(--wb-rule,#b8b3a6)" stroke="var(--wb-ink,#344453)" />
+      <rect x="29" y="21" width="56" height="65" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" />
+      <rect x="74" y="21" width="56" height="65" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-dasharray="4 2" />
+    </svg>
+    
+  <figcaption>目标检测（Object Detection） 给每个目标一个框、类别和分数。这里有两条「梨」记录。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+    <svg viewBox="0 0 160 100" role="img" aria-label="语义分割给两只梨相同类别，其他像素是背景" class="wb-svg" data-wb-styled="1" style="--wb-max-w:160px">
+      <rect x="8" y="8" width="144" height="84" rx="6" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+      <path d="M57 25c-10 0-10 13-16 21-22 27 4 37 16 37s38-10 16-37c-6-8-6-21-16-21ZM102 25c-10 0-10 13-16 21-22 27 4 37 16 37s38-10 16-37c-6-8-6-21-16-21Z" fill="var(--wb-orange-ink,#944618)" opacity=".72" />
+    </svg>
+    
+  <figcaption>语义分割（Semantic Segmentation） 每个像素标「梨」或「背景」。同类像素没有单独的梨编号。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+    <svg viewBox="0 0 160 100" role="img" aria-label="实例分割将同类的两个梨分别标成掩码 1 和掩码 2" class="wb-svg" data-wb-styled="1" style="--wb-max-w:160px">
+      <rect x="8" y="8" width="144" height="84" rx="6" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+      <path d="M57 25c-10 0-10 13-16 21-22 27 4 37 16 37s38-10 16-37c-6-8-6-21-16-21Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" />
+      <path d="M102 25c-10 0-10 13-16 21-22 27 4 37 16 37s38-10 16-37c-6-8-6-21-16-21Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-dasharray="4 2" />
+      <text x="57" y="66" text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="16" font-weight="700">1</text>
+      <text x="102" y="66" text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="16" font-weight="700">2</text>
+    </svg>
+    
+  <figcaption>实例分割（Instance Segmentation） 给每个梨一张掩码，也就是标出哪些像素属于这一只梨。</figcaption></figure>
+
+
+
+
+
+
+
+<p>分类头可以把空间位置汇聚成整图分数。检测和分割要回答「在哪里」，因此需要保留或恢复足够的空间信息。先定要输出什么，再决定标注格式与评分方式。翻转训练图时，检测框和分割掩码也要跟着翻转。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 画框偏了一格，算对吗</h2>
+  <p>检测器把左边的梨认对了，但预测框向右偏了一格。整图的分类标签仍然正确，可是机器人会抓偏。我们需要一个分数，既奖励两个框盖到同一处，也惩罚框太大或偏到别处。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig" id="ml12-iou-diagram">
+  <svg viewBox="-16 -16 322 229" role="img" aria-label="每格边长一。实线标注框横坐标一到五，虚线预测框横坐标二到六，纵坐标都是一到四。交集宽三、高三。" class="wb-svg" data-wb-styled="1" style="--wb-max-w:290px">
+    <path aria-hidden="true" d="M2 3 Q148.8 -2 308 3 L307 214 Q170.5 219 2 214 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<path d="M34 24h210v150H34z M64 24v150 M94 24v150 M124 24v150 M154 24v150 M184 24v150 M214 24v150 M34 54h210 M34 84h210 M34 114h210 M34 144h210" fill="none" stroke="var(--wb-rule,#b8b3a6)" />
+    <rect x="64" y="54" width="150" height="90" fill="var(--wb-orange,#ffedd5)" opacity=".7" />
+    <rect x="94" y="54" width="90" height="90" fill="var(--wb-orange-ink,#944618)" opacity=".28" />
+    <rect x="64" y="54" width="120" height="90" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="2" />
+    <rect x="94" y="54" width="120" height="90" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-dasharray="6 4" />
+    <text x="139" y="104" text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="14" font-weight="700">交集 3×3</text>
+    <g text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="12">
+      <text x="34" y="18">0</text><text x="64" y="18">1</text><text x="94" y="18">2</text><text x="184" y="18">5</text><text x="214" y="18">6</text><text x="258" y="24">x</text>
+      <text x="22" y="58">1</text><text x="22" y="148">4</text><text x="22" y="179">y</text>
+    </g>
+  </svg>
+  
+<figcaption>实线是标注框，虚线是预测框。深色交集同时被两个框覆盖，整个着色区是并集。</figcaption></figure>
+
+
+
+
+
+
+
+<p>交并比（Intersection over Union，IoU）问的是「两个框覆盖过的地方里，有多少被它们共同覆盖？」所以用交集面积除以并集面积。这里两个框都是坐标有限、面积为正的轴对齐矩形，采用连续坐标 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><msub><mi>x</mi><mi>min</mi><mo>⁡</mo></msub><mo separator="true">,</mo><msub><mi>y</mi><mi>min</mi><mo>⁡</mo></msub><mo separator="true">,</mo><msub><mi>x</mi><mi>max</mi><mo>⁡</mo></msub><mo separator="true">,</mo><msub><mi>y</mi><mi>max</mi><mo>⁡</mo></msub><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(x_{\min}, y_{\min}, x_{\max}, y_{\max})</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3175em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mop mtight"><span class="mtight">m</span><span class="mtight">i</span><span class="mtight">n</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3175em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mop mtight"><span class="mtight">m</span><span class="mtight">i</span><span class="mtight">n</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mop mtight"><span class="mtight">m</span><span class="mtight">a</span><span class="mtight">x</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mop mtight"><span class="mtight">m</span><span class="mtight">a</span><span class="mtight">x</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mclose">)</span></span></span></span>。下标表示边界的最小值和最大值，x 向右、y 向下，单位用像素长度，宽是右减左、高是下减上，不加 1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>G</mi></mrow><annotation encoding="application/x-tex">G</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal">G</span></span></span></span> 表示标注框，<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>D</mi></mrow><annotation encoding="application/x-tex">D</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span></span></span></span> 表示预测框，<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi mathvariant="normal">∣</mi><mo>⋅</mo><mi mathvariant="normal">∣</mi></mrow><annotation encoding="application/x-tex">|\cdot|</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">∣</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">∣</span></span></span></span> 表示区域的面积（平方像素）。<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>∩</mo></mrow><annotation encoding="application/x-tex">\cap</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5556em;"></span><span class="mord">∩</span></span></span></span> 是两框共同覆盖的交集，<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>∪</mo></mrow><annotation encoding="application/x-tex">\cup</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5556em;"></span><span class="mord">∪</span></span></span></span> 是至少一个框覆盖的并集。直接相加两框面积会把重叠算两次，所以并集要减回一次交集。交集包含于并集，IoU 是 0 到 1 之间的无单位比值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mrow><mi mathvariant="normal">I</mi><mi mathvariant="normal">o</mi><mi mathvariant="normal">U</mi></mrow><mo stretchy="false">(</mo><mi>G</mi><mo separator="true">,</mo><mi>D</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mrow><mi mathvariant="normal">∣</mi><mi>G</mi><mo>∩</mo><mi>D</mi><mi mathvariant="normal">∣</mi></mrow><mrow><mi mathvariant="normal">∣</mi><mi>G</mi><mo>∪</mo><mi>D</mi><mi mathvariant="normal">∣</mi></mrow></mfrac><mo>=</mo><mfrac><mrow><mi mathvariant="normal">∣</mi><mi>G</mi><mo>∩</mo><mi>D</mi><mi mathvariant="normal">∣</mi></mrow><mrow><mi mathvariant="normal">∣</mi><mi>G</mi><mi mathvariant="normal">∣</mi><mo>+</mo><mi mathvariant="normal">∣</mi><mi>D</mi><mi mathvariant="normal">∣</mi><mo>−</mo><mi mathvariant="normal">∣</mi><mi>G</mi><mo>∩</mo><mi>D</mi><mi mathvariant="normal">∣</mi></mrow></mfrac></mrow><annotation encoding="application/x-tex">\mathrm{IoU}(G,D)=\frac{|G\cap D|}{|G\cup D|}=\frac{|G\cap D|}{|G|+|D|-|G\cap D|}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord"><span class="mord mathrm">IoU</span></span><span class="mopen">(</span><span class="mord mathnormal">G</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.363em;vertical-align:-0.936em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.427em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord">∣</span><span class="mord mathnormal">G</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">∪</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mord">∣</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord">∣</span><span class="mord mathnormal">G</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">∩</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mord">∣</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.936em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.363em;vertical-align:-0.936em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.427em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord">∣</span><span class="mord mathnormal">G</span><span class="mord">∣</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord">∣</span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mord">∣</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord">∣</span><span class="mord mathnormal">G</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">∩</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mord">∣</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord">∣</span><span class="mord mathnormal">G</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">∩</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mord">∣</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.936em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把图中的格子代进去</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>标注框 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>G</mi><mo>=</mo><mo stretchy="false">(</mo><mn>1</mn><mo separator="true">,</mo><mn>1</mn><mo separator="true">,</mo><mn>5</mn><mo separator="true">,</mo><mn>4</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">G=(1,1,5,4)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal">G</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">1</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">1</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">5</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">4</span><span class="mclose">)</span></span></span></span>，面积 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>5</mn><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo stretchy="false">(</mo><mn>4</mn><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo>=</mo><mn>12</mn></mrow><annotation encoding="application/x-tex">(5-1)(4-1)=12</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">5</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1</span><span class="mclose">)</span><span class="mopen">(</span><span class="mord">4</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">12</span></span></span></span>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>预测框 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>D</mi><mo>=</mo><mo stretchy="false">(</mo><mn>2</mn><mo separator="true">,</mo><mn>1</mn><mo separator="true">,</mo><mn>6</mn><mo separator="true">,</mo><mn>4</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">D=(2,1,6,4)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">D</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">2</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">1</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">6</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">4</span><span class="mclose">)</span></span></span></span>，面积 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>6</mn><mo>−</mo><mn>2</mn><mo stretchy="false">)</mo><mo stretchy="false">(</mo><mn>4</mn><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo>=</mo><mn>12</mn></mrow><annotation encoding="application/x-tex">(6-2)(4-1)=12</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">6</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">2</span><span class="mclose">)</span><span class="mopen">(</span><span class="mord">4</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">12</span></span></span></span>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>交集先取较大的左、上边界与较小的右、下边界，得到 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>2</mn><mo separator="true">,</mo><mn>1</mn><mo separator="true">,</mo><mn>5</mn><mo separator="true">,</mo><mn>4</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(2,1,5,4)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">2</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">1</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">5</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">4</span><span class="mclose">)</span></span></span></span>。面积 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>5</mn><mo>−</mo><mn>2</mn><mo stretchy="false">)</mo><mo stretchy="false">(</mo><mn>4</mn><mo>−</mo><mn>1</mn><mo stretchy="false">)</mo><mo>=</mo><mn>9</mn></mrow><annotation encoding="application/x-tex">(5-2)(4-1)=9</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">5</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">2</span><span class="mclose">)</span><span class="mopen">(</span><span class="mord">4</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">9</span></span></span></span>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>并集面积是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>12</mn><mo>+</mo><mn>12</mn><mo>−</mo><mn>9</mn><mo>=</mo><mn>15</mn></mrow><annotation encoding="application/x-tex">12+12-9=15</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">12</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">12</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">9</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">15</span></span></span></span>，所以 IoU <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo>=</mo><mn>9</mn><mi mathvariant="normal">/</mi><mn>15</mn><mo>=</mo><mn>0.60</mn></mrow><annotation encoding="application/x-tex">=9/15=0.60</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.3669em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">9/15</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0.60</span></span></span></span>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>0.60 表示共同覆盖了并集的六成。只接触边缘或完全分离时，交集面积为 0；框完全相同时，IoU 为 1。类别判对也可能框错，因此框 IoU 衡量位置重合，分类准确率衡量样本标签判对的比例。算掩码 IoU 时，分子和分母改用同一像素网格上的交集、并集像素数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把手算翻成代码，只需「检查框 → 算重叠宽高 → 交集除以并集」。重叠宽或高为负时取 0。下例只用 Python 标准功能，输入是上面的演示框，没有训练或调参。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">def</span><span class="nf"> box_iou</span><span>(label_box, predicted_box):</span>
+<span>    gx0, gy0, gx1, gy1 = label_box</span>
+<span>    dx0, dy0, dx1, dy1 = predicted_box</span>
+
+<span>    label_width, label_height = gx1 - gx0, gy1 - gy0</span>
+<span>    pred_width, pred_height = dx1 - dx0, dy1 - dy0</span>
+<span class="k">    if</span><span class="nb"> min</span><span>(label_width, label_height, pred_width, pred_height) &#x3C;= </span><span class="mi">0</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"Boxes must have positive width and height"</span><span>)</span>
+
+<span>    overlap_width = </span><span class="nb">max</span><span>(</span><span class="mi">0</span><span>, </span><span class="nb">min</span><span>(gx1, dx1) - </span><span class="nb">max</span><span>(gx0, dx0))</span>
+<span>    overlap_height = </span><span class="nb">max</span><span>(</span><span class="mi">0</span><span>, </span><span class="nb">min</span><span>(gy1, dy1) - </span><span class="nb">max</span><span>(gy0, dy0))</span>
+<span>    intersection = overlap_width * overlap_height</span>
+<span>    union = label_width * label_height + pred_width * pred_height - intersection</span>
+<span class="k">    return</span><span> intersection / union</span>
+
+
+<span>label = (</span><span class="mi">1</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">5</span><span>, </span><span class="mi">4</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{box_iou(label, (</span><span class="mi">2</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">6</span><span>, </span><span class="mi">4</span><span>))</span><span class="k">:.2f</span><span>}</span><span class="s2">"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{box_iou(label, (</span><span class="mi">5</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">9</span><span>, </span><span class="mi">4</span><span>))</span><span class="k">:.2f</span><span>}</span><span class="s2">"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{box_iou(label, label)</span><span class="k">:.2f</span><span>}</span><span class="s2">"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三行依次输出 0.60、0.00、1.00，对应偏一格、只接触边缘和完全重合。每个输入框有四个数；函数返回一个 IoU。宽或高非正的框需要先修正，不能当成正常评估框。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 两个预测框都圈着同一个梨，能算两次吗</h2>
+  <p>这张图有两个梨。假设模型给左梨交回两个相同的框，分数分别为 0.90 和 0.70；二者与左梨的 IoU 都是 0.60，与右梨均不达标。右梨没有其他预测框。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>先看一个普通评估例子：</strong>在同一张图、同一类别内，约定 IoU 至少 0.50 才能匹配，且每个标注最多匹配一次。评估器按预测分数从高到低处理，在未匹配的合格标注中找 IoU 最大的一个。IoU 阈值管位置是否够准，预测分数管谁先匹配。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 0.90 的框先匹配左梨，记一个真正例（TP）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 0.70 的框找不到可匹配的梨，记一个假正例（FP）。它与左梨的重合度没变，但左梨已经被匹配。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 右梨漏掉，记一个假负例（FN）。沿用第 05 章的分母，精确率是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1</mn><mi mathvariant="normal">/</mi><mo stretchy="false">(</mo><mn>1</mn><mo>+</mo><mn>1</mn><mo stretchy="false">)</mo><mo>=</mo><mn>0.50</mn></mrow><annotation encoding="application/x-tex">1/(1+1)=0.50</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1/</span><span class="mopen">(</span><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0.50</span></span></span></span>（报了两个，只有一个算对），召回率也是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1</mn><mi mathvariant="normal">/</mi><mo stretchy="false">(</mo><mn>1</mn><mo>+</mo><mn>1</mn><mo stretchy="false">)</mo><mo>=</mo><mn>0.50</mn></mrow><annotation encoding="application/x-tex">1/(1+1)=0.50</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1/</span><span class="mopen">(</span><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">1</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0.50</span></span></span></span>（真实有两个，找回一个）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>评估多个置信度截点时，会得到一组精确率和召回率。平均精确率（Average Precision，AP）汇总一类在这条曲线上的表现；平均 AP（mean Average Precision，mAP）再汇总类别。报告时要写出协议。例如 COCO 的主 AP 在 0.50 到 0.95 的十个 IoU 阈值上取平均，而 AP50 只用 0.50。正式评估还有插值、每图检测数量、忽略标注和拥挤区域等规则。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实战中，用验证集选后处理方案，用隔离的测试集做最终报告。Kaggle 第 12 章继续讲预测框怎样去重。那一步比较预测框与预测框，这里的匹配比较预测框与标注框。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先问要交回类别、框还是掩码。算 IoU 时先找交集，再用两块面积相加并减去交集。给检测计分时，一个普通标注只能领走一个合格预测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>延伸阅读可查阅 COCO 检测评估说明和 COCO 官方评估实现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>Kaggle 第 9–12 章 CV 竞赛｜这里的对应：本章的实战版（检测/分割/框融合）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 13-RNN与序列建模.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_12">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer="c" role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">单选</span>1. 要逐像素区分两只梨，该选哪项任务？再看正文的检测例，把 IoU 门槛提高到 0.75，哪个框能匹配？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">语义分割；两个预测都能匹配左梨</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">实例分割；0.90 分的框能匹配左梨</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">实例分割；两个预测都匹配不上</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：C</strong></p>
+  <p>每只梨都要自己的掩码，所以用实例分割。两个预测框的 IoU 都只有 0.60，未到 0.75；0.90 是模型给的排序分数，不能替代 IoU。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="12-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12-3</span>
+          <span class="chapter-card-title">架构演进与残差连接；别从零训练；CNN 的假设什么时候会害你</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="13-RNN与序列建模.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">13</span>
+          <span class="chapter-card-title">RNN 与序列建模</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

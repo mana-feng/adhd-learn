@@ -1,0 +1,1648 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06-3 · 连接池为什么一并发就崩？别把 LLM 调用包在事务里 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="06-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06-3 · 连接池为什么一并发就崩？别把 LLM 调用包在事务里</span>
+  <span class="prevnext"><a href="06-2.html" aria-label="上一页">←</a>
+  <a href="06-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 06-3</p>
+  <h1 id="page-title">06-3 · 连接池为什么一并发就崩？别把 LLM 调用包在事务里</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>连接预算先扣除其他用途的预留，再分给所有进程。把 1 秒的 LLM 调用包在持有连接的事务里，池 5、并发 40 时请求排成 8 批，实测 8.15 秒；挪到事务外后是 1.15 秒，连接只在毫秒级的读写期间被持有。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>算出一个进程的 pool_size；说出单机测好的连接数搬上线为什么会炸；把「写用户消息 → 调模型 → 写回复和记账」改成两个短事务。</p>
+  <p class="prereq"><strong>先修：</strong>06-1、06-2；04 调用层。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 连接池：并发一上来就崩的那个配置</a><a href="#s2">2. 事务边界：别把 LLM 调用包在事务里</a><a href="#s3">3. 换个栈怎么对应</a><a href="#s4">回顾与衔接</a><a href="#_8">✅ 检查点</a><a href="#s6">选读：批量写入先少掉的是提交次数</a><a href="#s7">选读：把短事务应用到有限库存抽奖</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>调大连接池来解决排队。池大小一个字没改，只要把外部调用挪出持有连接的区间，耗时就从 8.15 秒降到 1.15 秒（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 连接池：并发一上来就崩的那个配置</h2>
+  <p>Postgres 每个连接是一个进程，几百个就能把内存吃光，所以应用侧要复用固定数量的连接。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>以 SQLAlchemy 异步引擎为例（未实跑，需要 Postgres + asyncpg），五个旋钮值得认识：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>pool_size：</strong>本例池中可保留的连接数上限，按需创建，不预建。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>max_overflow：</strong>峰值临时再开几个。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>pool_timeout：</strong>等不到就报错。无限等 = 请求全挂住，比报错难查得多。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>pool_recycle：</strong>按连接创建以来的年龄，在超过阈值后的下次借出（checkout）时使其失效并替换；不是后台闲置计时器，也不收回已借出的连接。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>pool_pre_ping：</strong>借出前 ping 一下，别拿到已经死掉的连接。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先留其他连接的名额，再给应用进程分配。假设这个库的连接预算是 100 个，后台任务、运维和预留空间合计 20 个。两台应用机器各有 4 个进程，共 2 × 4 = 8 个。若每个进程有一个相同的池，就给每池最多 (100 − 20) ÷ 8 = 10 个并发连接。SQLAlchemy 的有限池要把 pool_size 和 max_overflow 相加，例如 8 + 2 = 10。满载核算是 8 × 10 + 20 = 100 个。SQLAlchemy 连接池上限。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>两个真实翻车点：</strong>忘了乘进程数（单机测试 pool_size=20 很舒服，上线开 8 个 worker 就可能用到 160 个连接，还没计额外连接，超过上述预算）；以及 池小不是错，池小 + 占着不放才是错——真正的容量瓶颈几乎总是持有时长。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>以上连接池复用通道，与前面的 InnoDB 页缓存不同；回收参数不保证永不断连或固定吞吐。依据：SQLAlchemy 2.0 回收机制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>连接复用不等于复制路由：</strong>写池 → 权威 source；允许陈旧结果的读池 → 健康 replica。复制先建立，由数据访问层或支持相应语义的代理路由，不按 SQL 首词盲分。事务和写后必须见新值的读留在权威节点，或先确认副本已应用所需提交；收到日志不等于已应用。监控延迟、摘除失效副本并重新发现节点，各读写池仍按所有 worker 合算连接预算。路由本身不提供自动复制、零延迟或高可用；未运行复制服务。依据：MySQL 读扩展。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>路由之前的复制路径（MySQL 8.4）：source binlog → replica receiver 接收并写 relay log → applier 应用并提交 → 在能看到该提交的新读中可见。默认异步，源已提交、某副本已接收、该副本已应用是不同状态；启用半同步后，收到确认只证明相应副本已接收并持久化日志，不等于已应用，更不保证全部读副本同步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>接收落后：</strong>查连接、receiver 状态/错误及接收进度，再定位网络或源端发送等原因。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>已接收但应用落后：</strong>查 applier/worker 错误与应用进度，再看工作负载、大事务、锁等待及资源瓶颈，按原因处理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Seconds_Behind_Source=0 不是所需提交已可见的充分证明。沿用上面的权威读，或核验所需提交已应用、在合适读视图中读取，并设置等待超时/降级；这会付出延迟、权威节点负载或可用性成本。摘除坏副本、改变读路由只是缓解旧读，不等于修好积压原因；不靠固定 sleep、一键调线程或跳错承诺零延迟。依据：复制线程、进度与状态、半同步确认。未运行复制服务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 事务边界：别把 LLM 调用包在事务里</h2>
+  <p class="xm-labeled-paragraph"><strong>事务先划一个本地提交/回滚单元：</strong>例如下面的“写 assistant 消息＋记账＋更新 updated_at”。原子性要求这组操作共同成功或撤回；一致性仍靠业务约束维护合法状态；隔离性按所选级别约束并发可见性；耐久性取决于引擎、提交配置与存储兑现。借着一个连接不等于已经开启事务，LLM 和对象存储调用也不自动加入它。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是 AI 应用最常见也最贵的数据库错误。写法非常自然：开事务 → 写用户消息 → 调 LLM → 写回复 → 提交，「要么都成功要么都失败，多干净」。问题是中间那步要三秒到三十秒，这整段时间里一个连接被占着什么也没干：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> asyncio, time</span>
+<span>POOL, N, LLM, DB = </span><span class="mi">5</span><span>, </span><span class="mi">40</span><span>, </span><span class="mi">1.0</span><span>, </span><span class="mi">0.005</span><span class="c1">     # 真实世界一次 LLM 调用常是 3–30 秒</span>
+
+<span class="k">async</span><span class="k"> def</span><span class="nf"> bad</span><span>(sem):</span>
+<span class="k">    async</span><span class="k"> with</span><span> sem:                                </span><span class="c1"># ⚠️ 连接从头占到尾</span>
+<span class="k">        await</span><span> asyncio.sleep(DB + LLM + DB)</span>
+
+<span class="k">async</span><span class="k"> def</span><span class="nf"> good</span><span>(sem):</span>
+<span class="k">    async</span><span class="k"> with</span><span> sem: </span><span class="k">await</span><span> asyncio.sleep(DB)        </span><span class="c1"># ⭐ 读完立刻还回去</span>
+<span class="k">    await</span><span> asyncio.sleep(LLM)                       </span><span class="c1"># ⭐ LLM 调用在池外</span>
+<span class="k">    async</span><span class="k"> with</span><span> sem: </span><span class="k">await</span><span> asyncio.sleep(DB)        </span><span class="c1"># ⭐ 写的时候再借一次</span>
+
+<span class="k">async</span><span class="k"> def</span><span class="nf"> main</span><span>():</span>
+<span class="k">    for</span><span> name, fn </span><span class="k">in</span><span> ((</span><span class="s2">"包在池里"</span><span>, bad), (</span><span class="s2">"池外调用"</span><span>, good)):</span>
+<span>        sem = asyncio.Semaphore(POOL); t = time.perf_counter()   </span><span class="c1"># 信号量当连接池</span>
+<span class="k">        await</span><span> asyncio.gather(*(fn(sem) </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(N)))</span>
+<span class="nb">        print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{name}</span><span class="s2">: </span><span>{N}</span><span class="s2"> 个请求耗时 </span><span>{time.perf_counter()-t</span><span class="k">:.2f</span><span>}</span><span class="s2">s"</span><span>)</span>
+
+<span>asyncio.run(main())</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>实测输出：</strong>包在池里: 8.15s / 池外调用: 1.15s。池只有 5、并发 40，请求被迫排成 8 批，每批空等一次完整的 LLM 调用。池大小一个字没改，只是把外部调用挪出了持有区间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据：</strong>事务里只放数据库自己的操作，而且必须是快操作。任何网络调用（LLM、对象存储、第三方 API）都在事务之外。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用户消息可以先单独提交。模型调用失败时，按本次操作记录 failed，让用户能看见失败并决定是否重试。模型返回后，再用短事务一起保存助手回复、当前已知的用量和会话更新时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>同源的坑：</strong>别在 SELECT ... FOR UPDATE 之后调外部服务——那不只占着连接，是攥着一把行锁，别的请求会卡死在那些行上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>批量写入先少掉的是提交次数；把短事务应用到有限库存抽奖（都在页末）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 换个栈怎么对应</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">概念</th><th scope="col">Python（本板块）</th><th scope="col">Node</th><th scope="col">Go</th></tr></thead>
+  <tbody><tr><th scope="row">迁移工具</th><td>Alembic</td><td>Prisma Migrate / Drizzle Kit / node-pg-migrate</td><td>golang-migrate / goose / Atlas</td></tr><tr><th scope="row">查询层</th><td>SQLAlchemy 2.0（async）</td><td>Prisma / Drizzle / Knex</td><td>pgx（+ sqlc 生成代码）/ GORM</td></tr><tr><th scope="row">连接池</th><td>create_async_engine(pool_size=…)</td><td>pg 的 Pool({ max })</td><td>pgxpool 的 MaxConns</td></tr><tr><th scope="row">事务</th><td>async with session.begin():</td><td>prisma.$transaction([...])</td><td>tx, _ := pool.Begin(ctx)</td></tr><tr><th scope="row">池默认值</th><td>5（+ overflow 10）</td><td>10</td><td>max(4, CPU 核数)</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>执行计划三家都是同一句 EXPLAIN ANALYZE —— 这是数据库的能力，跟语言无关。三个生态的迁移工具都长成「有序脚本 + 一张记录表」，连接池都有个「最大连接数」旋钮。换栈要重学的只有语法。（包名会变，用前先查。）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>连接预算先扣除其他用途的预留，再分给所有进程。每个有限池的峰值要计入额外连接。模型调用放在事务之外，让数据库连接尽快回池。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>06-4 讲回复写入失败以后，侧边栏该显示什么。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. pool_size 怎么算？单机测好的值搬上线为什么会炸？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 把 LLM 调用包在连接里，实测（池 5 / 并发 40 / LLM 1 秒）是多少对多少？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 先从数据库连接预算减去其他用途的预留，再除以应用进程数。这里 (100 − 20) ÷ 8 = 10，每池的 pool_size + max_overflow 都算在这 10 个内。8 个进程各用 20 个，单应用就需要 160 个连接，已经超过预算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 8.15 秒 vs 1.15 秒。池 5、并发 40，包在池里时请求排成 8 批，每批空等一次完整的 1 秒 LLM 调用；挪出去后连接只在毫秒级读写期间被持有。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">选读：批量写入先少掉的是提交次数</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="batch-commit-boundary">同样 300 行，逐条提交与单事务比较</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span class="k">from</span><span> time </span><span class="k">import</span><span> perf_counter</span>
+<span>rows = [(i, </span><span class="s2">"message"</span><span>) </span><span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">300</span><span>)]</span>
+<span>results = []</span>
+<span class="k">for</span><span> batched </span><span class="k">in</span><span> (</span><span class="k">False</span><span>, </span><span class="k">True</span><span>):</span>
+<span>    db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>, isolation_level=</span><span class="k">None</span><span>)</span>
+<span>    db.execute(</span><span class="s2">"CREATE TABLE m(id INTEGER PRIMARY KEY, content TEXT)"</span><span>)</span>
+<span>    statements = []</span>
+<span>    db.set_trace_callback(statements.append)</span>
+<span>    start = perf_counter()</span>
+<span class="k">    if</span><span> batched:</span>
+<span>        db.execute(</span><span class="s2">"BEGIN"</span><span>)</span>
+<span>        db.executemany(</span><span class="s2">"INSERT INTO m VALUES(?,?)"</span><span>, rows)</span>
+<span>        db.execute(</span><span class="s2">"COMMIT"</span><span>)</span>
+<span class="k">    else</span><span>:</span>
+<span class="k">        for</span><span> row </span><span class="k">in</span><span> rows:</span>
+<span>            db.execute(</span><span class="s2">"BEGIN"</span><span>)</span>
+<span>            db.execute(</span><span class="s2">"INSERT INTO m VALUES(?,?)"</span><span>, row)</span>
+<span>            db.execute(</span><span class="s2">"COMMIT"</span><span>)</span>
+<span>    elapsed = perf_counter() - start</span>
+<span class="k">    assert</span><span> db.execute(</span><span class="s2">"SELECT * FROM m ORDER BY id"</span><span>).fetchall() == rows</span>
+<span>    commits = </span><span class="nb">sum</span><span>(sql == </span><span class="s2">"COMMIT"</span><span class="k"> for</span><span> sql </span><span class="k">in</span><span> statements)</span>
+<span class="k">    assert</span><span> commits == (</span><span class="mi">1</span><span class="k"> if</span><span> batched </span><span class="k">else</span><span class="nb"> len</span><span>(rows))</span>
+<span>    results.append((</span><span class="s2">"batch"</span><span class="k"> if</span><span> batched </span><span class="k">else</span><span class="s2"> "per-row"</span><span>, commits, elapsed))</span>
+<span>    db.close()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"模式/提交次数/本次秒数:"</span><span>, results)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本地内存 SQLite 没有数据库网络往返，也没有本例磁盘同步成本；这里核对了相同结果与 300→1 次提交，耗时不设倍数断言。executemany 在 Python sqlite3 中是重复执行参数化 DML，不等于一条多行 INSERT，更不保证所有客户端都只需一次网络往返；远端效果要按驱动/协议测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>生产写入按行数/字节/耗时限定批次，避免一个无限事务占锁和撑大日志。中途失败按事务状态回滚，重试使用唯一业务键/幂等标识；网络超时可能是已提交但回复丢失，要查账确认，不能直接整批再插。依据：Python sqlite3 executemany / 事务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>提交成本背后的三个职责（MySQL 8.4 / InnoDB 文档说明）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">日志</th><th scope="col">主要职责，不能互换</th></tr></thead>
+  <tbody><tr><th scope="row">redo</th><td>记录数据页相关修改，供崩溃恢复重放</td></tr><tr><th scope="row">undo</th><td>提供回滚及一致读所需的旧信息</td></tr><tr><th scope="row">server binlog</th><td>变更事件供复制、备份后的时间点回放</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>WAL 的落盘偏序是对应 redo 持久化 → 该脏页写入数据文件；内存页先修改不违背它。写 log buffer、交给 OS 写文件、同步到可靠存储是不同阶段。提交确认后的耐久性还要核 innodb_flush_log_at_trx_commit、sync_binlog 与硬件同步保证。原 SQLite 内存例只核 300→1 次提交，不验证这些落盘过程或性能倍数。依据：MySQL redo、undo、binlog。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s7">选读：把短事务应用到有限库存抽奖</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="lottery-transaction-boundary">概率、参与资格与库存是三道约束</h3>
+  <p>场景约束明确为千万用户规模、每次合法参与抽样概率 1%、奖品库存 1000、每用户有参与次数上限 K。题目未给 K 的具体数字，这里保留为配置；小例取 K=2 只为验证边界。1% 是抽样规则，不保证有限批次恰好 1% 中，也不保证库存耗尽后仍能兑现每个命中；“未命中”和“命中但库存耗尽”分开返回。千万用户只是规模要求，下面没有作吞吐压测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先从可信登录身份取得用户，不能让请求随意指定他人 uid。以“活动＋请求号”记录幂等结果，并绑定用户与请求内容；每用户参与计数也按活动隔离。一个短事务内裁决资格/次数、条件扣库存、保存结果与唯一发奖意图。外部发奖留到提交后，禁止把远端调用塞进事务。下面只模拟单活动，SQLite BEGIN IMMEDIATE 串行化写事务；移到 MySQL/PostgreSQL 必须重新实现并验证并发条件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> secrets, sqlite3</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>, isolation_level=</span><span class="k">None</span><span>)</span>
+<span>db.executescript(</span><span class="s2">"""</span>
+<span class="s2">CREATE TABLE stock(left_count INTEGER NOT NULL CHECK(left_count>=0));</span>
+<span class="s2">INSERT INTO stock VALUES(1000);</span>
+<span class="s2">CREATE TABLE usage(uid TEXT PRIMARY KEY, used INTEGER NOT NULL);</span>
+<span class="s2">CREATE TABLE requests(req TEXT PRIMARY KEY, uid TEXT NOT NULL, result TEXT NOT NULL);</span>
+<span class="s2">CREATE TABLE outbox(req TEXT PRIMARY KEY REFERENCES requests(req));</span>
+<span class="s2">"""</span><span>)</span>
+<span>K = </span><span class="mi">2</span><span class="c1">  # test configuration, not an asserted question fact</span>
+<span class="k">def</span><span class="nf"> participate</span><span>(uid, req, *, fixture_roll=</span><span class="k">None</span><span>, fail=</span><span class="k">False</span><span>):</span>
+<span>    db.execute(</span><span class="s2">"BEGIN IMMEDIATE"</span><span>)</span>
+<span class="k">    try</span><span>:</span>
+<span>        old = db.execute(</span><span class="s2">"SELECT uid,result FROM requests WHERE req=?"</span><span>, (req,)).fetchone()</span>
+<span class="k">        if</span><span> old:</span>
+<span class="k">            if</span><span> old[</span><span class="mi">0</span><span>] != uid:</span>
+<span class="k">                raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"idempotency key belongs to another user"</span><span>)</span>
+<span>            db.execute(</span><span class="s2">"COMMIT"</span><span>)</span>
+<span class="k">            return</span><span> old[</span><span class="mi">1</span><span>]</span>
+<span>        db.execute(</span><span class="s2">"INSERT OR IGNORE INTO usage VALUES(?,0)"</span><span>, (uid,))</span>
+<span>        accepted = db.execute(</span><span class="s2">"UPDATE usage SET used=used+1 WHERE uid=? AND used&#x3C;?"</span><span>, (uid,K)).rowcount</span>
+<span>        result = </span><span class="s2">"limit"</span>
+<span class="k">        if</span><span> accepted:</span>
+<span>            roll = secrets.randbelow(</span><span class="mi">100</span><span>) </span><span class="k">if</span><span> fixture_roll </span><span class="k">is</span><span class="k"> None</span><span class="k"> else</span><span> fixture_roll</span>
+<span class="k">            if</span><span class="k"> not</span><span class="mi"> 0</span><span> &#x3C;= roll &#x3C; </span><span class="mi">100</span><span>:</span>
+<span class="k">                raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"roll out of range"</span><span>)</span>
+<span>            result = </span><span class="s2">"lose"</span>
+<span class="k">            if</span><span> roll == </span><span class="mi">0</span><span>:</span>
+<span>                changed = db.execute(</span><span class="s2">"UPDATE stock SET left_count=left_count-1 WHERE left_count>0"</span><span>).rowcount</span>
+<span>                result = </span><span class="s2">"win"</span><span class="k"> if</span><span> changed </span><span class="k">else</span><span class="s2"> "empty"</span>
+<span>        db.execute(</span><span class="s2">"INSERT INTO requests VALUES(?,?,?)"</span><span>, (req,uid,result))</span>
+<span class="k">        if</span><span> result == </span><span class="s2">"win"</span><span>:</span>
+<span>            db.execute(</span><span class="s2">"INSERT INTO outbox VALUES(?)"</span><span>, (req,))</span>
+<span class="k">        if</span><span> fail:</span>
+<span class="k">            raise</span><span class="nb"> RuntimeError</span><span>(</span><span class="s2">"before commit"</span><span>)</span>
+<span>        db.execute(</span><span class="s2">"COMMIT"</span><span>)</span>
+<span class="k">        return</span><span> result</span>
+<span class="k">    except</span><span class="nb"> BaseException</span><span>:</span>
+<span class="k">        if</span><span> db.in_transaction:</span>
+<span>            db.execute(</span><span class="s2">"ROLLBACK"</span><span>)</span>
+<span class="k">        raise</span>
+<span class="k">assert</span><span> participate(</span><span class="s2">"a"</span><span>,</span><span class="s2">"a1"</span><span>,fixture_roll=</span><span class="mi">0</span><span>) == </span><span class="s2">"win"</span>
+<span class="k">assert</span><span> participate(</span><span class="s2">"a"</span><span>,</span><span class="s2">"a1"</span><span>,fixture_roll=</span><span class="mi">99</span><span>) == </span><span class="s2">"win"</span><span class="c1">  # no redraw</span>
+<span class="k">assert</span><span> participate(</span><span class="s2">"a"</span><span>,</span><span class="s2">"a2"</span><span>,fixture_roll=</span><span class="mi">99</span><span>) == </span><span class="s2">"lose"</span>
+<span class="k">assert</span><span> participate(</span><span class="s2">"a"</span><span>,</span><span class="s2">"a3"</span><span>,fixture_roll=</span><span class="mi">0</span><span>) == </span><span class="s2">"limit"</span>
+<span class="k">try</span><span>:</span>
+<span>    participate(</span><span class="s2">"b"</span><span>,</span><span class="s2">"b1"</span><span>,fixture_roll=</span><span class="mi">0</span><span>,fail=</span><span class="k">True</span><span>)</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span>:</span>
+<span class="k">    pass</span>
+<span class="k">assert</span><span> db.execute(</span><span class="s2">"SELECT used FROM usage WHERE uid='b'"</span><span>).fetchone() </span><span class="k">is</span><span class="k"> None</span>
+<span class="k">assert</span><span> db.execute(</span><span class="s2">"SELECT left_count FROM stock"</span><span>).fetchone() == (</span><span class="mi">999</span><span>,)</span>
+<span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1000</span><span>):  </span><span class="c1"># forced-hit boundary test, not 1% probability evidence</span>
+<span>    participate(</span><span class="nb">str</span><span>(i),</span><span class="s2">"req"</span><span>+</span><span class="nb">str</span><span>(i),fixture_roll=</span><span class="mi">0</span><span>)</span>
+<span class="k">assert</span><span> db.execute(</span><span class="s2">"SELECT left_count FROM stock"</span><span>).fetchone() == (</span><span class="mi">0</span><span>,)</span>
+<span class="k">assert</span><span> db.execute(</span><span class="s2">"SELECT COUNT(*) FROM outbox"</span><span>).fetchone() == (</span><span class="mi">1000</span><span>,)</span>
+<span class="k">assert</span><span> db.execute(</span><span class="s2">"SELECT COUNT(*) FROM requests WHERE result='empty'"</span><span>).fetchone() == (</span><span class="mi">1</span><span>,)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"重复不重抽；限额生效；失败回滚；发奖意图1000、库存0"</span><span>)</span>
+<span>db.close()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>强制命中的测试输入只验证库存不为负、意图数不超过 1000，与随机抽样是否合格无关；真正抽样使用服务端随机源，结果和事务重试政策须固定。若提交响应超时，先按请求号查询已记录结果，再决定恢复，不能重新抽。发奖 worker 以请求号向支持幂等/查单的下游发放，保存状态并对失败重试或人工对账；队列可能重复投递，若下游不支持幂等或查单，就不能声称已解决未知结果下的恰好一次。流程接到 长任务与队列，不在此扩成活动平台。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>跨进程与目标数据库的并发压力、身份系统、消息投递和真实发奖都未执行；这里验证的是本地事务状态轨迹。SQLite 事务依据：BEGIN IMMEDIATE / 事务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-2</span>
+          <span class="chapter-card-title">哪两个查询会先慢？索引与线上的结构迁移</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-4</span>
+          <span class="chapter-card-title">回复写入失败后，侧边栏该显示什么？</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

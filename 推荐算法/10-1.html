@@ -1,0 +1,1174 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-1 · 先定相似度，再算成本；四种检索构件与 HNSW · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="10-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-1 · 先定相似度，再算成本；四种检索构件与 HNSW</span>
+  <span class="prevnext"><a href="10-向量检索与ANN.html" aria-label="上一页">←</a>
+  <a href="10-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 10-1</p>
+  <h1 id="page-title">10-1 · 先定相似度，再算成本；四种检索构件与 HNSW</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>向量检索先定义「更相似」，再在质量、延迟和内存之间取舍。最大内积检索不等于必须归一化：查询 q = (1, 0) 时，A = (2, 2) 的点积 2 最大，余弦最大的却是 B = (1, 0)。1 亿个 64 维物品暴力检索一次要 64 亿次乘法，原始向量占 25.6 GB。Flat、IVF、HNSW、PQ 各减少一种成本，可以组合；ANN 可能漏掉重要候选，后面的排序补不回来。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>用一个反例说明单位化会改变赢家；算出暴力检索的乘法次数和原始向量占用；说出四种检索构件各减少什么成本、代价是什么；说出 HNSW 的分层关系，以及 M、efConstruction、efSearch 各管什么。</p>
+  <p class="prereq"><strong>先修：</strong>05 矩阵分解（用户和物品向量）；06 工业架构（召回）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 要解决的问题</a><a href="#s2">2. 先定相似度，再看计算成本</a><a href="#s3">3. 四种常用检索构件：可以组合，不是四选一</a><a href="#s4">4. HNSW：图解「多层高速公路」</a><a href="#s5">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 ANN 只漏掉排名靠后的物品，粗排精排还能补回。没有进入候选的物品，后面的排序找不回来（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 要解决的问题</h2>
+  <p>向量检索先定义“更相似”，再在质量、延迟和内存之间做取舍。ANN 是近似最近邻搜索：用较少搜索工作换取可能漏掉真近邻的风险；Flat 则是精确对照。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>把问题具体化：</strong>已有用户向量与 1 亿个 64 维物品向量，想在 10 ms 预算内取 top-1000。这里的预算是例子，不是本章程序已经达到的性能。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 先定相似度，再看计算成本</h2>
+  <p>最大内积检索（MIPS）按原始点积取分数最大的物品，不等于必须归一化。模型若使用原始点积打分，物品向量的长度可能就是分数的一部分；改成单位向量会改变目标。只有明确要比较余弦相似度时，才把非零向量单位化后做内积检索。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>单位化就是把每个向量除以自己的长度，让长度变成 1、方向不变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>同一个查询 q=(1,0)：归一化可以改变赢家</caption>
+  <thead><tr><th scope="col">物品向量</th><th scope="col">原始点积</th><th scope="col">余弦相似度</th></tr></thead>
+  <tbody><tr><th scope="row">A=(2,2)</th><td>2，原始内积赢家</td><td>约 0.7071</td></tr><tr><th scope="row">B=(1,0)</th><td>1</td><td>1，余弦赢家</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>读这个反例：</strong>单位化不是不会改变答案的“清洗”。本章后面的两个索引例子都明确选择 cosine；Faiss 通过单位化向量加 IP 实现，hnswlib 通过 cosine 空间查询。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对两个单位向量，平方 L2 距离等于 2 − 2 × 内积，所以精确排序对应；Faiss 的 L2 接口返回平方距离，越小越近，IP 越大越相似。Faiss 的距离约定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>量化重建向量未必仍是单位向量，不能把精确排序关系直接外推成 PQ 的 L2/IP 结果相同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>零向量的余弦没有定义，本章代码会明确拒绝，而不是假装归一化后就能正常比较。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>暴力检索的算账：只算一遍点积，不猜墙钟时间</caption>
+  <thead><tr><th scope="col">计算项</th><th scope="col">1 亿物品、64 维时</th><th scope="col">尚未包含</th></tr></thead>
+  <tbody><tr><th scope="row">乘法</th><td>1 亿 × 64 = 64 亿次</td><td>每个点积中的求和</td></tr><tr><th scope="row">逐项加法</th><td>1 亿 × 63 = 63 亿次</td><td>top-1000 选择、访存和通信</td></tr><tr><th scope="row">原始向量负载</th><td>1 亿 × 64 × 4 字节 = 25.6 GB</td><td>索引、ID、工作区；此处 GB 为十进制</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>单核、SIMD、批处理、多线程、GPU 和内存带宽都会影响实际时间；不能只凭上述次数就说“几秒钟”或“快 1000 倍”。是否值得建 ANN，还要看查询次数能否摊销建库成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>近似不是免费漏召回。ANN 可能漏掉重要候选，不承诺只漏排名靠后的物品。粗排和精排只能处理已经召回的集合，不能恢复没进入候选的物品；“损失 1–5% 换 100–1000 倍速度”不能当成通用保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 四种常用检索构件：可以组合，不是四选一</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>先认识各自负责什么，再谈选型</caption>
+  <thead><tr><th scope="col">构件</th><th scope="col">减少哪种成本</th><th scope="col">代价与边界</th></tr></thead>
+  <tbody><tr><th scope="row">① Flat：精确基线</th><td>不建复杂搜索结构，直接比较全部向量</td><td>搜索工作随数据量增加；小库或查询次数少时值得先试。精确近邻不等于业务推荐正确率 100%。</td></tr><tr><th scope="row">② IVF：聚类与倒排</th><td>把物品分到桶，只访问选中的若干桶</td><td>可能漏掉未访问桶里的近邻。IVF-Flat 仍存原始向量与 ID，并不自动压缩它们。</td></tr><tr><th scope="row">③ HNSW：分层图搜索</th><td>沿邻接关系找候选，避免全库逐项比较</td><td>建图有成本，图也占内存；实际召回率和延迟必须测试。</td></tr><tr><th scope="row">④ PQ / OPQ：量化</th><td>PQ 将向量分成子空间，以码本编号存储；OPQ 先学习有利于量化的变换</td><td>引入重建/距离估计误差。可与 IVF 组合为 IVF-PQ；8 字节只是此处选定配置的编码本体。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如把 1 亿个向量分成 4096 个簇，再查若干簇，是一种 IVF 设置，并非所有规模都应使用 4096。nlist 决定桶数，nprobe 决定本次访问多少桶；桶也不保证等大。10-2 的小例使用 64 个桶，避免直接启动百万点训练。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. HNSW：图解「多层高速公路」</h2>
+  <p>上层是下层节点的稀疏子集；下沉时仍是同一个节点。高层先沿边寻找更近的入口，再在更密的层继续搜索。这个“更近”是搜索已访问邻居时的比较，不是保证找到该层全局最近点，也没有每层固定缩小一圈半径的规则。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 1032 646" role="img" aria-label="HNSW层级身份示意：L2为A和Z，L1为A、D、K、P、T、Z，L0完整画出A到Z共26个节点。同名虚线都连接实际节点，上层集合是下层的子集。" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<title>层级身份：同一个字母，代表同一个向量</title>
+<desc>顶层2个节点、中层6个节点、底层26个节点。特别追踪T：它出现在L1和L0，没有出现在L2。虚线表示身份对应，不表示搜索路径。字母的水平间距仅用于排版，不代表向量距离。</desc>
+<path aria-hidden="true" d="M2 3 Q489.6 -2 1018 3 L1017 631 Q561 636 2 631 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<g class="dia-t" transform="translate(0 64)" fill="var(--wb-ink,#344453)" font-size="20">
+<text x="28" y="44" font-size="25" font-weight="700">同一个字母，代表同一个向量</text>
+<text x="28" y="84" font-size="19" fill="var(--wb-sub,#586878)">上层节点必须也出现在下层；虚线只表示身份对应。</text>
+<g fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-sub,#586878)">
+<rect x="134" y="120" width="803" height="60" rx="10" /><rect x="134" y="245" width="803" height="60" rx="10" /><rect x="134" y="370" width="803" height="60" rx="10" />
+</g>
+<g font-size="19" font-weight="700"><text x="28" y="156">L2 · 2 个</text><text x="28" y="281">L1 · 6 个</text><text x="28" y="406">L0 · 26 个</text></g>
+<g stroke="var(--wb-sub,#586878)" stroke-width="2" stroke-dasharray="6 6">
+<line data-identity="A:2:1" x1="160" y1="166" x2="160" y2="259" /><line data-identity="Z:2:1" x1="910" y1="166" x2="910" y2="259" />
+<line data-identity="A:1:0" x1="160" y1="291" x2="160" y2="384" /><line data-identity="D:1:0" x1="250" y1="291" x2="250" y2="384" /><line data-identity="K:1:0" x1="460" y1="291" x2="460" y2="384" /><line data-identity="P:1:0" x1="610" y1="291" x2="610" y2="384" /><line data-identity="T:1:0" x1="730" y1="291" x2="730" y2="384" stroke="var(--wb-orange-ink,#944618)" stroke-width="3" /><line data-identity="Z:1:0" x1="910" y1="291" x2="910" y2="384" />
+</g>
+<g fill="var(--wb-board,#fffcf3)" stroke="var(--wb-sub,#586878)" stroke-width="2">
+<circle data-layer="2" data-node="A" cx="160" cy="150" r="14" /><circle data-layer="2" data-node="Z" cx="910" cy="150" r="14" />
+<circle data-layer="1" data-node="A" cx="160" cy="275" r="14" /><circle data-layer="1" data-node="D" cx="250" cy="275" r="14" /><circle data-layer="1" data-node="K" cx="460" cy="275" r="14" /><circle data-layer="1" data-node="P" cx="610" cy="275" r="14" /><circle data-layer="1" data-node="T" cx="730" cy="275" r="14" stroke="var(--wb-orange-ink,#944618)" stroke-width="3" /><circle data-layer="1" data-node="Z" cx="910" cy="275" r="14" />
+<circle data-layer="0" data-node="A" cx="160" cy="400" r="14" /><circle data-layer="0" data-node="B" cx="190" cy="400" r="14" /><circle data-layer="0" data-node="C" cx="220" cy="400" r="14" /><circle data-layer="0" data-node="D" cx="250" cy="400" r="14" /><circle data-layer="0" data-node="E" cx="280" cy="400" r="14" /><circle data-layer="0" data-node="F" cx="310" cy="400" r="14" /><circle data-layer="0" data-node="G" cx="340" cy="400" r="14" /><circle data-layer="0" data-node="H" cx="370" cy="400" r="14" /><circle data-layer="0" data-node="I" cx="400" cy="400" r="14" /><circle data-layer="0" data-node="J" cx="430" cy="400" r="14" /><circle data-layer="0" data-node="K" cx="460" cy="400" r="14" /><circle data-layer="0" data-node="L" cx="490" cy="400" r="14" /><circle data-layer="0" data-node="M" cx="520" cy="400" r="14" /><circle data-layer="0" data-node="N" cx="550" cy="400" r="14" /><circle data-layer="0" data-node="O" cx="580" cy="400" r="14" /><circle data-layer="0" data-node="P" cx="610" cy="400" r="14" /><circle data-layer="0" data-node="Q" cx="640" cy="400" r="14" /><circle data-layer="0" data-node="R" cx="670" cy="400" r="14" /><circle data-layer="0" data-node="S" cx="700" cy="400" r="14" /><circle data-layer="0" data-node="T" cx="730" cy="400" r="14" stroke="var(--wb-orange-ink,#944618)" stroke-width="3" /><circle data-layer="0" data-node="U" cx="760" cy="400" r="14" /><circle data-layer="0" data-node="V" cx="790" cy="400" r="14" /><circle data-layer="0" data-node="W" cx="820" cy="400" r="14" /><circle data-layer="0" data-node="X" cx="850" cy="400" r="14" /><circle data-layer="0" data-node="Y" cx="880" cy="400" r="14" /><circle data-layer="0" data-node="Z" cx="910" cy="400" r="14" />
+</g>
+<g text-anchor="middle" font-size="18" font-weight="700">
+<text x="160" y="156">A</text><text x="910" y="156">Z</text>
+<text x="160" y="281">A</text><text x="250" y="281">D</text><text x="460" y="281">K</text><text x="610" y="281">P</text><text x="730" y="281" fill="var(--wb-orange-ink,#944618)">T</text><text x="910" y="281">Z</text>
+<text x="160" y="406">A</text><text x="190" y="406">B</text><text x="220" y="406">C</text><text x="250" y="406">D</text><text x="280" y="406">E</text><text x="310" y="406">F</text><text x="340" y="406">G</text><text x="370" y="406">H</text><text x="400" y="406">I</text><text x="430" y="406">J</text><text x="460" y="406">K</text><text x="490" y="406">L</text><text x="520" y="406">M</text><text x="550" y="406">N</text><text x="580" y="406">O</text><text x="610" y="406">P</text><text x="640" y="406">Q</text><text x="670" y="406">R</text><text x="700" y="406">S</text><text x="730" y="406" fill="var(--wb-orange-ink,#944618)">T</text><text x="760" y="406">U</text><text x="790" y="406">V</text><text x="820" y="406">W</text><text x="850" y="406">X</text><text x="880" y="406">Y</text><text x="910" y="406">Z</text>
+</g>
+<text x="134" y="478" font-weight="700" fill="var(--wb-orange-ink,#944618)">例如 T：在 L1 与 L0 是同一个节点；没有进入 L2。</text>
+<text x="134" y="516" font-size="18" fill="var(--wb-sub,#586878)">横向位置仅为排版；字母顺序与向量距离、查询顺序无关。</text>
+</g>
+</svg>
+
+<figcaption>沿 T 的橙色虚线看：同一向量在多层出现，不是降层后变成另一个节点。底层 A–Z 全部画出；为聚焦身份，本图省略层内邻边，不表示空间被逐层划成更小的区域。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>三个参数：建图质量与查询成本分开调</caption>
+  <thead><tr><th scope="col">参数</th><th scope="col">当前作用</th><th scope="col">本章设置与边界</th></tr></thead>
+  <tbody><tr><th scope="row">M</th><td>控制图连接的规模</td><td>示例 32；16–48 可作试验起点，不代表所有层每点实际度数恰好 M。更大的图通常更费内存。</td></tr><tr><th scope="row">efConstruction</th><td>建图时使用的搜索候选列表规模</td><td>示例 200；100–500 是可试范围，不是最大跳数。增大可能改善图质量，但也增加构建成本。</td></tr><tr><th scope="row">efSearch / ef</th><td>查询时维护的候选列表规模</td><td>示例 64，覆盖 k=10；上线后可扫这个参数观察近邻 Recall 与延迟。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>增删能力要看具体库。hnswlib 支持增量插入、更新既有 ID 和标记删除；标记删除不等于立刻释放全部图内存。Faiss HNSW 的删除支持不同。不能简单概括为“所有 HNSW 都不能增删”。hnswlib 官方接口、参数解释。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig" data-fig="ann_layers">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 932 816" role="img" aria-label="人为查询示意：q等于8.2。上层从A到J，再同名下沉；中层从J到F，再同名下沉；底层以ef等于3维护候选，返回距离最小的H和F。不是实际建图或性能测量。" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<title>查询示意：先找下一层入口，再从底层候选中取 top-k</title>
+<desc>一维节点值为A=0、C=4、F=7、H=9、J=12，距离为节点值与q=8.2之差的绝对值。上层邻接表人为设置，橙色是上层贪心移动及同ID下沉，蓝色是底层发现邻居。最终候选H、F、J，返回k=2的H、F。本例不证明近似搜索总能找到全局最近。</desc>
+<defs>
+<marker id="a5__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-orange-ink,#944618)" /></marker>
+<marker id="a5l__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-blue-ink,#1e4b7a)" /></marker>
+<marker id="a5g__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-green-ink,#175c48)" /></marker>
+</defs>
+<path aria-hidden="true" d="M2 3 Q441.6 -2 918 3 L917 801 Q506 806 2 801 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<g class="dia-t" transform="translate(0 64)" fill="var(--wb-ink,#344453)" font-size="18">
+<text x="28" y="44" font-size="24" font-weight="700">先找入口，再从候选里选结果</text>
+<rect x="28" y="66" width="788" height="52" rx="10" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-sub,#586878)" />
+<text x="48" y="99" font-weight="700">查询 q = 8.2</text><text x="245" y="99">距离 = |节点数值 − 8.2|　　k = 2，底层 ef = 3</text>
+<text x="28" y="188" font-weight="700">L2</text><text x="28" y="313" font-weight="700">L1</text><text x="28" y="463" font-weight="700">L0</text>
+<text x="215" y="153" fill="var(--wb-orange-ink,#944618)">① 先沿邻边从 A 到更近的 J</text>
+<text x="225" y="278" fill="var(--wb-orange-ink,#944618)">② 中层从 J 到 F，再以 F 进入底层</text>
+<text x="28" y="398" fill="var(--wb-blue-ink,#1e4b7a)">③ 底层沿邻边发现候选</text>
+<g stroke="var(--wb-sub,#586878)" stroke-width="2" fill="none">
+<line data-edge="2:A:J" x1="150" y1="182" x2="750" y2="182" />
+<line data-edge="1:A:F" x1="150" y1="307" x2="500" y2="307" /><line data-edge="1:F:J" x1="500" y1="307" x2="750" y2="307" />
+<line data-edge="0:A:C" x1="150" y1="457" x2="350" y2="457" /><line data-edge="0:C:F" x1="350" y1="457" x2="500" y2="457" /><line data-edge="0:F:H" x1="500" y1="457" x2="600" y2="457" /><line data-edge="0:H:J" x1="600" y1="457" x2="750" y2="457" />
+</g>
+<g stroke="var(--wb-orange-ink,#944618)" stroke-width="3" fill="none" marker-end="url(#a5__f1)">
+<line data-route="2:A:J" x1="171" y1="182" x2="728" y2="182" />
+<line data-descent="J:2:1" x1="750" y1="204" x2="750" y2="285" stroke-dasharray="6 5" />
+<line data-route="1:J:F" x1="728" y1="307" x2="522" y2="307" />
+<line data-descent="F:1:0" x1="500" y1="329" x2="500" y2="435" stroke-dasharray="6 5" />
+</g>
+<text x="775" y="246" fill="var(--wb-orange-ink,#944618)" font-size="17">同一个 J</text>
+<text x="525" y="356" fill="var(--wb-orange-ink,#944618)" font-size="17">同一个 F</text>
+<g stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="3" fill="none" marker-end="url(#a5l__f1)">
+<line data-discover="F:C" x1="478" y1="457" x2="372" y2="457" />
+<line data-discover="F:H" x1="522" y1="457" x2="578" y2="457" />
+<line data-discover="H:J" x1="622" y1="457" x2="728" y2="457" />
+</g>
+<g fill="var(--wb-board,#fffcf3)" stroke="var(--wb-sub,#586878)" stroke-width="2">
+<circle data-layer="2" data-node="A" cx="150" cy="182" r="20" /><circle data-layer="2" data-node="J" cx="750" cy="182" r="20" />
+<circle data-layer="1" data-node="A" cx="150" cy="307" r="20" /><circle data-layer="1" data-node="F" cx="500" cy="307" r="20" /><circle data-layer="1" data-node="J" cx="750" cy="307" r="20" />
+<circle data-layer="0" data-node="A" cx="150" cy="457" r="20" /><circle data-layer="0" data-node="C" cx="350" cy="457" r="20" />
+<circle data-layer="0" data-node="F" cx="500" cy="457" r="20" stroke="var(--wb-green-ink,#175c48)" stroke-width="3" /><circle data-layer="0" data-node="H" cx="600" cy="457" r="20" stroke="var(--wb-green-ink,#175c48)" stroke-width="3" /><circle data-layer="0" data-node="J" cx="750" cy="457" r="20" />
+</g>
+<g text-anchor="middle" font-weight="700">
+<text x="150" y="189">A</text><text x="750" y="189">J</text>
+<text x="150" y="314">A</text><text x="500" y="314">F</text><text x="750" y="314">J</text>
+<text x="150" y="464">A</text><text x="350" y="464">C</text><text x="500" y="464">F</text><text x="600" y="464">H</text><text x="750" y="464">J</text>
+</g>
+<g text-anchor="middle" font-size="17" fill="var(--wb-sub,#586878)">
+<text x="150" y="495">值 0</text><text x="350" y="495">值 4</text><text x="500" y="495">值 7</text><text x="600" y="495">值 9</text><text x="750" y="495">值 12</text>
+<text x="150" y="521">距离 8.2</text><text x="350" y="521">距离 4.2</text><text x="500" y="521">距离 1.2</text><text x="600" y="521">距离 0.8</text><text x="750" y="521">距离 3.8</text>
+</g>
+<rect x="80" y="550" width="740" height="65" rx="10" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-sub,#586878)" />
+<text x="100" y="578">发现过 F、C、H、J；ef = 3 最终保留 H、F、J。</text>
+<text x="100" y="602" font-size="17" fill="var(--wb-sub,#586878)">C 曾进入候选，后来被更近的 J 替换；ef 不是“访问次数”。</text>
+<line x1="450" y1="615" x2="450" y2="646" stroke="var(--wb-green-ink,#175c48)" stroke-width="3" marker-end="url(#a5g__f1)" />
+<rect x="200" y="650" width="500" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" />
+<text x="450" y="681" text-anchor="middle" font-weight="700" fill="var(--wb-green-ink,#175c48)">从保留候选取 k = 2 个：H（0.8）、F（1.2）</text>
+</g>
+</svg>
+
+<figcaption>看橙色的同名下沉，再看底层蓝色的候选发现。邻接关系是人为构造的教学示意，不是完整 HNSW 建图或性能实测；本例返回 H、F，不代表 ANN 对所有查询都保证全局 top-k。</figcaption></figure>
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>ANN 在搜索质量、延迟和内存之间取舍，先建立精确检索基线。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>数学原理 05｜为什么：</strong>理解某些高维分布下距离集中及索引效率的困难；这不证明精确检索不可能。Flat 仍是精确基线。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>ML 基础 06｜为什么：</strong>IVF 的桶来自聚类，PQ 的子空间码本也通过聚类学习；“分桶”和“压缩”要分开。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>10-2 用 Faiss 和 hnswlib 各跑一个索引例子，再看什么时候需要向量数据库。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 为什么可以考虑 ANN？后续粗排/精排能自动补回所有漏召回吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. HNSW 的核心关系是什么？线上哪个参数控制搜索候选规模？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 最大内积检索是否必须 L2 归一化？本章 cosine 小例为什么要单位化？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. ANN 以可能漏真近邻为代价减少搜索工作，是否值得要结合质量、资源与业务评估。后续排序只能重排已有候选，不能自动补回未召回物品。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 上层是下层的稀疏节点子集，同一节点可跨层出现；高层找入口，底层继续搜索。查询时调 efSearch（hnswlib 叫 ef），它是候选列表规模，不是最大跳数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 不必须。原始 MIPS 可利用物品范数；单位化可能改变赢家。本章主动选择 cosine，因此对非零有限向量单位化，再以 IP 检索；零向量必须单独处理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-向量检索与ANN.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10</span>
+          <span class="chapter-card-title">向量检索与 ANN</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-2</span>
+          <span class="chapter-card-title">动手：Faiss 与 hnswlib 两个索引例子；向量数据库</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

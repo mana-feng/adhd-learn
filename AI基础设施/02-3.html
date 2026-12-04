@@ -1,0 +1,2195 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02-3 · 执行模型：线程块、warp 与分支发散 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="02-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02-3 · 执行模型：线程块、warp 与分支发散</span>
+  <span class="prevnext"><a href="02-2.html" aria-label="上一页">←</a>
+  <a href="02-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 02-3</p>
+  <h1 id="page-title">02-3 · 执行模型：线程块、warp 与分支发散</h1>
+  <p class="question">换个张量形状、加个条件或换成 Softmax，为什么 GPU 的工作方式就变了？</p>
+  <div class="course-overview-route" role="group" aria-label="读图路线"><ol><li><a href="#s1">1 · 看尾组</a></li><li><a href="#s2">2 · 看分支</a></li><li><a href="#warp-reduction-sample">3 · 看汇总</a></li><li><a href="#warp-counting">4 · 怎么排查</a></li></ol></div>
+  <p class="one-line"><strong>一句话：</strong>NVIDIA GPU 按 32 个线程一组组织指令；没分到数据的位置不做这次读写，同组分路会减少单条指令的参与者，汇总要先拿到所需的值。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>看到算子的形状、分支或汇总，知道该先查哪一项。</p>
+  <p class="prereq"><strong>先修：</strong><a href="02-2.html#s1">02-2 · 谁来算，数据放哪</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 形状一变，为什么先看尾组？</a><a href="#s2">2. 输入一样多，为什么还要看分支？</a><a href="#warp-reduction-sample">3. 为什么 Softmax 不能各算各的？</a><a href="#warp-counting">4. 实际遇到慢算子，先查什么？</a><a href="#s3">回顾与衔接</a><a href="#_5">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  <script type="application/json" class="lesson-glossary">{"cuda-block":{"names":["线程块"],"title":"线程块（thread block）","group":"CUDA · 派工","meaning":"一次内核启动时，由程序指定大小的一组线程。一个块的线程在同一个 SM 上执行，块内线程能用共享内存交换数据。","role":"块是 GPU 分派工作和组织块内协作的单位。每个 SM 同时能容纳多少块，取决于每块使用的线程、寄存器和共享内存等资源。","example":"给 100 个数加 1，每块开 64 个线程，所以需要 2 块。块 1 的第 35 号线程算出全局编号 1 × 64 + 35 = 99。"},"cuda-grid":{"names":["网格"],"title":"网格（grid）","group":"CUDA · 派工","meaning":"一次内核启动包含的全部线程块。程序在启动时设定网格有多少块，以及每块有多少线程。网格可以是一维、二维或三维。","role":"网格描述总共派出了多少工作。把网格大小和块大小乘起来，就能数出本次启动了多少线程。","example":"这一页的一维网格有 2 块，每块 64 个线程，启动共 128 个线程。其中 100 个分到输入，另外 28 个跳过读写。"},"cuda-warp":{"names":["warp","线程束"],"title":"warp（线程束）","group":"CUDA · 调度","meaning":"NVIDIA GPU 在同一个线程块内，按连续线程编号每 32 个分成一组，称为 warp。SM 以这样的组来组织指令执行。","role":"看某条指令有哪些线程参与，要先确定它们属于哪个 warp。同一个块可以有多个 warp，各组的参与情况可以不同。","example":"每块 64 个线程，所以有 2 个 warp。块 1 的最后一个 warp 含全局编号 96–127。在加 1 那条指令上，只有 96–99 这 4 个线程有输入。"},"cuda-simt":{"names":["单指令多线程","SIMT"],"title":"SIMT（单指令多线程）","group":"CUDA · 调度","meaning":"SM 为一个 warp 发出一条指令时，参与这条指令的线程各自带着自己的寄存器状态，用各自的数据执行。","role":"它让 GPU 能成组执行相同操作。遇到条件分支时，可以只让属于当前路径的线程参与该路径的指令。","example":"块 0 的第一个 warp 给 32 个不同的数分别加 1。参与线程执行同样的加法指令，各自读取和写回自己负责的那个数。"},"cuda-warp-divergence":{"names":["分支发散","warp divergence"],"title":"分支发散（warp divergence）","group":"CUDA · 控制流","meaning":"同一个 warp 的活跃线程在一处分支选择了不同的执行路径。执行某一路径的指令时，走其他路径的线程会暂时处于不参与状态。","role":"排查时要看参与线程在每个 warp 内怎样分布，以及分支指令执行了多少次。实际耗时还取决于编译结果和访存等因素。","example":"本页同一个 warp 的偶数编号线程给自己的数加 1，奇数编号线程减 1。每条指令都有 16 个线程参与，共用了 64 个可参与位置中的 32 个。"},"cuda-reduction":{"names":["规约","归约"],"title":"规约（reduction，也称归约）","group":"CUDA · 并行求和","meaning":"用加法、最大值等运算，把一组输入合成一个结果。GPU 可先让多个线程并行合并小组，再合并这些中间结果。","role":"它是求和、求最大值等常用操作的构件。比较两种实现时，可以分别数每轮的合并次数、参与线程和访存请求。","example":"CUDA Samples 的两个版本第一轮都把 64 个数两两相加，形成 32 个局部和。reduce0 让两个 warp 各做 16 次，reduce1 把 32 次集中到一个 warp。"},"cuda-bank-conflict":{"names":["bank 冲突","bank conflict"],"title":"bank 冲突（共享内存分区冲突）","group":"CUDA · 共享内存","meaning":"共享内存按地址分到多个可并行访问的 bank。同一个 warp 的一条指令访问同一 bank 内的不同地址时，这些访问需要分批处理。多个线程读同一个地址则可广播。","role":"优化线程分布后，还要检查线程访问的实际地址。更多线程同时参与加法，也可能产生更多同一 bank 的访问。","example":"在 32 个 bank、连续 32 位字依次映射的情况下，如果两个线程同时读同一数组的下标 0 和 32，两者落在同一个 bank 的不同位置。"},"cuda-cub":{"names":["CUB"],"title":"CUB（CUDA 并行算法库）","group":"CUDA · 开源库","meaning":"NVIDIA CCCL 中的并行算法库，提供线程束、线程块和设备等层级的求和、扫描、排序等构件。本页用到的是 cub::BlockReduce。","role":"用库实现常见操作时，先看接口要求谁参与、输入有效范围怎样传入，以及哪个线程能读取结果。","example":"块 1 调用 BlockReduce::Sum(value, 36)，前 36 个线程的值贡献给和。64 个线程都调用，块内编号 0 的线程取得结果。"},"cuda-collective":{"names":["块级集合操作","集合操作"],"title":"集合操作（collective operation）","group":"CUDA · 线程协作","meaning":"规定范围内的一组线程共同调用的操作，例如让整个线程块一起求和。参与范围和输入中哪些值有效，由具体接口分别规定。","role":"把边界判断和协作范围分开处理。某个线程没有有效输入时，仍可能需要参加块内同步或调用块级操作。","example":"本页用 tid \u003c 36 决定谁读数组。后 28 个线程带占位值，跟前 36 个一起调用同一次块级 Sum，并传入 36 作为有效项数。"},"cuda-independent-thread-scheduling":{"names":["独立线程调度","Independent Thread Scheduling"],"title":"独立线程调度（Independent Thread Scheduling）","group":"CUDA · 线程协作","meaning":"从 Volta 开始，GPU 为每个线程保留独立的执行状态，并可让同一个 warp 内的部分线程在不同位置分开推进，再重新组成参与某条指令的线程组。","role":"涉及线程之间交换数据时，应显式使用与参与范围匹配的同步。例如用带正确参与掩码的 __syncwarp() 协调 warp 内的线程。","example":"如果同组线程先写共享内存，再互相读取，程序需要表达这两步之间的同步。CUB 的例子则按完整线程块的协作规则调用。"},"cuda-predication":{"names":["谓词化","predication"],"title":"谓词化（predication）","group":"CUDA · 编译","meaning":"给一条指令附上逐线程求值的条件，称为谓词。指令可以发出，但只有满足条件的线程执行它规定的操作。编译器有时用它实现短小的条件语句。","role":"判断一个 if 真正怎样执行，要结合 SASS 和每次发指令时生效的线程数。带谓词的指令仍占用发指令的机会。","example":"如果一个短写回被编译成带条件的存储指令，且只有 16 个线程满足条件，这 16 个线程会写回。观察到这种情况时，要查看该指令的生效线程数。"},"cuda-sass":{"names":["SASS"],"title":"SASS（GPU 机器指令的汇编表示）","group":"CUDA · 编译","meaning":"面向具体 NVIDIA GPU 架构的机器指令，可以通过反汇编读出来。CUDA C++ 的一个表达式可能对应多条 SASS 指令，编译器也可能合并或改写它。","role":"看实际跳转、带谓词的指令和访存指令时，用 SASS 对照源码。带上行号信息编译，可以让分析工具把两者关联起来。","example":"第 4 节用 -lineinfo 编译，再打开 Nsight Compute 的 Source 页。可以根据相应指令判断短 if 被实现成跳转还是带谓词的操作。"},"cuda-nsight-compute":{"names":["Nsight Compute"],"title":"Nsight Compute（CUDA 内核性能分析工具）","group":"CUDA · 性能分析","meaning":"NVIDIA 的 CUDA 内核性能分析工具，可以按内核收集硬件计数，并在 Source 页把计数关联到源码或 SASS 指令。","role":"先用计数定位值得检查的指令，再用同一输入和启动配置比较修改前后的耗时，把额外的数据重排等代价计入。","example":"对照 reduce0 和 reduce1 时，第 4 节用它看跳转目标有没有分歧，以及每次发出这条指令时平均有多少线程实际生效。"},"cuda-gpu-util":{"names":["GPU-Util"],"title":"GPU-Util（采样窗口内的 GPU 活跃时间）","group":"CUDA · 性能分析","meaning":"nvidia-smi 报告的时间比例：在一个采样窗口内，GPU 有至少一个内核在执行的累计时间，占该窗口总时间的多少。","role":"用它观察采样期间 GPU 忙了多久。分析具体内核里有多少线程在做有效工作，还要查看指令级计数。","example":"假设采样 100 毫秒，其中 80 毫秒有内核执行，则 GPU-Util 为 80%。本页分支图的 50% 则按格子计算，两条算术指令用了 64 个位置中的 32 个。"}}</script>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram dia wb-fig" data-course-overview="1">
+<svg xmlns="http://www.w3.org/2000/svg" class="wb-svg" data-wb-styled="1" style="--wb-max-w:780px" data-wb-wide="1" viewBox="0 0 820 440" role="img" aria-label="GPU 执行模型的三个用途与机制" aria-describedby="gpu-ov-desc">
+<desc id="gpu-ov-desc">派工示例的尾组只处理 4 个元素；同组按奇偶走两条路径时各有 16 个线程参与。共享数组求和先写入 5 与 12，块内同步后才合并为 17。对应形状排查、条件分支和跨元素汇总。</desc>
+<defs><pattern id="gpu-ov-hatch" width="7" height="7" patternUnits="userSpaceOnUse"><path d="M-2 2 2-2M0 7l7-7m-2 9 4-4" fill="none" stroke="var(--wb-sub,#586878)" stroke-opacity=".42"/></pattern></defs>
+<path data-wb-frame="1" d="M10 12 Q410 5 810 12 L810 428 Q410 435 10 428 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.4"/>
+<path d="M410 27q2 175 0 356M26 206q379 2 768 0" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-dasharray="4 6"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif" font-size="12.5" fill="var(--wb-ink,#344453)">
+<g aria-label="编号派工">
+<path d="M29 49q41 2 88 0" stroke="var(--wb-blue,#dbeafe)" stroke-width="7" stroke-linecap="round" fill="none"/>
+<text x="28" y="46" font-size="16" font-weight="700">1 · 派工与对齐</text>
+<text x="28" y="69" fill="var(--wb-sub,#586878)">每组 32 个位置；本例给 100 个数派工</text>
+<g fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".9"><rect x="68" y="86" width="94" height="24" rx="4"/><rect x="170" y="86" width="94" height="24" rx="4"/><rect x="68" y="124" width="94" height="24" rx="4"/></g>
+<rect x="170" y="124" width="94" height="24" rx="4" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)"/>
+<path d="M174 124h7.75v24H174q-4 0-4-4v-16q0-4 4-4Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".9"/>
+<text x="28" y="102">块 0</text><text x="28" y="140">块 1</text>
+<g text-anchor="middle" font-size="12"><text x="115" y="102">warp 0 · 32</text><text x="217" y="102">warp 1 · 32</text><text x="115" y="140">warp 0 · 32</text></g>
+<text x="276" y="102" fill="var(--wb-blue-ink,#1e4b7a)">64 / 64 有效</text><text x="276" y="140" fill="var(--wb-green-ink,#175c48)">末组 4 / 32 有效</text>
+<text x="28" y="178">先看尾组（斜线跳过）；矩阵还要看分块与对齐</text>
+</g>
+<g aria-label="同组与发散">
+<path d="M429 49q47 2 104 0" stroke="var(--wb-green,#d1fae5)" stroke-width="7" stroke-linecap="round" fill="none"/>
+<text x="428" y="46" font-size="16" font-weight="700">2 · 同组分叉</text>
+<text x="428" y="69" fill="var(--wb-sub,#586878)">这里只画前 16 格；右侧统计整组</text>
+<text x="428" y="99">同路加 1</text><text x="790" y="99" text-anchor="end" font-weight="700">32 / 32</text>
+<rect x="504" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="517.5" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="531" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="544.5" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="558" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="571.5" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="585" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="598.5" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="612" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="625.5" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="639" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="652.5" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="666" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="679.5" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="693" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="706.5" y="86" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<text x="428" y="127">偶数加 1</text><text x="790" y="127" text-anchor="end" font-weight="700">16 / 32</text>
+<rect x="504" y="114" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="517.5" y="114" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="531" y="114" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="544.5" y="114" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="558" y="114" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="571.5" y="114" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="585" y="114" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="598.5" y="114" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="612" y="114" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="625.5" y="114" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="639" y="114" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="652.5" y="114" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="666" y="114" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="679.5" y="114" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="693" y="114" width="11" height="18" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".8"/>
+<rect x="706.5" y="114" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<text x="428" y="155">奇数减 1</text><text x="790" y="155" text-anchor="end" font-weight="700">16 / 32</text>
+<rect x="504" y="142" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="517.5" y="142" width="11" height="18" rx="2" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".8"/>
+<rect x="531" y="142" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="544.5" y="142" width="11" height="18" rx="2" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".8"/>
+<rect x="558" y="142" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="571.5" y="142" width="11" height="18" rx="2" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".8"/>
+<rect x="585" y="142" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="598.5" y="142" width="11" height="18" rx="2" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".8"/>
+<rect x="612" y="142" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="625.5" y="142" width="11" height="18" rx="2" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".8"/>
+<rect x="639" y="142" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="652.5" y="142" width="11" height="18" rx="2" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".8"/>
+<rect x="666" y="142" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="679.5" y="142" width="11" height="18" rx="2" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".8"/>
+<rect x="693" y="142" width="11" height="18" rx="2" fill="url(#gpu-ov-hatch)" stroke="var(--wb-rule,#b8b3a6)" stroke-width=".8"/>
+<rect x="706.5" y="142" width="11" height="18" rx="2" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".8"/>
+<text x="428" y="183" fill="var(--wb-sub,#586878)">同组实际分路才发散；斜线不参与当前指令。</text>
+</g>
+<g aria-label="规约与同步">
+<path d="M29 242q46 2 102 0" stroke="var(--wb-yellow,#fef3c7)" stroke-width="7" stroke-linecap="round" fill="none"/>
+<text x="28" y="238" font-size="16" font-weight="700">3 · 汇总与同步</text>
+<text x="28" y="260" fill="var(--wb-sub,#586878)">像 Softmax 的分母一样，汇总结果要先算好。</text>
+<rect x="28" y="272" width="170" height="28" rx="5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)"/>
+<rect x="214" y="272" width="170" height="28" rx="5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)"/>
+<rect x="28" y="312" width="356" height="26" rx="5" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-dasharray="4 4"/>
+<rect x="88" y="350" width="236" height="28" rx="5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)"/>
+<path d="M113 301v9m-3-3 3 3 3-3M299 301v9m-3-3 3 3 3-3M206 339v9m-3-3 3 3 3-3" stroke="var(--wb-sub,#586878)" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<g text-anchor="middle"><text x="113" y="290">第一轮：2 + 3 → 写 5</text><text x="299" y="290">第一轮：5 + 7 → 写 12</text>
+<text x="206" y="329" fill="var(--wb-orange-ink,#944618)">本例全块同步：等部分和写好</text>
+<text x="206" y="369" fill="var(--wb-green-ink,#175c48)" font-size="13" font-weight="650">第二轮：读 5 和 12 → 写 17</text></g>
+</g>
+<g aria-label="口径速查">
+<path d="M429 242q41 2 88 0" stroke="var(--wb-pink,#fce7f3)" stroke-width="7" stroke-linecap="round" fill="none"/>
+<text x="428" y="238" font-size="16" font-weight="700">4 · 遇到问题先查什么</text>
+<text x="428" y="260" fill="var(--wb-sub,#586878)">只改一个因素，比较实际耗时。</text>
+<rect x="428" y="272" width="362" height="30" rx="6" fill="var(--wb-blue,#dbeafe)"/>
+<rect x="428" y="310" width="362" height="30" rx="6" fill="var(--wb-green,#d1fae5)"/>
+<rect x="428" y="348" width="362" height="30" rx="6" fill="var(--wb-pink,#fce7f3)"/>
+<text x="440" y="291">形状变化</text><text x="561" y="291" font-weight="700">派工与分块</text><text x="778" y="291" text-anchor="end">尾组、访存对齐</text>
+<text x="440" y="329">条件分支</text><text x="561" y="329" font-weight="700">同组参与</text><text x="778" y="329" text-anchor="end">是否真跳转</text>
+<text x="440" y="367">Softmax / 求和</text><text x="561" y="367" font-weight="700">跨元素依赖</text><text x="778" y="367" text-anchor="end">先汇总再用</text>
+</g>
+<path d="M26 390q380 2 768 0" fill="none" stroke="var(--wb-rule,#b8b3a6)"/>
+<text x="28" y="415" font-size="14" font-weight="650">看尾组有没有输入、同组是否分路、下一步是否要等汇总结果。</text>
+</g>
+</svg>
+<figcaption>先看左上尾组的斜线，再对照右上每条指令的参与者，最后沿左下的箭头看谁在等结果。依据：<a href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html" target="_blank" rel="noopener">CUDA 编程模型</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>形状、分支和汇总都可能影响耗时，但它们不是同一个问题，也不能只凭线程比例判断快慢。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 形状一变，为什么先看尾组？</h2>
+  <p><strong>结论：</strong>如果一个线程只处理一个元素，最后一组可能只分到几个数。换张量形状后，先看算子怎样把元素分给线程。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>什么时候用：</strong>同一个逐元素算子换了形状，测得耗时变化，先问它是整批展开分工，还是每行单独分工。若每行都留零头，就不是整批只留一个尾组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>分工单位</strong></p>
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>网格（grid）：</strong>一次启动的所有线程块。
+      </li><li class="xm-list-lead"><strong>线程块（thread block）：</strong>交给一个 SM 执行的一组线程。
+      </li><li class="xm-list-lead"><strong>线程束（warp）：</strong>块内连续编号的线程按每组 32 个位置组织指令。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 100 个数各加 1 演示。每个线程最多算一个数，每块开 64 个线程，两块共开 128 个线程。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 块 0 → </strong>编号 0–63，两组都有输入。
+      </li><li class="xm-list-lead"><strong>② 块 1 的第一组 → </strong>编号 64–95，也都有输入。
+      </li><li class="xm-list-lead"><strong>③ 块 1 的末组 → </strong>编号 96–127，只有 96–99 读写，其余 28 个跳过。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram dia wb-fig" id="relationship-aimd-02-2">
+<svg viewBox="0 0 720 399" role="img" aria-label="块 0 和块 1 各 64 个线程，前 3 个 warp 各处理 32 个数，最后一组只有 96 至 99 有输入。" style="display:block;height:auto;--wb-max-w:720px" class="wb-svg" data-wb-styled="1" data-wb-wide="1">
+<defs><pattern id="gpu-grid-hatch" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-2 2L2-2M0 8L8 0M6 10L10 6" fill="none" stroke="var(--wb-sub,#586878)" stroke-opacity=".42" stroke-width="1.2" /></pattern></defs>
+<path aria-hidden="true" d="M7 8 Q345.6 4 713 8 L712 391 Q396 395 7 391 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" /><g transform="translate(20 22)"><g font-family="system-ui, 'Microsoft YaHei', sans-serif">
+<path aria-hidden="true" d="M15 24 q17.15 -3 31 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="14" y="28" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">块 0</text>
+<text x="14" y="65" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">warp 0 · 0–31</text>
+<text x="667" y="65" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-blue-ink,#1e4b7a)">32/32</text>
+<rect x="14" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="33" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="52" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="71" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="90" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="109" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="128" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="147" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="178" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="197" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="216" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="235" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="254" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="273" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="292" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="311" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="342" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="361" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="380" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="399" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="418" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="437" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="456" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="475" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="506" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="525" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="544" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="563" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="582" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="601" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="620" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="639" y="75" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" />
+<text x="14" y="122" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">warp 1 · 32–63</text>
+<text x="667" y="122" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-blue-ink,#1e4b7a)">32/32</text>
+<rect x="14" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="33" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="52" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="71" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="90" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="109" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="128" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="147" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="178" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="197" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="216" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="235" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="254" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="273" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="292" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="311" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="342" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="361" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="380" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="399" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="418" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="437" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="456" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="475" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="506" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="525" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="544" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="563" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="582" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="601" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="620" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="639" y="132" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" />
+<path d="M14 169 Q341 167 667 169" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6" />
+<path aria-hidden="true" d="M15 191 q17.15 -3 31 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="14" y="195" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">块 1</text>
+<text x="14" y="232" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">warp 0 · 64–95</text>
+<text x="667" y="232" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-blue-ink,#1e4b7a)">32/32</text>
+<rect x="14" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="33" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="52" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="71" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="90" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="109" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="128" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="147" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="178" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="197" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="216" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="235" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="254" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="273" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="292" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="311" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="342" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="361" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="380" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="399" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="418" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="437" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="456" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="475" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="506" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="525" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="544" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="563" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="582" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="601" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="620" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="639" y="242" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" />
+<text x="14" y="289" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">warp 1 · 96–127</text>
+<text x="667" y="289" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-green-ink,#175c48)">4/32</text>
+<rect x="14" y="299" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="33" y="299" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="52" y="299" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="71" y="299" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="90" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="109" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="128" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="147" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="178" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="197" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="216" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="235" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="254" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="273" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="292" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="311" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="342" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="361" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="380" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="399" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="418" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="437" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="456" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="475" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="506" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="525" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="544" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="563" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="582" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="601" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="620" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="639" y="299" width="16" height="19" rx="1.5" fill="url(#gpu-grid-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="14" y="346" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">实色：有输入　斜线：跳过读写</text>
+</g>
+</g></svg>
+<figcaption>一格对应一个线程。找到块 1 的末组，观察哪四格有输入。依据：<a href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html" target="_blank" rel="noopener">CUDA · 线程层次</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>线程块大小常取 32 的倍数，避免每块因线程数本身产生不满的 warp；这不代表输入尾组一定有数据。矩阵乘法还要看精度、分块与访存对齐，不能凭这张图就给 batch 或隐藏维补齐。依据：<a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-matrix-multiplication/index.html#tensor-core-requirements" target="_blank" rel="noopener">NVIDIA 矩阵乘法指南</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>选读：用下标公式和 Python 复算派工</summary>
+  <p>一块只覆盖 64 个元素，100 ÷ 64 向上取整为 2 块。块起点加块内编号，就是输入下标。依据：<a href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html" target="_blank" rel="noopener">CUDA 编程模型</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>i</mi><mo>=</mo><mtext>blockIdx</mtext><mo>×</mo><mtext>blockDim</mtext><mo>+</mo><mtext>threadIdx</mtext><mo separator="true">,</mo><mspace width="2em"/><mtext>blocks</mtext><mo>=</mo><mrow><mo fence="true">⌈</mo><mi>n</mi><mi mathvariant="normal">/</mi><mtext>blockDim</mtext><mo fence="true">⌉</mo></mrow></mrow><annotation encoding="application/x-tex">i = \text{blockIdx} \times \text{blockDim} + \text{threadIdx}, \qquad \text{blocks} = \left\lceil n / \text{blockDim} \right\rceil</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6595em;"></span><span class="mord mathnormal">i</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7778em;vertical-align:-0.0833em;"></span><span class="mord text"><span class="mord">blockIdx</span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7778em;vertical-align:-0.0833em;"></span><span class="mord text"><span class="mord">blockDim</span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord text"><span class="mord">threadIdx</span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:2em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord text"><span class="mord">blocks</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="minner"><span class="mopen delimcenter" style="top:0em;">⌈</span><span class="mord mathnormal">n</span><span class="mord">/</span><span class="mord text"><span class="mord">blockDim</span></span><span class="mclose delimcenter" style="top:0em;">⌉</span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>参数说明：这些是本例一维派工的简写</strong></p>
+  <ul class="xm-structured-list"><li><code>n</code>：输入个数，本例为 100；合法下标为 0–99。
+      </li><li><code>blockDim</code>：每块线程数，本例为 64；实际 CUDA 写作 <code>blockDim.x</code>。
+      </li><li><code>blockIdx</code>：从 0 起的块号，本例为 0 或 1；对应 <code>blockIdx.x</code>。
+      </li><li><code>threadIdx</code>：从 0 起的块内编号，本例为 0–63；对应 <code>threadIdx.x</code>。
+      </li><li><code>i</code>：该线程对应的输入下标；仅当 <code>i &lt; n</code> 才读写。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>块 1 的线程 35：</strong><code>1 × 64 + 35 = 99</code>，能读写。线程 36：<code>1 × 64 + 36 = 100</code>，超出有效下标，跳过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Python 只枚举编号，不执行 GPU 内核；把 <code>n</code> 改为 97 或 96，末组有输入的线程分别为 1 或 0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span>n = </span><span class="mi">100</span>
+<span>block_size = </span><span class="mi">64</span>
+<span>warp_size = </span><span class="mi">32</span>
+<span>blocks = (n + block_size - </span><span class="mi">1</span><span>) // block_size</span>
+
+<span class="k">for</span><span> block </span><span class="k">in</span><span class="nb"> range</span><span>(blocks):</span>
+<span class="k">    for</span><span> warp </span><span class="k">in</span><span class="nb"> range</span><span>(block_size // warp_size):</span>
+<span>        start = block * block_size + warp * warp_size</span>
+<span>        stop = start + warp_size</span>
+<span>        useful = </span><span class="nb">max</span><span>(</span><span class="mi">0</span><span>, </span><span class="nb">min</span><span>(stop, n) - start)</span>
+<span class="nb">        print</span><span>(</span><span class="k">f</span><span class="s2">"块 </span><span>{block}</span><span class="s2">, warp </span><span>{warp}</span><span class="s2">: </span><span>{start}</span><span class="s2">–</span><span>{stop - </span><span class="mi">1</span><span>}</span><span class="s2">, </span><span>{useful}</span><span class="s2"> 个"</span><span>)</span>
+
+<span>launched = blocks * block_size</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"派工: </span><span>{n}</span><span class="s2">/</span><span>{launched}</span><span class="s2"> = </span><span>{n / launched</span><span class="k">:.3%</span><span>}</span><span class="s2">"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">块 0, warp 0: 0–31, 32 个
+块 0, warp 1: 32–63, 32 个
+块 1, warp 0: 64–95, 32 个
+块 1, warp 1: 96–127, 4 个
+派工: 100/128 = 78.125%</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 输入一样多，为什么还要看分支？</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="warp-branch-mask">同组线程走不同路</h3>
+  <p><strong>结论：</strong>即使 32 个线程都有输入，同一 warp 若实际走了不同分支，每条路径的指令也只有一部分线程参与。这叫分支发散（warp divergence）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>什么时候用：</strong>自定义算子根据输入值选不同的计算路径时，别只数有多少数据，还要看同一 warp 里的线程是否选了同一路。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<dl class="xm-comparison">
+  <div>
+    <dt>同路：全组加 1</dt>
+    <dd>线程 0 算 2 + 1 = 3，线程 1 算 5 + 1 = 6。同一条指令处理不同线程的数据，叫单指令多线程（SIMT）。</dd>
+  </div><div>
+    <dt>分路：按奇偶加减</dt>
+    <dd>偶数加 1，奇数减 1。若编译成两条分支路径，两条示例算术指令分别有 16 / 32 个位置生效，合计 32 ÷ 64 = 50%。</dd>
+  </div>
+</dl>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram dia wb-fig">
+<svg viewBox="0 0 720 404" role="img" aria-label="比较同组全加一、同组按奇偶分路和按 warp 分路。奇偶两条路径各用 16 个线程位置，合计 32 / 64。" style="display:block;height:auto;--wb-max-w:720px" class="wb-svg" data-wb-styled="1" data-wb-wide="1">
+<defs><pattern id="gpu-branch-hatch" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-2 2L2-2M0 8L8 0M6 10L10 6" fill="none" stroke="var(--wb-sub,#586878)" stroke-opacity=".42" stroke-width="1.2" /></pattern></defs>
+<path aria-hidden="true" d="M7 8 Q345.6 4 713 8 L712 396 Q396 400 7 396 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" /><g transform="translate(20 22)"><g font-family="system-ui, 'Microsoft YaHei', sans-serif">
+<path aria-hidden="true" d="M16 28 q54.88 -3 108 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="15" y="32" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">① 同组都加 1</text>
+<text x="618" y="32" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-blue-ink,#1e4b7a)">32/32</text>
+<rect x="15" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="34" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="53" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="72" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="91" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="110" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="129" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="148" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="179" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="198" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="217" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="236" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="255" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="274" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="293" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="312" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="343" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="362" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="381" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="400" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="419" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="438" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="457" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="476" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="507" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="526" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="545" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="564" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="583" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="602" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="621" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="640" y="41" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" />
+<text x="15" y="91" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">0</text>
+<text x="34" y="91" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">1</text>
+<text x="653" y="91" font-size="12.5" font-weight="450" text-anchor="end" fill="var(--wb-sub,#586878)">31</text>
+<path d="M15 107H665" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path aria-hidden="true" d="M16 136 q71.05 -3 141 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="15" y="140" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">② 同组按奇偶分路</text>
+<text x="15" y="176" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">偶数加 1</text>
+<text x="665" y="176" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-blue-ink,#1e4b7a)">16/32</text>
+<rect x="15" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="34" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="53" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="72" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="91" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="110" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="129" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="148" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="179" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="198" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="217" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="236" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="255" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="274" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="293" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="312" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="343" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="362" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="381" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="400" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="419" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="438" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="457" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="476" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="507" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="526" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="545" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="564" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="583" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="602" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="621" y="185" width="16" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="640" y="185" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="15" y="230" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">奇数减 1</text>
+<text x="665" y="230" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-green-ink,#175c48)">16/32</text>
+<rect x="15" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="34" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="53" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="72" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="91" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="110" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="129" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="148" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="179" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="198" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="217" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="236" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="255" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="274" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="293" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="312" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="343" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="362" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="381" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="400" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="419" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="438" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="457" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="476" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="507" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="526" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="545" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="564" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="583" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="602" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="621" y="239" width="16" height="19" rx="1.5" fill="url(#gpu-branch-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="640" y="239" width="16" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" />
+<text x="15" y="284" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">斜线：不参与当前指令</text>
+<text x="665" y="284" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-ink,#344453)">合计 32 / 64 = 50%</text>
+<path d="M15 299H665" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path aria-hidden="true" d="M16 330 q64.19 -3 127 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="15" y="334" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">③ 按 warp 分路</text>
+<text x="285" y="334" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-blue-ink,#1e4b7a)">warp 0 加 1</text>
+<text x="665" y="334" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-green-ink,#175c48)">warp 1 减 1</text>
+</g>
+</g></svg>
+<figcaption>对齐看奇偶两行。斜线表示该线程不参与当前指令。依据：<a href="https://docs.nvidia.com/cuda/cuda-programming-guide/01-introduction/programming-model.html#warps-and-simt" target="_blank" rel="noopener">CUDA · Warps and SIMT</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+<p class="xm-key-point"><strong>要点</strong> 短 <code>if</code> 也可能编译成带逐线程条件的指令，不一定跳转；50% 是参与比例，不是速度。图中按 warp 分路只作对照，不是等价改写。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>留到工程时再区分：</strong>按长度分桶可减少批内补齐，因果注意力可跳过整块全屏蔽区。两者是减少无效工作，不等于程序原来就发生了分支发散。依据：<a href="https://huggingface.co/docs/transformers/main/en/main_classes/data_collator#transformers.DataCollatorWithPadding" target="_blank" rel="noopener">Hugging Face · 批内补齐</a>、<a href="https://arxiv.org/html/2307.08691#S3.SS2" target="_blank" rel="noopener">FlashAttention-2 · 因果掩码</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="warp-reduction-sample">3. 为什么 Softmax 不能各算各的？</h2>
+  <p><strong>结论：</strong>加 1 只用当前元素，Softmax 的每个输出却都用到同一行算出的分母。如果不同线程负责不同元素，使用汇总结果前要确保它已经算好。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>什么时候用：</strong>读算子耗时时，看到求和、Softmax 或 LayerNorm，先找「后一步必须等哪个共同结果」，而不是假定每个输出都能独立完成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>看这两种数据依赖</strong></p>
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>各加 1：</strong>输出只取决于对应的输入，不必读别的线程写的值。
+      </li><li class="xm-list-lead"><strong>Softmax：</strong>每项转成正值，再除以这一行正值的总和。LayerNorm 则要用到归一化范围内的均值和方差。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用四个数的求和看清依赖。多个线程直接更新同一格可能丢更新；先各算部分和，再合并成一个结果，叫规约（reduction，也称归约）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 并行写回 → </strong>共享数组 <code>sdata</code> 初始是 2、3、5、7。线程 0 算 2 + 3 = 5，写第 1 格；线程 2 算 5 + 7 = 12，写第 3 格。
+      </li><li class="xm-list-lead"><strong>② 块内同步 → </strong>本例所有线程到达同步点，第一轮写入对后续读取可见。
+      </li><li class="xm-list-lead"><strong>③ 合并结果 → </strong>线程 0 读第 1、3 格，算 5 + 12 = 17。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram dia wb-fig">
+<svg viewBox="0 0 600 457" role="img" aria-labelledby="infra-reduction-rounds-title" aria-describedby="infra-reduction-rounds-desc" style="display:block;height:auto;margin-inline:auto;--wb-max-w:600px" class="wb-svg" data-wb-styled="1" data-wb-wide="1">
+<title id="infra-reduction-rounds-title">两轮求和得到 17</title><desc id="infra-reduction-rounds-desc">四个输入 2、3、5、7。线程 0 与 2 分别把 5、12 写入共享数组。所有线程在此同步，之后线程 0 再合成 17。</desc>
+<defs><pattern id="gpu-rounds-hatch" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-2 2L2-2M0 8L8 0M6 10L10 6" fill="none" stroke="var(--wb-sub,#586878)" stroke-opacity=".42" stroke-width="1.2" /></pattern></defs>
+<path aria-hidden="true" d="M7 8 Q288 4 593 8 L592 449 Q330 453 7 449 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" /><g transform="translate(20 22)"><g font-family="system-ui, 'Microsoft YaHei', sans-serif">
+<path aria-hidden="true" d="M9 28 q59.78 -3 118 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="8" y="32" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">共享数组 sdata</text>
+<rect x="8" y="42" width="132" height="52" rx="5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="20" y="75" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">[0]</text>
+<text x="97" y="78" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<rect x="145" y="42" width="132" height="52" rx="5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="157" y="75" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">[1]</text>
+<text x="234" y="78" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">3</text>
+<rect x="282" y="42" width="132" height="52" rx="5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="294" y="75" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">[2]</text>
+<text x="371" y="78" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">5</text>
+<rect x="419" y="42" width="132" height="52" rx="5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="431" y="75" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">[3]</text>
+<text x="508" y="78" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">7</text>
+<path d="M74 96v13h137V96m-69 13v16" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M348 96v13h137V96m-69 13v16" fill="none" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path aria-hidden="true" d="M17 131 Q122.4 128.3 259 131 Q268 130.4 267.2 139 L266.9 202 Q267.4 210.5 259 210.4 Q143.2 212.3 17 210.1 Q8.5 210.5 8.8 202 L8.5 139 Q8.5 131.4 17 131 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-blue,#dbeafe)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><path aria-hidden="true" d="M291 131 Q397.72 128.3 536 131 Q545 130.4 544.2 139 L543.9 202 Q544.4 210.5 536 210.4 Q418.76 212.3 291 210.1 Q282.5 210.5 282.8 202 L282.5 139 Q282.5 131.4 291 131 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-green,#d1fae5)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><text x="138" y="158" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">2 + 3 = 5</text>
+<text x="414" y="158" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">5 + 7 = 12</text>
+<text x="138" y="198" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 0 写 [0]</text>
+<text x="414" y="198" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 2 写 [2]</text>
+<path d="M138 213v15m-5-6 5 6 5-6" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M414 213v15m-5-6 5 6 5-6" fill="none" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M8 234H545M8 284H545" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="5 6" />
+<text x="276" y="267" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-orange-ink,#944618)">全块同步：等两份部分和写好</text>
+<path d="M277 286v17m-5-6 5 6 5-6" fill="none" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path aria-hidden="true" d="M17 308 Q244.28 305.3 536 308 Q545 307.4 544.2 316 L543.9 388 Q544.4 396.5 536 396.4 Q287.24 398.3 17 396.1 Q8.5 396.5 8.8 388 L8.5 316 Q8.5 308.4 17 308 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-green,#d1fae5)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><text x="276" y="340" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-green-ink,#175c48)">5 + 12 = 17</text>
+<text x="276" y="382" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 0 读 [0]、[2]，写回 [0]</text>
+</g>
+</g></svg>
+<figcaption>沿第 3 格 <code>sdata[2]</code> 看它何时从 5 变成 12。依据：<a href="https://github.com/NVIDIA/cuda-samples/blob/v12.9/Samples/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L96-L121" target="_blank" rel="noopener">CUDA Samples · reduce0</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+<p class="xm-key-point"><strong>要点</strong> 若提前读到第 3 格的旧值 5，会算出 5 + 5 = 10。全块同步是这段共享数组写法的选择，并不是每个 Softmax 实现都逐轮同步整个块。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong><a href="https://docs.pytorch.org/docs/stable/generated/torch.nn.Softmax.html" target="_blank" rel="noopener">PyTorch Softmax</a>、<a href="https://docs.pytorch.org/docs/stable/generated/torch.nn.LayerNorm.html" target="_blank" rel="noopener">PyTorch LayerNorm</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="warp-counting">4. 实际遇到慢算子，先查什么？</h2>
+  <p><strong>结论：</strong>用这三条判断先查哪里，用相同条件下的实测判断是否变快。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>把现象变成可以核对的问题</caption>
+  <thead><tr><th scope="col">遇到的现象</th><th scope="col">先查什么</th><th scope="col">别把它当成什么</th></tr></thead>
+  <tbody><tr><th scope="row">形状一变，耗时变了</th><td>每行都留尾组吗？内核分块有变吗？</td><td>本例 100 ÷ 128 是派工比，不是速度</td></tr><tr><th scope="row">条件分支多，耗时变了</th><td>同组真的走了不同路径吗？</td><td>本例 50% 是指令参与比，不是减速比</td></tr><tr><th scope="row">Softmax 或求和耗时较高</th><td>汇总值在哪产生，谁要等它？</td><td>有依赖不等于一定慢</td></tr><tr><th scope="row"><code>GPU-Util</code> 高，任务仍慢</th><td>看同一输入的算子耗时和访存</td><td>有内核运行的时间，不表示算力跑满</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details" id="warp-valid-items"><summary>选读：规约分工与 CUB 尾块</summary>
+  
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>块 0：第一轮都算 32 对相邻数</strong></p>
+  <ul class="xm-structured-list"><li><code>reduce0</code>：偶数线程拿自己的编号当起点；两组各有 16 个线程做加法。
+      </li><li><code>reduce1</code>：起点为 <code>2 × tid</code>，<code>tid</code> 是块内编号；线程 31 管 62、63，线程 32 的起点是 64，要跳过。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram dia wb-fig">
+<svg viewBox="0 0 720 277" role="img" aria-label="规约首轮，同样的 32 对位置，reduce0 的两组各用 16 个线程；reduce1 用满一组，另一组不参与。" style="display:block;height:auto;--wb-max-w:720px" class="wb-svg" data-wb-styled="1" data-wb-wide="1">
+<defs><pattern id="gpu-reduce-hatch" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-2 2L2-2M0 8L8 0M6 10L10 6" fill="none" stroke="var(--wb-sub,#586878)" stroke-opacity=".42" stroke-width="1.2" /></pattern></defs>
+<path aria-hidden="true" d="M7 8 Q345.6 4 713 8 L712 269 Q396 273 7 269 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" /><g transform="translate(20 22)"><g font-family="system-ui, 'Microsoft YaHei', sans-serif">
+<path aria-hidden="true" d="M11 30 q30.87 -3 59 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="10" y="34" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">reduce0</text>
+<text x="10" y="78" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">warp 0</text>
+<text x="315" y="78" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-ink,#344453)">16/32</text>
+<rect x="10" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="19.15" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="28.3" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="37.45" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="46.6" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="55.75" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="64.9" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="74.05" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="87.2" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="96.35000000000001" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="105.5" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="114.65" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="123.80000000000001" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="132.95" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="142.1" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="151.25" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="164.4" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="173.55" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="182.70000000000002" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="191.85" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="201" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="210.15" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="219.3" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="228.45000000000002" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="241.60000000000002" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="250.75" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="259.9" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="269.05" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="278.2" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="287.35" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="296.5" y="89" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="305.65000000000003" y="89" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="10" y="145" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">warp 1</text>
+<text x="315" y="145" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-ink,#344453)">16/32</text>
+<rect x="10" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="19.15" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="28.3" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="37.45" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="46.6" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="55.75" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="64.9" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="74.05" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="87.2" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="96.35000000000001" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="105.5" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="114.65" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="123.80000000000001" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="132.95" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="142.1" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="151.25" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="164.4" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="173.55" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="182.70000000000002" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="191.85" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="201" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="210.15" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="219.3" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="228.45000000000002" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="241.60000000000002" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="250.75" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="259.9" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="269.05" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="278.2" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="287.35" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="296.5" y="156" width="7" height="19" rx="1.5" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width=".85" /><rect x="305.65000000000003" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<path aria-hidden="true" d="M356 30 q30.87 -3 59 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="355" y="34" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">reduce1</text>
+<text x="355" y="78" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">warp 0</text>
+<text x="660" y="78" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-ink,#344453)">32/32</text>
+<rect x="355" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="364.15" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="373.3" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="382.45" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="391.6" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="400.75" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="409.9" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="419.05" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="432.2" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="441.35" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="450.5" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="459.65" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="468.8" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="477.95" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="487.1" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="496.25" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="509.4" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="518.55" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="527.7" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="536.85" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="546" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="555.15" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="564.3" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="573.45" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="586.6" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="595.75" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="604.9" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="614.05" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="623.2" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="632.35" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="641.5" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" /><rect x="650.6500000000001" y="89" width="7" height="19" rx="1.5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".85" />
+<text x="355" y="145" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">warp 1</text>
+<text x="660" y="145" font-size="14.5" font-weight="700" text-anchor="end" fill="var(--wb-ink,#344453)">0/32</text>
+<rect x="355" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="364.15" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="373.3" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="382.45" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="391.6" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="400.75" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="409.9" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="419.05" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="432.2" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="441.35" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="450.5" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="459.65" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="468.8" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="477.95" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="487.1" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="496.25" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="509.4" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="518.55" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="527.7" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="536.85" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="546" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="555.15" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="564.3" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="573.45" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="586.6" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="595.75" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="604.9" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="614.05" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="623.2" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="632.35" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="641.5" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="650.6500000000001" y="156" width="7" height="19" rx="1.5" fill="url(#gpu-reduce-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<path d="M332 18v175" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<text x="10" y="223" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">只比较第一轮：两种写法都做 32 次加法。</text>
+</g>
+</g></svg>
+<figcaption>只比第一轮；后续轮次不能套用这张图。依据：<a href="https://github.com/NVIDIA/cuda-samples/blob/v12.9/Samples/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L96-L152" target="_blank" rel="noopener">CUDA Samples · reduce0 与 reduce1</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>块 1：64 个线程中有 36 个输入</strong></p>
+  <ul class="xm-structured-list"><li>集合操作（collective operation）：此处用 CUB 并行算法库，全块共同调用求和。
+      </li><li class="xm-list-lead"><strong>读写边界：</strong>只有前 36 个线程读输入；其余传占位值。和只在块内线程 0 有效。
+      </li><li>片段假定正在处理块 1，块大小为 64；<code>storage</code> 是块级临时空间，不是完整内核。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram dia wb-fig">
+<svg viewBox="0 0 600 368" role="img" aria-label="前 36 个线程实际读数，末 28 个跳过；全部 64 个线程共同调用块级求和，线程 0 得到部分和。" style="display:block;height:auto;margin-inline:auto;--wb-max-w:600px" class="wb-svg" data-wb-styled="1" data-wb-wide="1">
+<defs><pattern id="gpu-tail-hatch" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-2 2L2-2M0 8L8 0M6 10L10 6" fill="none" stroke="var(--wb-sub,#586878)" stroke-opacity=".42" stroke-width="1.2" /></pattern></defs>
+<path aria-hidden="true" d="M7 8 Q288 4 593 8 L592 360 Q330 364 7 360 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" /><g transform="translate(20 22)"><g font-family="system-ui, 'Microsoft YaHei', sans-serif">
+<path aria-hidden="true" d="M13 7 Q120.6 4.3 260 7 Q269 6.4 268.2 15 L267.9 87 Q268.4 95.5 260 95.4 Q141.8 97.3 13 95.1 Q4.5 95.5 4.8 87 L4.5 15 Q4.5 7.4 13 7 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-blue,#dbeafe)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><path aria-hidden="true" d="M300 7 Q407.6 4.3 547 7 Q556 6.4 555.2 15 L554.9 87 Q555.4 95.5 547 95.4 Q428.8 97.3 300 95.1 Q291.5 95.5 291.8 87 L291.5 15 Q291.5 7.4 300 7 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-orange,#ffedd5)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><text x="136" y="39" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 0–35</text>
+<text x="136" y="78" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">读位置 64–99</text>
+<text x="424" y="39" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 36–63</text>
+<text x="424" y="78" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">跳过读取，传 0</text>
+<path d="M136 98v20h288V98" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M280 118v23m-5-6 5 6 5-6" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path aria-hidden="true" d="M13 147 Q246.88 144.3 547 147 Q556 146.4 555.2 155 L554.9 230 Q555.4 238.5 547 238.4 Q291.04 240.3 13 238.1 Q4.5 238.5 4.8 230 L4.5 155 Q4.5 147.4 13 147 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-blue,#dbeafe)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><text x="280" y="181" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">64 个线程一起调用</text>
+<text x="280" y="220" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">Sum(value, 36)</text>
+<path d="M280 242v20m-5-6 5 6 5-6" fill="none" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<text x="280" y="305" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-green-ink,#175c48)">线程 0 得到块 1 的部分和</text>
+</g>
+</g></svg>
+<figcaption>没输入的线程跳过读取，但仍参加块级求和。依据：<a href="https://nvidia.github.io/cccl/unstable/cub/api/classcub_1_1BlockReduce.html" target="_blank" rel="noopener">CUB BlockReduce</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="cpp"><pre><code><span class="k">using</span><span> BlockSum = cub::BlockReduce&#x3C;</span><span class="k">int</span><span>, </span><span class="mi">64</span><span>>;</span>
+<span>__shared__ BlockSum::TempStorage storage;</span>
+<span class="k">const</span><span class="k"> int</span><span> tid = threadIdx.x;</span>
+<span class="k">const</span><span class="k"> int</span><span> value = tid &#x3C; </span><span class="mi">36</span><span> ? input[</span><span class="mi">64</span><span> + tid] : </span><span class="mi">0</span><span>;</span>
+<span class="k">const</span><span class="k"> int</span><span> partial = </span><span class="nf">BlockSum</span><span>(storage).</span><span class="nf">Sum</span><span>(value, </span><span class="mi">36</span><span>);</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details" id="warp-profile"><summary>选读：用 Nsight Compute 核对指令</summary>
+  <p class="xm-labeled-paragraph"><strong>① 固定对照条件 → </strong>用相同输入和启动配置核对结果，再比较内核耗时。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>② 对照指令 → </strong>用 <code>-lineinfo</code> 编译并收集 Nsight Compute 的 Source Counters，在 Source 页看 GPU 机器指令（SASS）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>· <code>smsp__branch_targets_threads_divergent</code>：检查分歧的跳转目标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>· <code>derived__avg_thread_executed_true</code>：看每次 warp 执行该指令时平均有多少线程生效。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>③ 核对访存和同步 → </strong>同一条指令访问同一共享内存分区（bank）的不同地址，可能要分批服务；Volta 起有独立线程调度，线程交换数据仍须明确同步范围。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong><a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html#source-metrics" target="_blank" rel="noopener">Nsight Compute · Source Metrics</a>、<a href="https://github.com/NVIDIA/cuda-samples/blob/v12.9/Samples/2_Concepts_and_Techniques/reduction/reduction_kernel.cu#L157-L182" target="_blank" rel="noopener">CUDA Samples · reduce2</a>、<a href="https://docs.nvidia.com/cuda/cuda-programming-guide/03-advanced/advanced-kernel-programming.html#independent-thread-scheduling" target="_blank" rel="noopener">CUDA · Independent Thread Scheduling</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p><strong>排查先问三件事：</strong>尾组有没有输入？同一组是否分路？下一步要等哪个值？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="02-4.html#s1">下一页</a>让块 0 的第一个 warp 仍各读一个数，只改内存地址：同样做事的 32 个线程，读取成本也可能不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="xm-reading-links" role="group" aria-label="延伸阅读">
+  <span class="xm-reading-links-label" aria-hidden="true">延伸阅读</span>
+  <ul role="list"><li><a href="https://developer.download.nvidia.com/assets/cuda/files/reduction.pdf" target="_blank" rel="noopener">NVIDIA · 逐步优化并行规约</a></li><li><a href="https://www.inspectioncopy.elsevier.com/book/details/9780443439001" target="_blank" rel="noopener">《Programming Massively Parallel Processors》第 5 版</a></li></ul>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">✅ 检查点</h2>
+  <p>1. 换成 97 个数，每块仍开 64 个线程。开几块？末组哪些线程读写？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 同一 warp 的两条路径各执行一条算术指令，分别有 8、24 个线程参与。合计用了多少比例的位置？若在四数例里把最后一个数换成 8，第二轮要等哪个值？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 间隔复习：同一个 SM 上的两个普通线程块能共用一份块级共享内存吗？回看<a href="02-2.html#s1">资源归属</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 用两句话总结：形状变了、出现条件分支、需要跨元素汇总时，各该先问什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 97 ÷ 64 向上取整是 2 块。末组从 64 + 32 = 96 开始，只有编号 96 小于 97。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. (8 + 24) ÷ (32 + 32) = 32 ÷ 64 = 50%。第一轮得到 2 + 3 = 5 和 5 + 8 = 13；线程 0 等线程 2 写好 13，再算 5 + 13 = 18。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 不共用。普通块级共享内存各块各用，与是否同在一个 SM 无关。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 参考：换形状先查尾组怎么算；有分支先看同一 warp 是否真的分路。汇总则找下一步要用哪个共同结果。必备要点：有效输入、当前指令的参与范围和跨元素依赖。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-2</span>
+          <span class="chapter-card-title">GPU 的层次结构：谁在算、数据放哪；Tensor Core</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="02-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-4</span>
+          <span class="chapter-card-title">非合并访存、主流卡的关键数字与软件抽象层</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

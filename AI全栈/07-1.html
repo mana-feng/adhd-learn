@@ -1,0 +1,1220 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07-1 · 需要多一个向量数据库吗？pgvector：把向量当成一个字段 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="07-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">07-1 · 需要多一个向量数据库吗？pgvector：把向量当成一个字段</span>
+  <span class="prevnext"><a href="07-向量检索落地.html" aria-label="上一页">←</a>
+  <a href="07-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 07-1</p>
+  <h1 id="page-title">07-1 · 需要多一个向量数据库吗？pgvector：把向量当成一个字段</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>多一个专用向量库，就多一套备份恢复、监控和连接管理，最贵的是一致性：删文档时业务记录和向量不在一个事务里。向量和业务数据要一起查、一起更新时，先用 Postgres 加 pgvector 建基线：向量只是一种列类型，ON DELETE CASCADE 在同一个事务里带走文档的所有片段和向量。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出多一个向量库会多出哪四样东西、哪一样最贵；写出带 vector 列和 ON DELETE CASCADE 的建表语句；说出三个距离运算符，以及选错了会怎样。</p>
+  <p class="prereq"><strong>先修：</strong>06 关系数据库。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 多一个数据库，你就多了什么</a><a href="#s2">2. 决定性的问题：向量和业务数据要不要保持一致</a><a href="#s3">3. pgvector：把向量当成一个字段</a><a href="#s4">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>用错距离运算符。换一种度量 SQL 照样成功，只是排名悄悄变了（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 多一个数据库，你就多了什么</h2>
+  <p>如果向量和业务数据需要一起查、一起更新，可以先用同一个 Postgres 建立基线。是否拆开，取决于自己的查询、索引和运维实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>这一章不讲 RAG 该怎么切分、怎么重排（那是《大模型全景导论》08），也不讲 HNSW 和 IVF 的原理（那是《推荐算法》10）。本章只讲一件事：怎么把它真的存进库里、和业务数据一起查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>搜「向量数据库」，出来的全是专用产品的对比评测。几乎没人先问一句：你需要多一个数据库吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>多一个数据库，你就多了：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">多出来的</th><th scope="col">具体是什么</th></tr></thead>
+  <tbody><tr><th scope="row">一套备份和恢复</th><td>而且要和主库恢复到同一个时间点，否则数据对不上</td></tr><tr><th scope="row">一套监控告警</th><td>又一个会半夜挂掉的东西</td></tr><tr><th scope="row">一套连接管理</th><td>连接池、超时、重试，全部再来一遍</td></tr><tr><th scope="row">一致性问题</th><td>这条最贵，下面单独说</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 决定性的问题：向量和业务数据要不要保持一致</h2>
+  <p>假设用户删了一份文档。你要：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>操作步骤</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 从 documents 表删掉这条记录</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 从向量库删掉它的所有向量</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这两步不在一个事务里。于是：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>① 成功 ② 失败 → </strong>文档已删除，但用户提问时还能检索到它的内容（数据泄露）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>① 失败 ② 成功 → </strong>文档还在列表里，但问不出任何内容（用户困惑）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>这不是理论风险，是必然会发生的 —— 网络抖动、进程重启、部署时机，任何一个都能制造它。要解决就得引入对账任务、软删除、事件溯源……一整套本来不需要的复杂度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果向量和文档在同一个 PostgreSQL 数据库，可把这两步纳入同一个事务。下面在外键上配置 ON DELETE CASCADE，删除父文档时一并删除它的片段。外部缓存或另存的索引仍需单独更新。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. pgvector：把向量当成一个字段</h2>
+  <p>pgvector 是 Postgres 的一个扩展。装上之后，向量就是一种列类型，和 int、text 平级。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本章的 SQL 全部未实跑 —— 需要 PostgreSQL + pgvector 扩展，本地没有环境就跑不了。而且运算符、索引参数、支持的向量类型都随 pgvector 版本变，动手前查你那一版的文档。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span class="c1">-- 🗓️ 未实跑，需要 PostgreSQL + pgvector</span>
+<span class="k">CREATE</span><span> EXTENSION </span><span class="k">IF</span><span class="k"> NOT</span><span class="k"> EXISTS</span><span class="k"> vector</span><span>;</span>
+
+<span class="k">CREATE</span><span class="k"> TABLE</span><span class="nf"> documents</span><span> (                  </span><span class="c1">-- ⭐ 业务侧的文档表，chunks 挂在它下面</span>
+<span>    id          </span><span class="k">BIGSERIAL</span><span class="k"> PRIMARY KEY</span><span>,</span>
+<span>    user_id     </span><span class="k">BIGINT</span><span class="k">  NOT NULL</span><span>,</span>
+<span>    title       </span><span class="k">TEXT</span><span class="k">    NOT NULL</span><span>,</span>
+<span>    archived    </span><span class="k">BOOLEAN</span><span class="k"> NOT NULL</span><span class="k"> DEFAULT</span><span> false,   </span><span class="c1">-- ⭐ 07-3 要拿它过滤</span>
+<span>    created_at  </span><span class="k">TIMESTAMPTZ</span><span class="k"> DEFAULT</span><span class="k"> now</span><span>()</span>
+<span>);</span>
+
+<span class="k">CREATE</span><span class="k"> TABLE</span><span class="nf"> chunks</span><span> (</span>
+<span>    id          </span><span class="k">BIGSERIAL</span><span class="k"> PRIMARY KEY</span><span>,</span>
+<span>    document_id </span><span class="k">BIGINT</span><span class="k"> NOT NULL</span><span class="k"> REFERENCES</span><span> documents(id) </span><span class="k">ON DELETE CASCADE</span><span>,</span>
+<span>    user_id     </span><span class="k">BIGINT</span><span class="k"> NOT NULL</span><span>,          </span><span class="c1">-- ⭐ 多租户过滤要用，见 07-3</span>
+<span>    content     </span><span class="k">TEXT</span><span class="k">   NOT NULL</span><span>,</span>
+<span>    embedding   </span><span class="k">VECTOR</span><span>(</span><span class="mi">1536</span><span>),             </span><span class="c1">-- ⭐ 维度写死，和你的 embedding 模型对应</span>
+<span>    created_at  </span><span class="k">TIMESTAMPTZ</span><span class="k"> DEFAULT</span><span class="k"> now</span><span>()</span>
+<span>);</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>注意 ON DELETE CASCADE —— 第 2 节那个一致性问题，在这里就是一行 DDL 解决的。删文档，它的所有 chunk 和向量跟着走，在同一个事务里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先在仅有演示数据的本地表里看距离排序。$1 绑定查询向量，业务查询还要加 07-3 的可见范围条件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span class="c1">-- 🗓️ 未实跑，需要 PostgreSQL + pgvector</span>
+<span class="k">SELECT</span><span> content, embedding &#x3C;=> $</span><span class="mi">1</span><span class="k"> AS</span><span> distance</span>
+<span class="k">FROM</span><span> chunks</span>
+<span class="k">ORDER BY</span><span> embedding &#x3C;=> $</span><span class="mi">1</span>
+<span class="k">LIMIT</span><span class="mi"> 5</span><span>;</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三个距离运算符，必须和你的 embedding 模型匹配：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">运算符</th><th scope="col">距离</th><th scope="col">什么时候用</th></tr></thead>
+  <tbody><tr><th scope="row">&lt;=&gt;</th><td>余弦距离</td><td>模型文档建议按向量方向比较时</td></tr><tr><th scope="row">&lt;-&gt;</th><td>L2（欧氏）</td><td>模型文档明确说用 L2 时</td></tr><tr><th scope="row">&lt;#&gt;</th><td>负内积</td><td>模型建议用内积时。负号让更大的内积在升序排序里靠前</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一组向量改用另一种度量，SQL 仍可能成功，但排名可能变。先核对模型推荐的度量，建索引时选对应的运算符类。pgvector 运算符文档。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p><strong>这一章的立场：</strong>向量需要和业务数据一起查、一起更新时，可以先放在同一个数据库里建立基线。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>多一个专用库就多四样东西：</strong>一套备份恢复、一套监控、一套连接管理，以及最贵的那个——一致性。删文档要删业务记录和删向量两步，它们不在一个事务里。一半成功就是「文档已删除却仍能被检索到」，那是数据泄露；反过来是文档还在但问不出内容。而放在一起时，这一切就是一行级联删除。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>06 · 关系数据库｜为什么：</strong>本章的表就建在那一章那个库里。连接池、迁移、事务边界那几条在这里同样适用</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>07-2 手算一次提问怎样变成排序，再看索引什么时候该建。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 多一个专用向量库，会多出哪四样东西？哪一样最贵？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 用户删除文档时，向量和业务数据分开存会出什么问题？pgvector 怎么绕开它？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. pgvector 的三个距离运算符分别是什么？选错了会怎样？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 一套备份恢复（还要和主库恢复到同一时间点）、一套监控告警、一套连接管理、一致性问题（最贵）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 删除要做两步（删业务记录、删向量），这两步不在一个事务里：①成功②失败 → 文档已删除但仍能被检索到（数据泄露）；①失败②成功 → 文档还在但问不出内容。网络抖动、进程重启、部署时机都会触发。pgvector 里一行 ON DELETE CASCADE 就解决了 —— 同一个事务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. &lt;=&gt; 为余弦距离，&lt;-&gt; 为 L2 欧氏距离，&lt;#&gt; 为负内积。按模型推荐的度量选运算符。用错可能改变排序。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="07-向量检索落地.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07</span>
+          <span class="chapter-card-title">向量检索落地</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="07-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07-2</span>
+          <span class="chapter-card-title">一次提问怎样变成排序？手算余弦距离，索引别建太早</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,896 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05-4 · 剩下三个容易踩的 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="05-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">05-4 · 剩下三个容易踩的</span>
+  <span class="prevnext"><a href="05-3.html" aria-label="上一页">←</a>
+  <a href="06-CTE与递归查询.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 05-4</p>
+  <h1 id="page-title">05-4 · 剩下三个容易踩的</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>三个坑都不一定报错：标量位置塞进多行子查询，SQLite 悄悄取第一行，多列才报错，零行得到 NULL；FROM 子查询的别名，SQLite 和 PostgreSQL 16 起可以省略，PostgreSQL 15 和 MySQL 8.4 要求写；普通 EXISTS 不求值 SELECT 投影，把会溢出的表达式放进去照样返回 4 行，但加入 INTERSECT 后就不能照搬这个结论。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出标量子查询多行、多列、零行时 SQLite 各怎样反应，从多行里挑一行该怎样写；说出 FROM 子查询别名在各库的要求；说出普通 EXISTS 里的溢出投影为什么没有触发。</p>
+  <p class="prereq"><strong>先修：</strong>05-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 标量位置塞进多行子查询，SQLite 不报错</a><a href="#s2">2. FROM 子查询的别名</a><a href="#s3">3. 普通 EXISTS 例里，SELECT 投影未求值</a><a href="#s4">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为标量位置放进多行子查询会报错。SQLite 只取第一行，而不带 ORDER BY 时第一行是谁没有保证（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 标量位置塞进多行子查询，SQLite 不报错</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE conv (id INTEGER PRIMARY KEY, uid INT, updated_at INT)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO conv VALUES (?,?,?)"</span><span>,</span>
+<span>               [(</span><span class="mi">1</span><span>,</span><span class="mi">7</span><span>,</span><span class="mi">100</span><span>),(</span><span class="mi">2</span><span>,</span><span class="mi">7</span><span>,</span><span class="mi">100</span><span>),(</span><span class="mi">3</span><span>,</span><span class="mi">7</span><span>,</span><span class="mi">100</span><span>),(</span><span class="mi">4</span><span>,</span><span class="mi">7</span><span>,</span><span class="mi">100</span><span>),(</span><span class="mi">5</span><span>,</span><span class="mi">7</span><span>,</span><span class="mi">99</span><span>),(</span><span class="mi">6</span><span>,</span><span class="mi">7</span><span>,</span><span class="mi">98</span><span>),(</span><span class="mi">7</span><span>,</span><span class="mi">8</span><span>,</span><span class="mi">100</span><span>)])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"多【行】的子查询塞进标量位置 :"</span><span>, end=</span><span class="s2">" "</span><span>)</span>
+<span class="nb">print</span><span>(db.execute(</span><span class="s2">"SELECT (SELECT id FROM conv ORDER BY id)"</span><span>).fetchone(), </span><span class="s2">"← 只取了第一行"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"多【列】的子查询塞进标量位置 :"</span><span>, end=</span><span class="s2">" "</span><span>)</span>
+<span class="k">try</span><span>:</span>
+<span>    db.execute(</span><span class="s2">"SELECT (SELECT id, uid FROM conv LIMIT 1)"</span><span>).fetchone()</span>
+<span class="k">except</span><span> sqlite3.Error </span><span class="k">as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="nb">type</span><span>(e).__name__, </span><span class="s2">"-"</span><span>, e)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"FROM 子查询不给别名 :"</span><span>, db.execute(</span><span class="s2">"SELECT COUNT(*) FROM (SELECT id FROM conv)"</span><span>).fetchone())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">多【行】的子查询塞进标量位置 : (1,) ← 只取了第一行
+多【列】的子查询塞进标量位置 : OperationalError - sub-select returns 2 columns - expected 1
+FROM 子查询不给别名 : (7,)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>列数不对会报错，行数不对不会。 SQLite 悄悄取第一行 —— 而「第一行」在没有 ORDER BY 时是不做承诺的（01 章讲过这件事）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先确定标量子查询最多返回一行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>不分组的全表 COUNT(*) 产生一个计数，空输入时是 0。MAX(...) GROUP BY uid 按用户各产一行，两个用户可得到两行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>从多行中挑一行时，用含唯一决胜键的 ORDER BY 配合 LIMIT 1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果最终没有一行，标量子查询的值为 NULL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>未实跑：</strong>Postgres 在这种情况下会直接报「more than one row returned by a subquery」，MySQL 报 Subquery returns more than 1 row —— 换库时同一条 SQL 会从「悄悄错」变成「直接崩」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. FROM 子查询的别名</h2>
+  <p>SQLite 和 PostgreSQL 16 及以上版本允许省略 FROM 子查询的别名。PostgreSQL 15 和 MySQL 8.4 要求提供别名。写 AS t 能让外层用 t.列名 明确引用子查询的列。PostgreSQL 16 变更 · MySQL 8.4 派生表</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 普通 EXISTS 例里，SELECT 投影未求值</h2>
+  <p>投影（projection）是选定结果要输出哪些列或表达式。例如 SELECT 1 FROM msg 输出常量 1，SELECT * FROM msg 输出消息表的全部列。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面把会溢出的表达式放进 EXISTS 里，观察它是否求值。abs 取绝对值，这个输入的绝对值比 SQLite 的最大整数还大 1，所以单独求值会报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE msg (conv_id INT, role TEXT)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO msg VALUES (?,?)"</span><span>,</span>
+<span>               [(</span><span class="mi">1</span><span>,</span><span class="s2">"user"</span><span>),(</span><span class="mi">1</span><span>,</span><span class="s2">"assistant"</span><span>),(</span><span class="mi">5</span><span>,</span><span class="s2">"assistant"</span><span>),(</span><span class="mi">7</span><span>,</span><span class="s2">"assistant"</span><span>)])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"单独跑 :"</span><span>, end=</span><span class="s2">" "</span><span>)</span>
+<span class="k">try</span><span>:</span>
+<span>    db.execute(</span><span class="s2">"SELECT abs(-9223372036854775808)"</span><span>).fetchone()</span>
+<span class="k">except</span><span> sqlite3.Error </span><span class="k">as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="nb">type</span><span>(e).__name__, </span><span class="s2">"-"</span><span>, e)</span>
+<span class="k">for</span><span> sel </span><span class="k">in</span><span> [</span><span class="s2">"1"</span><span>, </span><span class="s2">"NULL"</span><span>, </span><span class="s2">"*"</span><span>, </span><span class="s2">"abs(-9223372036854775808)"</span><span>]:</span>
+<span>    n = db.execute(</span><span class="s2">"SELECT COUNT(*) FROM msg x WHERE EXISTS "</span>
+<span class="k">                   f</span><span class="s2">"(SELECT </span><span>{sel}</span><span class="s2"> FROM msg m WHERE m.conv_id = x.conv_id "</span>
+<span class="s2">                   "AND m.role = 'assistant')"</span><span>).fetchone()[</span><span class="mi">0</span><span>]</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"  EXISTS (SELECT </span><span>{sel</span><span class="k">:&#x3C;26</span><span>}</span><span class="s2">) -> </span><span>{n}</span><span class="s2">"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">单独跑 : OperationalError - integer overflow
+  EXISTS (SELECT 1                         ) -&gt; 4
+  EXISTS (SELECT NULL                      ) -&gt; 4
+  EXISTS (SELECT *                         ) -&gt; 4
+  EXISTS (SELECT abs(-9223372036854775808) ) -&gt; 4</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上面四种原普通查询都返回 4，溢出投影没有触发。EXISTS 只问子查询是否返回行，不保证子查询内部不需要计算表达式。在这组查询里，写 SELECT 1 是表达意图的习惯，不是提速保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>交集（INTERSECT）只留下两个查询都返回的行。SELECT 1 INTERSECT SELECT 1 留下一行，因为两边都有 1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在 SQLite 中，EXISTS(SELECT abs(-9223372036854775808)) 得到 1。加入 INTERSECT SELECT 1 后报 integer overflow，因为要读取结果值才能判断有没有共同的行。SQLite EXISTS · 复合 SELECT</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p class="xm-labeled-paragraph"><strong>子查询的写法按语义选：</strong>先定形状和缺值口径，再看数据库会不会替你悄悄取第一行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>06-CTE与递归查询.html｜为什么：下一节。WITH 是子查询的可读形态：本章的语义在 CTE 里一个字都没变，只是从括号里挪到了上面</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>09-计划里的连接与索引失效.html｜为什么：本章反复说「按语义选写法，性能交给计划」—— 那一章就是怎么看计划、以及哪些写法会毁掉索引</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本章比较了查询结果。想把多层查询摊开阅读，可以继续学 第 06 章 CTE 与递归查询。查询慢时，回到 第 09 章读执行计划。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 标量位置塞进一个多行子查询，SQLite 是什么反应？多列呢？这对写法有什么要求？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 原普通 EXISTS 查询怎样说明溢出投影未求值？为什么加入 INTERSECT 后不能照搬这个结论？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. SQLite 在标量位置遇到多行会取第一行，多列会报错，零行得到 NULL。先检查聚合是否分组，或用含唯一决胜键的 ORDER BY 和 LIMIT 1 明确选哪一行。PostgreSQL 和 MySQL 对标量位置的多行结果会报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 原普通查询把 abs(-9223372036854775808) 放进 EXISTS 的 SELECT 列表，与 1 / NULL / * 一样返回 4，说明本例没有求值这个溢出投影；单独运行它仍报 integer overflow。加入 INTERSECT 的子查询可能要用投影值确定结果行，内存反例会报同一溢出错误。EXISTS 检查有没有行，不是子查询内部永不求值的保证；不要依赖表达式副作用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="05-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-3</span>
+          <span class="chapter-card-title">反连接：先确定谁算未匹配</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06-CTE与递归查询.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06</span>
+          <span class="chapter-card-title">CTE 与递归：把「这份数据的全部上游」查出来</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

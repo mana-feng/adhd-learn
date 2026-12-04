@@ -1,0 +1,1935 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06b · 解码策略：模型是怎么选出下一个词的 · 大模型全景导论</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="大模型全景导论" data-progress-key="overview-progress" data-progress-file="06b-解码策略.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06b · 解码策略：模型是怎么选出下一个词的</span>
+  <span class="prevnext"><a href="06d-降延迟与三个指标.html" aria-label="上一页">←</a>
+  <a href="06c-解码参数怎么调.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">大模型全景导论 / 06b</p>
+  <h1 id="page-title">06b · 解码策略：模型是怎么选出下一个词的</h1>
+  <p class="question">同一组分数，换个解码规则会留下哪些候选？</p>
+  
+  
+  <p class="dek">从一次decode到greedy/beam/top-k/top-p，区分温度改分布与截断选候选。</p><p class="dek">输出飘、复读、JSON 偶尔崩 —— 从这一页开始查</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 10 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#_1">一句话</a><a href="#_2">先接住上一章</a><a href="#decode">一步 decode 里到底发生了什么</a><a href="#greedy">Greedy：永远选最大的那个</a><a href="#beam-search">Beam Search：以及开放式生成的取舍</a><a href="#top-k-k">top-k：固定砍到 k 个</a><a href="#top-p-nucleus-sampling">top-p 核采样（nucleus sampling）：候选集自适应</a><a href="#_3">想再深一层，去哪一套</a><a href="#_4">✅ 检查点</a><a href="#_5">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="_1">一句话</h2>
+  <p>模型每一步吐出来的是一个概率分布，不是一个词。从这个分布里挑出下一个 token 的那套规则，就是解码策略。这一页讲挑法本身：贪心、Beam Search、top-k、top-p 各自在做什么。参数具体怎么配、出了问题怎么排查，在下一页。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">先接住上一章</h2>
+  <p>第 6 章推理优化的三大武器（量化 / 批处理 / 投机解码）解决的是「这一步跑得多快」。这一章解决完全不同的另一件事：「这一步选哪个词」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两者侧重点不同但会相互影响，但经常被混在一起。分开的办法很简单，看现象：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">现象</th><th scope="col">去哪一章</th></tr></thead>
+  <tbody><tr><th scope="row">慢、贵、显存不够、吞吐上不去</th><td>第 6 章</td></tr><tr><th scope="row">输出飘 / 复读 / 每次结果不一样 / JSON 间歇性打不开</th><td>这一章</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>它是每个调 API 的人天天在动、却最少被讲清楚的东西。唯一的前置是知道 decode 是一个一个吐 token 的——第 6 章「两个阶段」讲过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="decode">一步 decode 里到底发生了什么</h2>
+  <p>流程图</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>① 模型吐出 logits —— 一个和词表一样长的实数向量</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>词表 10 万 → 10 万个分数，可以是任意实数（3.0、-8.2、0.35…）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>它不是概率，还没归一化</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol start="2" class="xm-steps"><li class="xm-list-lead"><strong>② 温度缩放：</strong>logits ÷ T ← temperature 在这里生效
+      </li><li class="xm-list-lead"><strong>③ 截断候选集：</strong>top_k / top_p ← 把长尾砍掉
+      </li><li class="xm-list-lead"><strong>④ softmax 归一化 → </strong>抽签 ← 真正「选」出那一个 token
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意顺序：</strong>温度先改变分布形状，截断再在改过之后的分布上切。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>所以调大 T 会让 top_p 放进来更多词 —— 这两个旋钮不是独立的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>主流实现（HuggingFace transformers、vLLM）的默认顺序是 温度 → top_k → top_p，但不同框架不保证一致。拿不准就只动一个参数，别指望跨框架搬参数还是同一个行为。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="greedy">Greedy：永远选最大的那个</h2>
+  <p>每一步取 argmax，不抽签。等价于 T→0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">✅ 好处</th><th scope="col">❌ 代价</th></tr></thead>
+  <tbody><tr><th scope="row">确定性、最快（省掉抽签）——但&quot;可复现&quot;有个坑，见本章最后</th><td>局部最优 ≠ 全局最优：第一个词选歪，整句跟着歪</td></tr><tr><th scope="row">抽取/分类/工具调用的默认选择</th><td>最容易掉进复读循环（下面会讲机制）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="beam-search">Beam Search：以及开放式生成的取舍</h2>
+  <p><strong>机制：</strong>不再只留一条路，而是同时留 k 条部分序列（beam）。每一步把每条 beam 的所有可能扩展都算出来，按累计对数概率排序，全局取前 k 条继续。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>因果链</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>k = 3，第 t 步：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3 条 beam × 每条取若干候选 → 一堆候选序列</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>按 Σ log p 排序 → 只留前 3 条 → 进入第 t+1 步</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>长度偏好：</strong>每多一个词就多乘一个 &lt;1 的概率，总分只会更低</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>beam search 天然偏爱短句</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>所以要配长度惩罚 length_penalty，把总分除以 长度^α</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Beam search 常用于机器翻译、语音识别等受输入约束的生成任务；翻译与摘要仍可有多种合理答案，序列概率不等于任务质量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但开放式生成（聊天、写作、创意）常改用采样，原因有四条，第一条最根本：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">原因</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">高概率 ≠ 好文本</th><td>人写的句子并不走最高概率路径——真实人类文本的逐词概率是起伏的（时而出人意料），而 beam 挑出来的序列概率曲线平得不自然。追求&quot;最可能的一句话&quot;，得到的是最平庸的一句话</td></tr><tr><th scope="row">文本退化</th><td>beam 开得越宽，输出越短、越干瘪、越容易复读。这个观察正是核采样（top-p）被提出来的直接动机</td></tr><tr><th scope="row">多样性塌缩</th><td>k 条 beam 常常只差一两个词。想要「给我 5 个不同的开头」，beam 给你的是 5 个几乎一样的开头</td></tr><tr><th scope="row">成本随 beam 数增加</th><td>多条 beam 增加计算与缓存需求；公共前缀是否共享、如何批处理会改变成本，不能固定写成 k 倍。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>最后那条成本其实有救：</strong>vLLM 的块共享让各条 beam 共用公共前缀的 KV 块，只有分叉之后的部分才各存一份 —— 展开见 AI基础设施 17。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>一个常见的搬运事故：把翻译服务里调好的 num_beams=5 原样搬到&quot;生成营销文案&quot;上，结果每次生成的十条文案开头几乎一模一样。参数没错，任务变了——从&quot;有唯一正确答案&quot;变成了&quot;要多样性&quot;。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="top-k-k">top-k：固定砍到 k 个</h2>
+  <p>只保留概率最高的 k 个候选，重新归一化再抽签。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>它的毛病只有一条：</strong>k 是固定数量，但分布形状是变的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>关键信息</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>分布很尖（&quot;中华人民共和&quot; 后面几乎必然是 &quot;国&quot;）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>k=50 会把 49 个荒唐候选硬塞进候选集</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>分布很平（一个故事的开头，几百个词都合理）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>k=50 又把大量合理选项砍掉了</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="top-p-nucleus-sampling">top-p 核采样（nucleus sampling）：候选集自适应</h2>
+  <p>按概率从大到小累加，累计达到或超过 p 就停手，只在这个&quot;核&quot;里抽签。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>关键优点：</strong>候选集大小自己会变。分布尖 → 核可能只有 1–2 个；分布平 → 核可以有几百个。这正好补上了 top-k 的毛病，它是一种常见采样方式；0.9 / 0.95 是候选配置，并非所有模型的默认值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 732 416" role="img" aria-label="同一个 logits 分布下，greedy、top-k、top-p、以及先降温再 top-p 各自留下的候选集大小对比" class="wb-svg" data-wb-styled="1" style="--wb-max-w:700px" data-wb-wide="1">
+  <path aria-hidden="true" d="M2 3 Q345.6 -2 718 3 L717 401 Q396 406 2 401 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text class="dia-t" x="12" y="26" font-size="12" fill="var(--wb-sub,#586878)">下一个词的概率分布（教学示例：完整分布只有 8 个候选）</text>
+  <rect x="150" y="53" width="44" height="97" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="210" y="102" width="44" height="48" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="270" y="122" width="44" height="28" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="330" y="132" width="44" height="18" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="390" y="136" width="44" height="14" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="450" y="139" width="44" height="11" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="510" y="143" width="44" height="7" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="570" y="143" width="44" height="7" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <text class="dia-t" x="172" y="47" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)">0.42</text>
+  <text class="dia-t" x="232" y="96" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)">0.21</text>
+  <text class="dia-t" x="292" y="116" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)">0.12</text>
+  <text class="dia-t" x="352" y="126" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)">0.08</text>
+  <text class="dia-t" x="412" y="130" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)">0.06</text>
+  <text class="dia-t" x="472" y="133" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)">0.05</text>
+  <text class="dia-t" x="532" y="137" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)">0.03</text>
+  <text class="dia-t" x="592" y="137" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)">0.03</text>
+  <line x1="144" y1="150" x2="620" y2="150" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+  <text class="dia-t" x="172" y="167" font-size="11.5" text-anchor="middle" fill="var(--wb-ink,#344453)">天气</text>
+  <text class="dia-t" x="232" y="167" font-size="11.5" text-anchor="middle" fill="var(--wb-ink,#344453)">心情</text>
+  <text class="dia-t" x="292" y="167" font-size="11.5" text-anchor="middle" fill="var(--wb-ink,#344453)">计划</text>
+  <text class="dia-t" x="352" y="167" font-size="11.5" text-anchor="middle" fill="var(--wb-ink,#344453)">咖啡</text>
+  <text class="dia-t" x="412" y="167" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)">头发</text>
+  <text class="dia-t" x="472" y="167" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)">钥匙</text>
+  <text class="dia-t" x="532" y="167" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)">砖头</text>
+  <text class="dia-t" x="592" y="167" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)">蟑螂</text>
+  <line x1="12" y1="188" x2="688" y2="188" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" stroke-dasharray="3 3" />
+  <text class="dia-t" x="12" y="211" font-size="11.5" fill="var(--wb-ink,#344453)">① greedy</text>
+  <text class="dia-t" x="12" y="227" font-size="11.5" fill="var(--wb-sub,#586878)">（等价 T→0）</text>
+  <rect x="150" y="204" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="210" y="204" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="270" y="204" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="330" y="204" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="390" y="204" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="450" y="204" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="510" y="204" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="570" y="204" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <text class="dia-t" x="646" y="218" font-size="11.5" fill="var(--wb-orange-ink,#944618)">1 个</text>
+  <text class="dia-t" x="12" y="255" font-size="11.5" fill="var(--wb-ink,#344453)">② top_k = 3</text>
+  <text class="dia-t" x="12" y="271" font-size="11.5" fill="var(--wb-sub,#586878)">（固定数量）</text>
+  <rect x="150" y="248" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="210" y="248" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="270" y="248" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="330" y="248" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="390" y="248" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="450" y="248" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="510" y="248" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="570" y="248" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <text class="dia-t" x="646" y="262" font-size="11.5" fill="var(--wb-orange-ink,#944618)">3 个</text>
+  <text class="dia-t" x="12" y="299" font-size="11.5" fill="var(--wb-ink,#344453)">③ top_p = 0.9</text>
+  <text class="dia-t" x="12" y="315" font-size="11.5" fill="var(--wb-sub,#586878)">（T = 1，自适应）</text>
+  <rect x="150" y="292" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="210" y="292" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="270" y="292" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="330" y="292" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="390" y="292" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="450" y="292" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="510" y="292" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="570" y="292" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <text class="dia-t" x="646" y="306" font-size="11.5" fill="var(--wb-orange-ink,#944618)">6 个</text>
+  <text class="dia-t" x="12" y="343" font-size="11.5" fill="var(--wb-ink,#344453)">④ 先降温 T=0.3</text>
+  <text class="dia-t" x="12" y="359" font-size="11.5" fill="var(--wb-sub,#586878)">再 top_p = 0.9</text>
+  <rect x="150" y="336" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="210" y="336" width="44" height="20" rx="4" fill="var(--wb-orange-ink,#944618)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.2" />
+  <rect x="270" y="336" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="330" y="336" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="390" y="336" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="450" y="336" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="510" y="336" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <rect x="570" y="336" width="44" height="20" rx="4" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.1" />
+  <text class="dia-t" x="646" y="350" font-size="11.5" fill="var(--wb-orange-ink,#944618)">2 个</text>
+</svg>
+
+<figcaption>同一个分布，四种解法留下的候选集完全不同。top_k 是固定数量（不看分布形状），top_p 是自适应的。而温度先改分布、截断再切——降温到 T=0.3 后，同样一个 top_p=0.9 只剩 2 个候选（因为「天气」的概率约为 0.89（按本图分布计算））。</figcaption></figure>
+
+
+
+
+
+
+
+<p>top_p=1.0 表示不做核截断；0.9 会缩小候选集，但不保证事实正确、JSON 合法或安全。应按任务比较，且核对服务的实际处理顺序。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">想再深一层，去哪一套</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">去哪</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">06 · 推理优化</th><td>同样是 decode 那一步，那一章管的是怎么让它更快，这一章管选哪个词。两件事，两套参数</td></tr><tr><th scope="row">AI全栈 05 · 流式输出</th><td>流式输出里一个字一个字往外吐 —— 生成单位是 token，不一定是一个字；流式分块也可能包含多个 token</td></tr><tr><th scope="row">强化学习基础 12 · RLHF全流程</th><td>为什么「高概率 ≠ 好文本」：对齐那一步改的正是模型对「什么算好」的分布</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">✅ 检查点</h2>
+  <p>1. 一步 decode 里的四个动作按什么顺序发生？为什么说 temperature 和 top_p 不是独立的两个旋钮？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. Beam Search 适合什么任务？开放式生成为什么不用它（至少说出两条）？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. top-p 比 top-k 好在哪？top_p = 1.0 意味着什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. ① 吐 logits（不是概率）→ ② 温度缩放 → ③ top_k/top_p 截断 → ④ softmax 归一化后抽签。不独立是因为温度先改分布形状、截断再在改过的分布上切：降温到 0.3 后，同样的 top_p=0.9 从 6 个候选缩到 2 个。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. Beam search 近似搜索高概率序列，常用于受约束的生成任务；开放生成可能缺少多样性或出现退化。翻译也不是唯一解，缓存成本也不固定为 k 倍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. top-k 固定候选数量，top-p 根据累计概率选择最小集合（达到阈值即可）。top_p=1 不做核截断；任何阈值都不是正确性保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">本节回顾</h2>
+  <p>读到这里，你已经知道那几个参数各自在分布上做了什么手脚 —— 这足够让你看懂 API 文档里的 temperature / top_p / top_k 分别是什么。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>什么时候看下一页：</strong>你已经知道它们是什么，但不知道该配成多少；或者线上出现了复读、JSON 偶尔打不开、同样输入两次结果不一样。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>走神救援</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先记住这几件事</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型输出的是候选分数，解码策略决定怎样从中选出下一个 token。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>温度改变分布的尖锐程度，top-k 与 top-p 限制候选集合。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>贪心、束搜索与采样的目标不同，用真实输出比较稳定性、多样性和成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 06c-解码参数怎么调.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>原始资料：</strong>Transformers Generation · Neural Text Degeneration · PagedAttention（核对：2026-10-18；外链仅供追溯，正文可离线阅读）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06d-降延迟与三个指标.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06d</span>
+          <span class="chapter-card-title">降延迟，以及三个指标怎么权衡</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06c-解码参数怎么调.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06c</span>
+          <span class="chapter-card-title">解码参数怎么调，出问题怎么查</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

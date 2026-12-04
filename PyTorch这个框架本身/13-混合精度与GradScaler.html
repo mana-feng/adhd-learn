@@ -1,0 +1,876 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>13 · 混合精度与 GradScaler · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="13-混合精度与GradScaler.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">13 · 混合精度与 GradScaler</span>
+  <span class="prevnext"><a href="12-CUDA异步与显存分配器.html" aria-label="上一页">←</a>
+  <a href="14-Hooks与函数式变换.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 13</p>
+  <h1 id="page-title">13 · 混合精度与 GradScaler</h1>
+  <p class="question">让部分运算用低精度时，怎样避免很小的梯度丢失？</p>
+  
+  <p class="one-line"><strong>一句话：</strong><code>autocast</code> 按设备与算子选精度；遇到 FP16 小梯度，可先缩放损失，更新前再除回并检查。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>判断一个小量是否舍入到零，排对反缩放、裁剪和更新的顺序。</p>
+  <p class="prereq"><strong>先修：</strong>知道 loss 的反向会产生梯度，<a href="11-优化器与梯度工程.html#accumulate">优化器用梯度更新参数</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#precision">1. FP16 在零附近能存下什么？</a><a href="#scaler">2. 放大后为什么还能除回来？</a><a href="#code">3. 只看一次更新的 AMP 边界</a><a href="#check">✅ 检查点</a><a href="#review">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 279" role="img" aria-label="自动混合精度选算子精度，缩放保护小梯度" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 271 Q330 275 7 271 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q164.73 -4 323 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">自动混合精度选算子精度，缩放保护小梯度</text>
+<path d="M32 67 Q110.667 64 189.333 67 Q194.333 66 193.333 72 L193.333 95 Q194.333 101 188.333 100 Q110.667 103 33 100 Q27 101 28 95 L28 72 Q27 66 32 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">设备与算子</text>
+<path d="M197.333 84 Q206.333 82 213.333 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 67 Q300 64 378.667 67 Q383.667 66 382.667 72 L382.667 95 Q383.667 101 377.667 100 Q300 103 222.333 100 Q216.333 101 217.333 95 L217.333 72 Q216.333 66 221.333 67 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">autocast 规则</text>
+<path d="M386.667 84 Q395.667 82 402.667 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 67 Q489.333 64 568 67 Q573 66 572 72 L572 95 Q573 101 567 100 Q489.333 103 411.667 100 Q405.667 101 406.667 95 L406.667 72 Q405.667 66 410.667 67 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">选择执行精度</text>
+<path d="M32 120 Q159.5 117 287 120 Q292 119 291 125 L291 215 Q292 221 286 220 Q159.5 223 33 220 Q27 221 28 215 L28 125 Q27 119 32 120 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">直接落到 FP16</text>
+<text x="38" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">最小正次正规数为 2⁻²⁴</text>
+<text x="38" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">1e−8 舍入到 0</text>
+<path d="M313 120 Q440.5 117 568 120 Q573 119 572 125 L572 215 Q573 221 567 220 Q440.5 223 314 220 Q308 221 309 215 L309 125 Q308 119 313 120 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">先乘缩放倍数</text>
+<text x="319" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">S = 65536</text>
+<text x="319" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">1e−8 × S = 0.00065536</text>
+<text x="319" y="202" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">进入 FP16 正规范围</text>
+<text x="27" y="249" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">这里只画格式舍入；真实算子是否保留次正规数与硬件路径相关。</text>
+</g>
+</svg>
+<figcaption>先看自动选精度，再看 FP16 靠近零的可表示值，最后跟踪梯度缩放的位置。依据：<a href="https://docs.pytorch.org/docs/stable/amp.html" target="_blank" rel="noopener">PyTorch AMP</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="precision">1. FP16 在零附近能存下什么？</h2>
+  <p>二进制 FP16 按最近值舍入时，<code>10⁻⁸</code> 小于最小正数的一半，会变成零。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>小于最小正规数，不一定立刻变成零。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>自动混合精度（automatic mixed precision，AMP）让有些运算用低精度，有些保留较高精度。PyTorch 的 <code>autocast</code> 按设备、算子和输入应用规则：例如 CUDA 上符合条件的矩阵乘法可走 FP16，<code>softmax</code> 在被自动转换的算子中通常使用 FP32；并不是把整个模型调用 <code>.half()</code>。前向和损失可以包在 <code>autocast</code> 中，通常不在它里面跑反向。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>FP16 的 binary16 格式有 5 位指数、10 位小数，最小正规指数是 <code>−14</code>。正规数有隐含的前导 <code>1</code>，所以最小正规数是 <code>2⁻¹⁴ ≈ 6.10×10⁻⁵</code>。在指数更小的区域，次正规数把前导 <code>1</code> 改成 <code>0</code>，但仍按 <code>2⁻¹⁴</code> 缩放小数部分；最小正间距因此为 <code>2⁻¹⁴ × 2⁻¹⁰ = 2⁻²⁴ ≈ 5.96×10⁻⁸</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><code>10⁻⁸ &lt; 2⁻²⁵ ≈ 2.98×10⁻⁸</code>，离零更近；<code>10⁻⁶</code> 则可舍入到约 <code>1.01328×10⁻⁶</code> 的次正规数，不是零。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里讲的是存入 binary16 时的数学舍入模型，不承诺所有 GPU kernel 都保留次正规数。依据：<a href="https://docs.pytorch.org/docs/stable/amp.html#autocast-op-reference" target="_blank" rel="noopener">PyTorch AMP 算子规则</a>、<a href="https://docs.python.org/3/library/struct.html#format-characters" target="_blank" rel="noopener">Python <code>struct</code> 的 binary16 格式</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="scaler">2. 放大后为什么还能除回来？</h2>
+  <p>损失乘上常数，梯度也乘同一常数；要在梯度已经舍入成零之前放大，最后再把梯度除回。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>不能对已按低精度舍入成零的梯度补乘；也不能直接裁剪还放大着的梯度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>梯度缩放器（gradient scaler，<code>GradScaler</code>）令当前更新的损失 <code>L</code> 乘正倍数 <code>S</code>。对参数 <code>w</code> 求导时，<code>S</code> 不随 <code>w</code> 变，好比平方损失前的常数可以提到求导外；设原梯度为 <code>g</code>，在精确算术下：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>g</mi><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">c</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">d</mi></mrow></msub><mo>=</mo><mfrac><mrow><mi mathvariant="normal">∂</mi><mo stretchy="false">(</mo><mi>S</mi><mi>L</mi><mo stretchy="false">)</mo></mrow><mrow><mi mathvariant="normal">∂</mi><mi>w</mi></mrow></mfrac><mo>=</mo><mi>S</mi><mi>g</mi><mo separator="true">,</mo><mspace width="2em"/><mi>g</mi><mo>=</mo><mfrac><msub><mi>g</mi><mrow><mi mathvariant="normal">s</mi><mi mathvariant="normal">c</mi><mi mathvariant="normal">a</mi><mi mathvariant="normal">l</mi><mi mathvariant="normal">e</mi><mi mathvariant="normal">d</mi></mrow></msub><mi>S</mi></mfrac></mrow><annotation encoding="application/x-tex">g_{\mathrm{scaled}}=\frac{\partial(SL)}{\partial w}=Sg,\qquad g=\frac{g_{\mathrm{scaled}}}{S}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">scaled</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.113em;vertical-align:-0.686em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.427em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord" style="margin-right:0.05556em;">∂</span><span class="mord mathnormal" style="margin-right:0.02691em;">w</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord" style="margin-right:0.05556em;">∂</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span><span class="mord mathnormal">L</span><span class="mclose">)</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8778em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mpunct">,</span><span class="mspace" style="margin-right:2em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.7936em;vertical-align:-0.686em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.1076em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05764em;">S</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">scaled</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>演示：</strong>取 <code>S=65 536</code>、<code>g=10⁻⁸</code>。先乘得 <code>0.00065536</code>，假定中间存为 binary16，按最近值舍入到约 <code>0.0006551743</code>；再用较高精度除以 <code>65 536</code> 得约 <code>9.99717×10⁻⁹</code>。保住了非零信号，但不等于消掉所有舍入误差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 231" role="img" aria-label="有非有限梯度时，不执行这次参数更新" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 223 Q330 227 7 223 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q147.39 -4 289 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">有非有限梯度时，不执行这次参数更新</text>
+<path d="M32 67 Q110.667 64 189.333 67 Q194.333 66 193.333 72 L193.333 95 Q194.333 101 188.333 100 Q110.667 103 33 100 Q27 101 28 95 L28 72 Q27 66 32 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">缩放 loss 后反向</text>
+<path d="M197.333 84 Q206.333 82 213.333 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 67 Q300 64 378.667 67 Q383.667 66 382.667 72 L382.667 95 Q383.667 101 377.667 100 Q300 103 222.333 100 Q216.333 101 217.333 95 L217.333 72 Q216.333 66 221.333 67 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">反缩放梯度</text>
+<path d="M386.667 84 Q395.667 82 402.667 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 67 Q489.333 64 568 67 Q573 66 572 72 L572 95 Q573 101 567 100 Q489.333 103 411.667 100 Q405.667 101 406.667 95 L406.667 72 Q405.667 66 410.667 67 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">需要才裁剪</text>
+<path d="M32 120 Q159.5 117 287 120 Q292 119 291 125 L291 195 Q292 201 286 200 Q159.5 203 33 200 Q27 201 28 195 L28 125 Q27 119 32 120 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">梯度有限</text>
+<text x="38" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">执行 optimizer.step()</text>
+<text x="38" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">再更新缩放倍数</text>
+<path d="M313 120 Q440.5 117 568 120 Q573 119 572 125 L572 195 Q573 201 567 200 Q440.5 203 314 200 Q308 201 309 195 L309 125 Q308 119 313 120 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">发现 inf / NaN</text>
+<text x="319" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">跳过 optimizer.step()</text>
+<text x="319" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">示例 S：65536 → 32768</text>
+</g>
+</svg>
+<figcaption>先沿正常路径找反缩放，再看出现非有限梯度时走哪条路径。依据：<a href="https://docs.pytorch.org/docs/stable/notes/amp_examples.html" target="_blank" rel="noopener">PyTorch AMP 示例</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>因放大过头也可能溢出，<code>scaler.step(optimizer)</code> 在发现无穷或 NaN 梯度时跳过本次参数更新。<code>scaler.update()</code> 随后调整倍数：例如退避乘数设为 <code>0.5</code>，<code>65 536 × 0.5 = 32 768</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">情况</th><th scope="col">顺序变化</th></tr></thead>
+  <tbody><tr><th scope="row">不裁剪</th><td><code>scaler.step</code> 会在必要时先反缩放</td></tr><tr><th scope="row">需要裁剪</th><td><code>unscale_</code> → 裁剪 → <code>step</code> → <code>update</code></td></tr><tr><th scope="row">累积小批</th><td>同一更新窗口保持 <code>S</code> 不变；累积完成才反缩放、更新</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="code">3. 只看一次更新的 AMP 边界</h2>
+  <p>示例里前向用 <code>autocast</code>，反向在它之外；手动反缩放后，<code>scaler.step</code> 不会再次除一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span class="k">if</span><span class="k"> not</span><span> torch.cuda.is_available():</span>
+<span class="k">    raise</span><span class="nb"> RuntimeError</span><span>(</span><span class="s2">"This example requires CUDA"</span><span>)</span>
+<span>model = torch.nn.Linear(</span><span class="mi">2</span><span>, </span><span class="mi">1</span><span>, bias=</span><span class="k">False</span><span>, device=</span><span class="s2">"cuda"</span><span>)</span>
+<span>opt = torch.optim.SGD(model.parameters(), lr=</span><span class="mi">0.1</span><span>)</span>
+<span>scaler = torch.amp.GradScaler(</span><span class="s2">"cuda"</span><span>)</span>
+<span>x = torch.ones((</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>), device=</span><span class="s2">"cuda"</span><span>)</span>
+<span>opt.zero_grad(set_to_none=</span><span class="k">True</span><span>)</span>
+<span class="k">with</span><span> torch.autocast(</span><span class="s2">"cuda"</span><span>, dtype=torch.float16):</span>
+<span>    loss = model(x).float().square().mean()</span>
+<span>scaler.scale(loss).backward()</span>
+<span>scaler.unscale_(opt)</span>
+<span>torch.nn.utils.clip_grad_norm_(model.parameters(), </span><span class="mi">1.0</span><span>)</span>
+<span>scaler.step(opt)</span>
+<span>scaler.update()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><code>Linear</code> 仅用于产生一份合成输入上的梯度；不是训练效果实验。依赖 CUDA 版 PyTorch 和可用 GPU，仅做语法核验，未实跑。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="check">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">计算</span>1. 按最近值舍入，<code>4×10⁻⁸</code> 更接近零还是 binary16 的最小正数？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>到零的距离为 <code>4×10⁻⁸</code>，到最小正数的距离约为 <code>(5.96−4)×10⁻⁸=1.96×10⁻⁸</code>，所以舍入到最小正数。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">计算</span>2. 用 <code>S=1024</code> 放大 <code>g=2⁻¹⁶</code>。若计算无舍入误差，放大后、除回后各是多少？<code>S</code> 溢出退避乘 <code>0.5</code> 又是多少？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p><code>1024=2¹⁰</code>，乘得 <code>2⁻⁶=1/64</code>，除回得到 <code>2⁻¹⁶=1/65 536</code>。退避后 <code>1024×0.5=512</code>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">复习</span>3. 先裁剪两个小批梯度，再求和，是否总等于先求和再裁剪？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>不总等价。阈值 2 时，标量梯度分别为 4 和 −2，先裁剪再加约为 0；先加得到 2，再裁剪仍约为 2。回看 <a href="11-优化器与梯度工程.html#accumulate">11 · 累积和裁剪</a>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-4">
+  <p class="ml-q-stem" id="mlq-4"><span class="ml-q-tag">总结</span>4. 用一两句话区分 autocast 和 GradScaler 各管什么。</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>参考：autocast 根据设备与算子选择运算精度；GradScaler 在反向前放大损失，更新前恢复梯度大小并在非有限梯度时跳步。要点：算子精度和更新安全是两条不同的控制线。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="review">本节回顾</h2>
+  <p>出现小量下溢时，先找量在哪一步存成了什么精度；缩放不能修复前向已丢失的信息。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一章直接观察反向发生了什么、怎样从整体梯度拆回样本：<a href="14-Hooks与函数式变换.html">14 · Hooks 与函数式变换</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="12-CUDA异步与显存分配器.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12</span>
+          <span class="chapter-card-title">CUDA 异步与显存分配器</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="14-Hooks与函数式变换.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">14</span>
+          <span class="chapter-card-title">Hooks 与函数式变换</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+
+
+<script src="../assets/analytics.js"></script>
+</body></html>

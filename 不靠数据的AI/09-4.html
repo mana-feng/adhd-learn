@@ -1,0 +1,1411 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-4 · VFH 保留方向信息；地图已知时的 Voronoi 与 Delaunay · 不靠数据的AI</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="不靠数据的AI" data-progress-key="gofai-progress" data-progress-file="09-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-4 · VFH 保留方向信息；地图已知时的 Voronoi 与 Delaunay</span>
+  <span class="prevnext"><a href="09-3.html" aria-label="上一页">←</a>
+  <a href="09-5.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">不靠数据的AI · 09-4</p>
+  <h1 id="page-title">09-4 · VFH 保留方向信息；地图已知时的 Voronoi 与 Delaunay</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>势场把所有障碍的影响合成一个方向，VFH 先保留各个方向的拥挤程度，在低于阈值的「谷」里选方向，但低谷只是候选，不是碰撞安全证明。地图已知时，可以从障碍之间的几何关系提取稀疏路网：沿 Voronoi 边走，到两个最近障碍等距，通常能留出净空，但净空沿边会变，还要剪掉过窄的连接。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 VFH 和把排斥向量加成合力的关键差别在哪一步；说出低谷为什么还不能直接用；说出 Delaunay 怎样连边、沿 Voronoi 边走在几何上意味着什么，以及把几何骨架变成可用路线还要做什么。</p>
+  <p class="prereq"><strong>先修：</strong>09-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. VFH：不要把方向信息加没了</a><a href="#s2">2. 地图已知时：Voronoi 与 Delaunay</a><a href="#s3">3. Delaunay 不是「先连最短的边」</a><a href="#s4">4. Voronoi：读懂「等距」，不要读成「处处最远」</a><a href="#s5">5. 把几何骨架变成可用路线</a><a href="#s6">回顾与衔接</a><a href="#_12">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把 Voronoi 读成「处处离障碍最远」。它只保证到两个最近障碍等距，净空大小沿边会变（第 4 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. VFH：不要把方向信息加没了</h2>
+  <p>势场把障碍影响合成一个方向；VFH 先保留各个方向的拥挤程度，再挑方向。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>VFH 是 Vector Field Histogram，向量场直方图。下面是它的阅读顺序，不是可以直接替代全部控制细节的伪代码。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 更新二维直方图栅格。累积“某个位置可能有障碍”的证据。原始方法用确定度数值（certainty value，表示障碍存在的证据强度）和简化更新，不能把它直接等同于完整贝叶斯概率占据图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 转成以机器人为中心的极坐标直方图。横向依次看方向角，竖向数值表示该方向的障碍密度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 寻找候选谷。连续一片低于阈值的方向构成一个谷；它保留了可能有通道的方向信息。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 在谷内选方向并控制速度。通常偏向目标方向，同时考虑谷宽、选择稳定性与实际可通行余量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>可以把三个方向的密度想成左边高、中间低、右边高：中间可能存在缝隙。一个合力向量不再保留这种三方向分布；直方图仍能区分它们。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 632 352" role="img" aria-labelledby="motion-vfh-title motion-vfh-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<title id="motion-vfh-title">VFH 方向密度示意：中间低谷保留候选方向</title>
+<desc id="motion-vfh-desc">方向从负60度到正60度，示意密度依次为8、6、2、1、2、7、8。阈值为3，负20度到正20度连续低于阈值，构成一个候选谷。数值仅用于解释读法，不是机器人实测。</desc>
+<path aria-hidden="true" d="M2 3 Q297.6 -2 618 3 L617 337 Q341 342 2 337 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<g font-family="sans-serif" fill="var(--wb-ink,#344453)">
+<text x="300" y="24" text-anchor="middle" font-size="17" font-weight="700">保留每个方向的信息，才能看见中间的低谷</text>
+<text x="64" y="52" font-size="13">障碍密度（示意单位）</text>
+<path d="M64 62V240H532" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" />
+<g fill="var(--wb-orange-ink,#944618)">
+<rect x="90" y="80" width="38" height="160" rx="3" />
+<rect x="150" y="120" width="38" height="120" rx="3" />
+<rect x="390" y="100" width="38" height="140" rx="3" />
+<rect x="450" y="80" width="38" height="160" rx="3" />
+</g>
+<g fill="var(--wb-green-ink,#175c48)">
+<rect x="210" y="200" width="38" height="40" rx="3" />
+<rect x="270" y="220" width="38" height="20" rx="3" />
+<rect x="330" y="200" width="38" height="40" rx="3" />
+</g>
+<path d="M64 180H532" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.5" stroke-dasharray="5 5" />
+<text x="520" y="172" text-anchor="end" font-size="13">阈值 3</text>
+<g text-anchor="middle" font-size="14">
+<text x="109" y="260">−60°</text><text x="169" y="260">−40°</text>
+<text x="229" y="260">−20°</text><text x="289" y="260">0°</text>
+<text x="349" y="260">20°</text><text x="409" y="260">40°</text>
+<text x="469" y="260">60°</text>
+<text x="109" y="73">8</text><text x="169" y="113">6</text>
+<text x="229" y="193">2</text><text x="289" y="213">1</text>
+<text x="349" y="193">2</text><text x="409" y="93">7</text><text x="469" y="73">8</text>
+<text x="300" y="285">方向角；0° 是这里选定的前方</text>
+<text x="300" y="310" fill="var(--wb-green-ink,#175c48)" font-weight="700">绿色连续低于阈值：先作为候选谷，再判断能不能走</text>
+</g>
+</g>
+</svg>
+
+<figcaption>先看低于虚线的三根柱：中间的方向信息被保留下来。这是解释读法的七扇区小例子，不是 VFH 原论文参数或实机测量；扇区选取还需后续规则。</figcaption></figure>
+
+
+
+
+
+
+
+<p>但“低谷”只是当前模型中的候选，不是碰撞安全证明。窄谷可能容不下机器人，未知障碍也可能在下一次观测出现。原始论文还区分宽谷、窄谷以及具体扇区和速度的选取。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">比较项</th><th scope="col">占据栅格 + A*</th><th scope="col">本节的简单势场</th><th scope="col">VFH</th></tr></thead>
+  <tbody><tr><th scope="row">地图范围</th><td>可用局部或全局图；保证只覆盖当前建图范围</td><td>可用邻近障碍信息</td><td>累积局部栅格信息用于当前决策</td></tr><tr><th scope="row">有路必到吗</th><td>正确实现可穷尽有限图，但连续场地另说</td><td>不保证</td><td>一般不保证到达全局目标</td></tr><tr><th scope="row">保留的信息</th><td>格子层面的空间与邻接关系，并非连续世界全部细节</td><td>最终移动指令是一个合力向量</td><td>用方向密度分布来选局部方向</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>VFH 针对势场压缩方向信息的部分缺点作了改进；不能脱离地图、速度和评价指标，断言它对所有场景都“明显更稳”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 地图已知时：Voronoi 与 Delaunay</h2>
+  <p>除了铺满小格子，也可以用障碍之间的几何关系，提取一张更稀疏的路线图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里先看静态、已建模的平面环境。地图可以来自外部相机，也可以来自预先测绘；几何方法不以安装哪一种相机为前提。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. Delaunay 不是「先连最短的边」</h2>
+  <p>对普通平面点集，Delaunay 三角剖分要求：每个三角形的外接圆内部，不包含其他输入点。外接圆就是经过三个顶点的圆。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在没有退化情况时，这种剖分与点集的 Voronoi 图互为对偶：两个点的 Voronoi 区域共享一条边时，这两个点之间对应一条 Delaunay 边。四点共圆时可能有不唯一的合法选择。CGAL 的官方定义以空圆条件为准。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么不按长度从短到长加边，只避开交叉？看一个整数例子：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">按凸四边形顺序排列的点</th><th scope="col">坐标</th></tr></thead>
+  <tbody><tr><th scope="row">A</th><td>(0,0)</td></tr><tr><th scope="row">B</th><td>(3,3)</td></tr><tr><th scope="row">C</th><td>(1,3)</td></tr><tr><th scope="row">D</th><td>(0,1)</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 902 492" role="img" aria-labelledby="motion-delaunay-compare-title motion-delaunay-compare-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<title id="motion-delaunay-compare-title">短对角线不一定符合 Delaunay：同一四点的两种剖分</title>
+<desc id="motion-delaunay-compare-desc">两栏使用相同尺度。四点为 A零零、B三三、C一三、D零一，不是矩形。左栏选 AC，长根号10；ABC外接圆的圆心O为二一，D落在圆内，所以不合格。右栏选更长的BD，长根号13；ABD和BCD都满足空圆条件，因此合格。右栏不画两个圆，以免遮挡四点和对角线。</desc>
+<path aria-hidden="true" d="M2 3 Q427.2 -2 888 3 L887 477 Q489.5 482 2 477 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<g font-family="sans-serif" fill="var(--wb-ink,#344453)">
+<text x="220" y="30" text-anchor="middle" font-size="22" font-weight="700">AC 短一些，但不合格</text>
+<text x="650" y="30" text-anchor="middle" font-size="22" font-weight="700">BD 更长，却合格</text>
+<text x="220" y="58" text-anchor="middle" font-size="17">AC = √10 ≈ 3.16</text>
+<text x="650" y="58" text-anchor="middle" font-size="17">BD = √13 ≈ 3.61</text>
+
+<rect x="20" y="78" width="400" height="362" rx="14" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="450" y="78" width="400" height="362" rx="14" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+
+
+<polygon points="100,330 295,135 165,135" fill="var(--wb-orange,#ffedd5)" />
+<circle cx="230" cy="265" r="145.34441853748632" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" stroke-dasharray="6 5" />
+<path d="M100 330L295 135L165 135L100 265Z" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.5" />
+<line x1="100" y1="330" x2="165" y2="135" stroke="var(--wb-pink-ink,#8f2d56)" stroke-width="4" />
+<g fill="var(--wb-ink,#344453)">
+<circle cx="100" cy="330" r="5" /><circle cx="295" cy="135" r="5" /><circle cx="165" cy="135" r="5" />
+<circle cx="230" cy="265" r="3" />
+</g>
+<circle cx="100" cy="265" r="7" fill="var(--wb-pink-ink,#8f2d56)" />
+<g font-size="17">
+<text x="35" y="357">A (0,0)</text><text x="299" y="128">B (3,3)</text>
+<text x="130" y="112">C (1,3)</text><text x="29" y="249">D (0,1)</text>
+<text x="237" y="284">O (2,1)</text>
+</g>
+<text x="176" y="336" font-size="19" font-weight="700" fill="var(--wb-pink-ink,#8f2d56)">D 在圆内</text>
+<text x="245" y="100" font-size="16" fill="var(--wb-orange-ink,#944618)">ABC 外接圆</text>
+<text x="220" y="429" text-anchor="middle" font-size="16">OD² = 4，小于半径平方 5</text>
+
+<polygon points="530,330 725,135 530,265" fill="var(--wb-orange,#ffedd5)" />
+<polygon points="725,135 595,135 530,265" fill="var(--wb-yellow,#fef3c7)" />
+<path d="M530 330L725 135L595 135L530 265Z" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.5" />
+<line x1="725" y1="135" x2="530" y2="265" stroke="var(--wb-green-ink,#175c48)" stroke-width="4" />
+<g fill="var(--wb-ink,#344453)">
+<circle cx="530" cy="330" r="5" /><circle cx="725" cy="135" r="5" />
+<circle cx="595" cy="135" r="5" /><circle cx="530" cy="265" r="5" />
+</g>
+<g font-size="17">
+<text x="465" y="357">A (0,0)</text><text x="729" y="128">B (3,3)</text>
+<text x="560" y="112">C (1,3)</text><text x="459" y="249">D (0,1)</text>
+</g>
+<text x="640" y="245" font-size="21" font-weight="700" fill="var(--wb-green-ink,#175c48)">选择 BD</text>
+<text x="650" y="398" text-anchor="middle" font-size="16">ABD、BCD 两个三角形</text>
+<text x="650" y="425" text-anchor="middle" font-size="16">各自的外接圆内都没有第四点</text>
+</g>
+</svg>
+
+<figcaption>先看左边红色 D：它落在 ABC 的外接圆内，所以较短的 AC 不合格；右边换成较长的 BD，两侧三角形才都满足空圆条件（两栏四点坐标与比例相同）。</figcaption></figure>
+
+
+
+
+
+
+
+<p>AC 长 √10，比 BD 的 √13 短，所以短边贪心会先选 AC。但 ABC 外接圆的圆心为 (2,1)，半径平方为 5；D 到圆心的距离平方为 4，落在圆内。AC 不满足 Delaunay 条件，正确的对角线是 BD。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>点集三角剖分覆盖的是点集的凸包，不能自动当作“已经避开所有障碍的自由空间”。真实障碍有边界，机器人也有宽度，需要约束建模、净空与碰撞检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. Voronoi：读懂「等距」，不要读成「处处最远」</h2>
+  <p>普通点集 Voronoi 边上的点，到相邻的两个最近输入点等距。机器人规划的广义版本则要看距障碍边界的距离，还可能包含场地边界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 632 372" role="img" aria-label="三个点障碍的Voronoi示意：三条等距边交汇，粗线显示骨架中的一段路线；等距不表示每个位置都达到全场最大净空" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1"><path aria-hidden="true" d="M2 3 Q297.6 -2 618 3 L617 357 Q341 362 2 357 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="300" y="20" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">Voronoi 边 = 到两个最近障碍等距的点</text><polyline points="164,84 300,230 439,100" fill="none" stroke="var(--wb-orange,#ffedd5)" stroke-width="10" stroke-linejoin="round" /><line x1="300" y1="230" x2="164" y2="84" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" /><line x1="300" y1="230" x2="439" y2="100" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" /><line x1="300" y1="230" x2="296" y2="285" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" /><circle cx="150" cy="220" r="16" fill="var(--wb-pink-ink,#8f2d56)" /><circle cx="300" cy="80" r="16" fill="var(--wb-pink-ink,#8f2d56)" /><circle cx="450" cy="240" r="16" fill="var(--wb-pink-ink,#8f2d56)" /><circle cx="300" cy="230" r="5" fill="var(--wb-orange-ink,#944618)" /><text x="150" y="254" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)">障碍 A</text><text x="300" y="52" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)">障碍 B</text><text x="450" y="274" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)">障碍 C</text><text x="250" y="250" font-size="11.5" text-anchor="end" fill="var(--wb-orange-ink,#944618)">三条边的交点</text><text x="300" y="318" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)">粗线：沿等距骨架走；仍需检查净空与可通行性</text></svg>
+
+<figcaption>看三条细线：它们是两两中垂线的相应部分，交点到三点近似等距。圆形符号标记点障碍；真实障碍的大小、形状以及场地边界需要另行建模。</figcaption></figure>
+
+
+
+
+
+
+
+<p>这张骨架能帮助路线留在障碍之间较宽敞的位置，给定位误差留余量，但净空沿骨架也会变化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如，障碍点 (−1,0)、(1,0) 的 Voronoi 边是竖直中线。线上 (0,0)、(0,1)、(0,2) 都等距，最近障碍距离却分别为 1、√2、√5。不能把等距换成“每一步都是整个场地里最安全的位置”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 把几何骨架变成可用路线</h2>
+  <p>1. 根据障碍与场地边界建立适合当前模型的几何表示。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 结合机器人外形，剪掉净空不足或存在碰撞的连接。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 把起点、目标接入路线图，接入段也要检查碰撞。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 在剩下的图上用正确的代价与启发式搜索。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 转成可执行轨迹后，再核对碰撞和运动约束。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Delaunay 中连接障碍的边可以描述“障碍之间哪一道间隙允许通过”；它本身不是让机器人沿着边穿进障碍的行驶命令。不要把这种间隙图与 Voronoi 骨架路线当成同一张图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>稀疏骨架有时比细栅格小很多，但规模由地图决定。旧的“几万个节点变成几十条边、少三个数量级”只有在给出具体地图和计数方式时才能核验，不是普遍保证；节点数和边数也应分别比较。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">回顾与衔接</h2>
+  <p>VFH 保留方向分布，Voronoi 提供等距骨架；两者都不能跳过安全与模型检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-5 讲为什么最短的路不等于最快的路：路径和轨迹的区别。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_12">✅ 检查点</h2>
+  <p>1. VFH 与把排斥向量加成一个合力，关键差别在哪一步？为什么看见低谷还不等于保证能到目标？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 沿 Voronoi 边走，在几何上意味着什么？为什么通常有利于留出净空，但不等于处处净空最大？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 势场最终压缩为一个向量，VFH 在方向选择前保留极坐标障碍密度分布。低谷提供候选方向，却未自动解决机器人尺寸、未知障碍、速度限制与全局死胡同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 到两个最近障碍等距，适合构造障碍间的骨架路线；真实规划要量到障碍边界。净空沿边可能变化，还需剪除过窄连接并检查起终点接入，不是全场最大净空定理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-3</span>
+          <span class="chapter-card-title">势场的风险：局部极小、鞍点与 1337 步停住</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-5.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-5</span>
+          <span class="chapter-card-title">最短的路不等于最快的路：路径与轨迹</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

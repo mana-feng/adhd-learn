@@ -1,0 +1,1689 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07b-3 · 分片上传什么时候需要？上传的文件有哪三样不能信 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="07b-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">07b-3 · 分片上传什么时候需要？上传的文件有哪三样不能信</span>
+  <span class="prevnext"><a href="07b-2.html" aria-label="上一页">←</a>
+  <a href="07b-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 07b-3</p>
+  <h1 id="page-title">07b-3 · 分片上传什么时候需要？上传的文件有哪三样不能信</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>单个文件几百 MB 以上才值得上分片和断点续传，用了就要配生命周期规则清理没完成的分片。安全上有三条：Content-Type 和扩展名都是用户输入，要读 magic bytes；用户的文件名不能当路径，存储键由你生成；上传是那条注入链的入口，净化在第 10 章。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>判断一个上传场景该不该用分片；说出为什么 Content-Type 和扩展名不能信、magic bytes 能确认什么；写出处理用户文件名的正确做法；说出上传和第 10 章那条攻击链的关系。</p>
+  <p class="prereq"><strong>先修：</strong>07b-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 大文件分片与断点续传：什么时候需要</a><a href="#s2">2. 安全：三样不能信的东西</a><a href="#s3">回顾与衔接</a><a href="#_12">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>用过滤 ../ 来防路径穿越。正确做法是根本不拿用户的字符串当路径，键由你生成，穿越是被消除而不是被过滤（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 大文件分片与断点续传：什么时候需要</h2>
+  <p>这一节给判据，不教协议 —— 各家的分片接口长得不一样（查文档），但要不要用它是可以先想清楚的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>分片上传就三段：</strong>初始化 → 一片一片传（可并发）→ 告诉存储「拼起来」。断点续传是它的直接结果：已经传成功的片不用重传，客户端记住哪些片完成了就行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">该上分片的信号</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">单个文件到了几百 MB 以上</th><td>一次 PUT 失败的代价 = 整个文件重传</td></tr><tr><th scope="row">用户网络不稳（移动网络、跨境）</th><td>传到 90% 断了要从头来，用户会直接放弃</td></tr><tr><th scope="row">存储对单次上传有硬上限</th><td>各家都有一个「单次 PUT 最大值」，超了只能走分片</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>反过来更重要：</strong>几 MB 到几十 MB 的 PDF 和图片，不要上分片。它带来三样东西：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 三段式协议，客户端复杂度翻倍</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 每片的重试、并发数、顺序都要你自己管</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 没走到「拼起来」那一步的残片会一直留在存储里占着钱，而且在对象列表里看不见 —— 要专门配一条「N 天后清理未完成的分片上传」的生命周期规则。这条是最容易漏的一条，漏了就是一笔持续增长、没人知道来源的账。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据压成一句：</strong>先问「重传一次的代价能不能接受」，不能接受才上分片。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 安全：三样不能信的东西</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="1">① 客户端说的类型和扩展名，是用户输入，不是事实</h3>
+  <p>Content-Type 是请求头里的一个字符串，扩展名是文件名里的几个字符 —— 两个都由对方随手写。要判类型，得去读文件开头那几个字节（magic bytes）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span>MAGIC = [</span>
+<span>    (</span><span class="k">b</span><span class="s2">"%PDF-"</span><span>,             </span><span class="s2">"application/pdf"</span><span>),</span>
+<span>    (</span><span class="k">b</span><span class="s2">"\x89PNG\r\n\x1a\n"</span><span>, </span><span class="s2">"image/png"</span><span>),</span>
+<span>    (</span><span class="k">b</span><span class="s2">"\xff\xd8\xff"</span><span>,      </span><span class="s2">"image/jpeg"</span><span>),</span>
+<span>    (</span><span class="k">b</span><span class="s2">"GIF87a"</span><span>,            </span><span class="s2">"image/gif"</span><span>),</span>
+<span>    (</span><span class="k">b</span><span class="s2">"GIF89a"</span><span>,            </span><span class="s2">"image/gif"</span><span>),</span>
+<span>    (</span><span class="k">b</span><span class="s2">"PK\x03\x04"</span><span>,        </span><span class="s2">"application/zip"</span><span>),   </span><span class="c1"># ⚠️ docx/xlsx/pptx 全是这个头</span>
+<span>    (</span><span class="k">b</span><span class="s2">"MZ"</span><span>,                </span><span class="s2">"application/x-msdownload"</span><span>),</span>
+<span>]</span>
+
+<span>DOCX = </span><span class="s2">"application/vnd.openxmlformats-officedocument.wordprocessingml.document"</span>
+
+
+<span class="k">def</span><span class="nf"> sniff</span><span>(head: </span><span class="nb">bytes</span><span>) -> </span><span class="nb">str</span><span>:</span>
+<span class="k">    for</span><span> sig, mime </span><span class="k">in</span><span> MAGIC:            </span><span class="c1"># ⭐ 只看头几个字节：不看扩展名，也不看客户端说了什么</span>
+<span class="k">        if</span><span> head.startswith(sig):</span>
+<span class="k">            return</span><span> mime</span>
+<span class="k">    return</span><span class="s2"> "application/octet-stream"</span>
+
+
+<span class="k">def</span><span class="nf"> agrees</span><span>(claimed: </span><span class="nb">str</span><span>, real: </span><span class="nb">str</span><span>) -> </span><span class="nb">bool</span><span>:</span>
+<span class="k">    if</span><span> claimed == real:</span>
+<span class="k">        return</span><span class="k"> True</span>
+<span class="c1">    # ⚠️ docx/xlsx 本身就是 zip，magic bytes 只能确认"它是个 zip"，确认不到更细</span>
+<span class="k">    return</span><span> real == </span><span class="s2">"application/zip"</span><span class="k"> and</span><span> claimed == DOCX</span>
+
+
+<span>cases = [</span>
+<span>    (</span><span class="s2">"report.pdf"</span><span>, </span><span class="s2">"application/pdf"</span><span>, </span><span class="k">b</span><span class="s2">"%PDF-1.7\n%\xe2\xe3\xcf\xd3"</span><span>),</span>
+<span>    (</span><span class="s2">"avatar.png"</span><span>, </span><span class="s2">"image/png"</span><span>,       </span><span class="k">b</span><span class="s2">"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"</span><span>),</span>
+<span>    (</span><span class="s2">"photo.pdf"</span><span>,  </span><span class="s2">"application/pdf"</span><span>, </span><span class="k">b</span><span class="s2">"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"</span><span>),</span>
+<span>    (</span><span class="s2">"setup.pdf"</span><span>,  </span><span class="s2">"application/pdf"</span><span>, </span><span class="k">b</span><span class="s2">"MZ\x90\x00\x03\x00\x00\x00"</span><span>),</span>
+<span>    (</span><span class="s2">"note.pdf"</span><span>,   </span><span class="s2">"application/pdf"</span><span>, </span><span class="k">b</span><span class="s2">"hello, i am just text"</span><span>),</span>
+<span>    (</span><span class="s2">"data.docx"</span><span>,  DOCX,              </span><span class="k">b</span><span class="s2">"PK\x03\x04\x14\x00\x06\x00"</span><span>),</span>
+<span>]</span>
+
+<span class="k">for</span><span> name, claimed, head </span><span class="k">in</span><span> cases:</span>
+<span>    real = sniff(head)</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{name</span><span class="k">:11</span><span>}</span><span class="s2">客户端说=</span><span>{claimed[:</span><span class="mi">20</span><span>]</span><span class="k">:22</span><span>}</span><span class="s2">实读=</span><span>{real</span><span class="k">:26</span><span>}</span><span class="s2">"</span>
+<span class="k">          f</span><span class="s2">"</span><span>{</span><span class="s2">'一致'</span><span class="k"> if</span><span> agrees(claimed, real) </span><span class="k">else</span><span class="s2"> '⚠️ 对不上，拒'</span><span>}</span><span class="s2">"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">report.pdf 客户端说=application/pdf       实读=application/pdf           一致
+avatar.png 客户端说=image/png             实读=image/png                 一致
+photo.pdf  客户端说=application/pdf       实读=image/png                 ⚠️ 对不上，拒
+setup.pdf  客户端说=application/pdf       实读=application/x-msdownload  ⚠️ 对不上，拒
+note.pdf   客户端说=application/pdf       实读=application/octet-stream  ⚠️ 对不上，拒
+data.docx  客户端说=application/vnd.open  实读=application/zip           一致</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>setup.pdf 那一行是重点：</strong>一个 Windows 可执行文件改名叫 .pdf，扩展名和 Content-Type 都在骗你，头两个字节骗不了。但别把它当成「检测恶意」：data.docx 那一行说明 magic bytes 只能确认「它是个 zip」；而且类型对，不代表内容安全 —— 一个格式完全合法的 PDF 里照样能藏东西（就是下面第 ③ 条）。所以判据是「白名单 + 头字节复核」，不是「查杀」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="2">② 用户给的文件名，根本不该被当成路径</h3>
+  <p>经典的路径穿越是 ../../etc/passwd。很多人的第一反应是「那我把它洗干净」：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> os, re, unicodedata, uuid</span>
+
+
+<span class="k">def</span><span class="nf"> safe_display_name</span><span>(raw: </span><span class="nb">str</span><span>, fallback: </span><span class="nb">str</span><span> = </span><span class="s2">"file"</span><span>) -> </span><span class="nb">str</span><span>:</span>
+<span>    name = unicodedata.normalize(</span><span class="s2">"NFKC"</span><span>, raw)        </span><span class="c1"># ⭐ 先规范化，挡掉 Unicode 变体写法</span>
+<span>    name = name.replace(</span><span class="s2">"\x00"</span><span>, </span><span class="s2">""</span><span>)                  </span><span class="c1"># ⚠️ 空字节能在 C 层把路径截断</span>
+<span>    name = name.replace(</span><span class="s2">"\\"</span><span>, </span><span class="s2">"/"</span><span>).split(</span><span class="s2">"/"</span><span>)[-</span><span class="mi">1</span><span>]    </span><span class="c1"># ⭐ 只取最后一段，目录部分整段丢掉</span>
+<span>    name = re.sub(</span><span class="k">r</span><span class="s2">"[</span><span>^</span><span class="s2">A-Za-z0-9._\u4e00-\u9fff -]"</span><span>, </span><span class="s2">"_"</span><span>, name)</span>
+<span>    name = name.lstrip(</span><span class="s2">"."</span><span>)                          </span><span class="c1"># 防 ".." 和以点开头的隐藏文件</span>
+<span class="k">    return</span><span> name[:</span><span class="mi">120</span><span>] </span><span class="k">or</span><span> fallback</span>
+
+
+<span class="k">def</span><span class="nf"> object_key</span><span>(user_id: </span><span class="nb">int</span><span>, raw_name: </span><span class="nb">str</span><span>) -> </span><span class="nb">str</span><span>:</span>
+<span class="c1">    # ⭐ 真正落到存储上的路径由【你】生成，用户给的字符串只进数据库的一列</span>
+<span>    ext = os.path.splitext(safe_display_name(raw_name))[</span><span class="mi">1</span><span>].lower()</span>
+<span>    ext = ext </span><span class="k">if</span><span> re.fullmatch(</span><span class="k">r</span><span class="s2">"\.[a-z0-9]</span><span>{1,8}</span><span class="s2">"</span><span>, ext </span><span class="k">or</span><span class="s2"> ""</span><span>) </span><span class="k">else</span><span class="s2"> ""</span>
+<span class="k">    return</span><span class="k"> f</span><span class="s2">"u/</span><span>{user_id}</span><span class="s2">/</span><span>{uuid.uuid4().hex}{ext}</span><span class="s2">"</span>
+
+
+<span class="k">for</span><span> raw </span><span class="k">in</span><span> [</span><span class="s2">"../../etc/passwd"</span><span>, </span><span class="k">r</span><span class="s2">"C:\Windows\system32\config\sam"</span><span>, </span><span class="s2">"..\\..\\.env"</span><span>,</span>
+<span class="s2">            "正常文档.pdf"</span><span>, </span><span class="s2">"a\x00.png"</span><span>, </span><span class="s2">"....//....//x.pdf"</span><span>]:</span>
+<span class="nb">    print</span><span>(</span><span class="nb">repr</span><span>(raw), </span><span class="s2">"->"</span><span>, </span><span class="nb">repr</span><span>(safe_display_name(raw)))</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"落到存储上的键："</span><span>, object_key(</span><span class="mi">42</span><span>, </span><span class="s2">"../../etc/passwd"</span><span>))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>输出（最后一行的 uuid 每次不同）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>关键信息</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>'../../etc/passwd' -&gt; 'passwd'</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>'C:\\Windows\\system32\\config\\sam' -&gt; 'sam'</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>'..\\..\\.env' -&gt; 'env'</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>'正常文档.pdf' -&gt; '正常文档.pdf'</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>'a\x00.png' -&gt; 'a.png'</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>' · // · //x.pdf' -&gt; 'x.pdf'</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>落到存储上的键：</strong>u/42/30fa33ce277646a2a3dae5458cc0adb0</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但这段代码真正想说的不是上面那个净化函数，是下面那个 object_key：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>正确的形状不是「把名字洗干净再当路径」，是「根本不拿用户的字符串做路径」。存储键由你生成（u/{user_id}/{uuid}），用户那串字符只进数据库的一列，下载时放进 Content-Disposition。这样路径穿越这个问题是不存在了，而不是被过滤掉了 —— 净化函数漏一种写法就出事，生成键漏不了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这和第 8 章那句「从结构上保证，不是靠记得写」是同一个思路。顺带说清：u/{user_id}/ 这个前缀不是隔离手段，它只让键天然不撞；谁能读谁的，仍然是第 8 章那套授权。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>还有一条容易漏的：</strong>别把用户上传的内容放在和你的应用同源的域名下。如果对象存储的公开 URL 和你的站点同源，一个 HTML 文件传上去就是你这个源的一个页面 —— 08b那整套「浏览器在替谁防谁」的信任边界当场作废。做法：用户内容放独立的域，或者只通过带 Content-Disposition: attachment 的签名 URL 下发。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="3">③ 上传是那条注入链的入口</h3>
+  <p>第 10 章第三节写了一条真实的攻击链：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用户 A 上传的文档里藏着 HTML → 它被切分、embedding、进了向量库 → 用户 B 提问时被检索出来进了上下文 → 模型照着输出 → B 的浏览器执行了它。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>那条链的第一个词就是「上传」，也就是这一章。08c 第二节给它起了名字（AI 应用独有的存储型 XSS），并指出链上每一环都功能正常，没有一步是 bug。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>分工写清楚，免得你在这里找错东西：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">在哪</th><th scope="col">负责什么</th></tr></thead>
+  <tbody><tr><th scope="row">本章</th><td>认清入口：你在 07b-2 第 2 节把这个文件送进队列的那一刻，就已经承认它是不可信输入</td></tr><tr><th scope="row">10 章第三节</th><td>净化怎么做 —— 四条最小判据、五种正则绕过形态、「净化是进 innerHTML 前的最后一步」。本章一个字都不重复</td></tr><tr><th scope="row">08c 第二节</th><td>这类攻击的名字和谱系</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>本章唯一要多做的一件事是「记得住」：</strong>uploads 表里留下谁传的、什么时候、对应哪个存储键。将来某一份文档被判定为投毒源时，你要答得出「它进了哪些人的上下文」—— 第 8 章的 WHERE user_id 挡的是「B 直接读到 A 的数据」，挡不住这条链；能追溯，是你在这条链上唯一还剩的手段。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p><strong>安全三条：</strong>Content-Type 和扩展名都是用户输入，要读 magic bytes；用户的文件名根本不该当路径，键由你生成，路径穿越是被消除而不是被过滤；上传是那条注入链的入口（A 传藏 HTML 的文档 → B 检索到 → 模型照着输出 → B 的浏览器执行）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>10 · 把流式接到界面上｜为什么：</strong>第三节：净化的四条最小判据、五种正则绕过形态。本章只负责指出「攻击链的入口在上传这里」，怎么防全在那一节</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>08c · CSRF 与 XSS｜为什么：第二节给这条链起了名字（AI 应用独有的存储型 XSS），并说明链上每一环都「功能正常」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>07b-4 讲对象存储的费用和生命周期，以及删除时最容易漏的一步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_12">✅ 检查点</h2>
+  <p>1. 什么时候该上分片、什么时候不该？不配生命周期规则会留下什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么 Content-Type 和扩展名不能信？magic bytes 能确认到什么程度、不能确认什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 处理用户文件名的正确形状是什么？为什么说「路径穿越是被消除了，不是被过滤了」？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 上传和第 10 章第三节那条攻击链是什么关系？本章只负责哪一半？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 该上：单文件几百 MB 以上（一次 PUT 失败 = 整个文件重传）、用户网络不稳、存储对单次上传有硬上限。几 MB 到几十 MB 的 PDF/图片不该上 —— 它带来三段式协议、每片的重试与并发管理，以及 没走到「拼起来」的残片一直占钱、还在对象列表里看不见。判据：重传一次的代价能不能接受，不能才上分片。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 因为它们都是用户输入：一个 Windows 可执行文件（头两字节 MZ）改名叫 setup.pdf 就同时骗过这两样。magic bytes 只能确认「头几个字节符合某种格式」；确认不到细粒度（data.docx 实读是 application/zip，docx/xlsx/pptx 本身就是 zip），而且类型对不代表内容安全。判据是「白名单 + 头字节复核」，不是「查杀」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 根本不拿用户的字符串做路径：键由你生成（u/{user_id}/{uuid}），那串字符只进数据库一列，下载时放进 Content-Disposition。因为净化函数漏一种写法就出事，生成键漏不了 —— 问题被消除而不是被过滤，和第 8 章「从结构上保证，不是靠记得写」同一个思路。两条附注：u/{user_id}/ 前缀不是隔离手段；用户上传内容别放在和应用同源的域名下，否则传个 HTML 上去就是你这个源的一个页面。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 上传就是那条链的第一个词（A 传藏 HTML 的文档 → 进向量库 → B 检索到 → 模型照着输出 → B 的浏览器执行）。本章只负责认清入口（送进队列的那一刻就已承认它是不可信输入）和记得住（uploads 表留下谁传的、哪个键，出事时答得出「它进了哪些人的上下文」）。净化怎么做全部归第 10 章第三节，本章一个字不重复；08d 第二节给这类攻击命名。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="07b-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07b-2</span>
+          <span class="chapter-card-title">预签名直传：后端只发通行证，传完以后怎么接上队列</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="07b-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07b-4</span>
+          <span class="chapter-card-title">对象存储收哪几笔钱？删除时最容易漏的一步</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

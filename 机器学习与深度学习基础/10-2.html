@@ -1,0 +1,1104 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-2 · 权重衰减与 AdamW；Dropout · 机器学习与深度学习基础</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="机器学习与深度学习基础" data-progress-key="mlbase-progress" data-progress-file="10-2.md" data-legacy-lesson="ml-10">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-2 · 权重衰减与 AdamW；Dropout</span>
+  <span class="prevnext"><a href="10-1.html" aria-label="上一页">←</a>
+  <a href="10-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">机器学习与深度学习基础 · 10-2</p>
+  <h1 id="page-title">10-2 · 权重衰减与 AdamW；Dropout</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>权重衰减常从 AdamW 的 weight_decay = 0.01 开始验证；耦合 L2 的 Adam 和 AdamW 通常不等价，因为前者的惩罚梯度会进入 Adam 的矩估计和自适应更新；bias 和归一化层的仿射参数常列入不衰减的候选。Dropout 训练时以概率 p 随机置零，相当于用共享权重的子网络做近似集成；PyTorch 对保留项除以 1 − p，eval 时为恒等，所以忘了切换 model.eval() 或 model.train() 都会出错。全连接层的 p 常取 0.2～0.5。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>按参数分组设置权重衰减，说出耦合 L2 与 AdamW 的区别；为不同位置选 Dropout 的 p；写出 Dropout 在训练和推理时的缩放，并排查「每次输出都不一样」。</p>
+  <p class="prereq"><strong>先修：</strong>10-1；05a 正则化与调参实验（L2 惩罚）；09 优化器与学习率。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 武器④：权重衰减 L2 / AdamW</a><a href="#s2">2. 武器⑤：Dropout —— 训练时随机「停工」</a><a href="#s3">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 Adam 加 L2 和 AdamW 只是写法不同。耦合 L2 的惩罚梯度会进入自适应更新，两者通常不等价（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 武器④：权重衰减 L2 / AdamW</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig" data-fig="l1_l2_geometry" data-ml-diagram="wide" tabindex="0" style="--ml-diagram-width:730px" aria-label="教学图，可在图内左右滚动或使用放大按钮"><p class="ml-diagram-hint">图内可左右滑动；需要时可放大阅读。</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 762 470" role="img" aria-label="L1 与 L2 正则的几何解释" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1"><path aria-hidden="true" d="M2 3 Q360 -2 748 3 L747 455 Q412.5 460 2 455 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<line x1="62" y1="190" x2="298" y2="190" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3" /><line x1="180" y1="308" x2="180" y2="72" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3" /><polygon points="180,128 242,190 180,252 118,190" fill="var(--wb-orange-ink,#944618)" opacity=".20" stroke="var(--wb-orange-ink,#944618)" stroke-width="2.2" /><ellipse cx="276" cy="86" rx="34" ry="22" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.2" opacity="0.70" transform="rotate(-28 276 86)" /><ellipse cx="276" cy="86" rx="62" ry="41" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.2" opacity="0.57" transform="rotate(-28 276 86)" /><ellipse cx="276" cy="86" rx="92" ry="61" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.2" opacity="0.44" transform="rotate(-28 276 86)" /><ellipse cx="276" cy="86" rx="122" ry="81" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.2" opacity="0.31" transform="rotate(-28 276 86)" /><circle cx="276" cy="86" r="4.5" fill="var(--wb-sub,#586878)" /><text class="dia-t" x="284" y="76" font-size="11" text-anchor="start" fill="var(--wb-sub,#586878)" font-weight="normal">最小二乘解</text><circle cx="180.0" cy="128.0" r="7" fill="var(--wb-orange-ink,#944618)" /><text class="dia-t" x="180" y="342" font-size="13.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L1（Lasso）：菱形</text><text class="dia-t" x="180" y="362" font-size="11" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">顶点在坐标轴上 → 有分量被压成 0</text><line x1="422" y1="190" x2="658" y2="190" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3" /><line x1="540" y1="308" x2="540" y2="72" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3" /><circle cx="540" cy="190" r="62" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".18" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2.2" /><ellipse cx="636" cy="86" rx="34" ry="22" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.2" opacity="0.70" transform="rotate(-28 636 86)" /><ellipse cx="636" cy="86" rx="62" ry="41" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.2" opacity="0.57" transform="rotate(-28 636 86)" /><ellipse cx="636" cy="86" rx="92" ry="61" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.2" opacity="0.44" transform="rotate(-28 636 86)" /><ellipse cx="636" cy="86" rx="122" ry="81" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.2" opacity="0.31" transform="rotate(-28 636 86)" /><circle cx="636" cy="86" r="4.5" fill="var(--wb-sub,#586878)" /><text class="dia-t" x="644" y="76" font-size="11" text-anchor="start" fill="var(--wb-sub,#586878)" font-weight="normal">最小二乘解</text><circle cx="572.2" cy="137.0" r="7" fill="var(--wb-blue-ink,#1e4b7a)" /><text class="dia-t" x="540" y="342" font-size="13.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L2（Ridge）：圆</text><text class="dia-t" x="540" y="362" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">圆上没有角 → 各分量都变小但不为 0</text><text class="dia-t" x="360" y="34" font-size="13.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">为什么 L1 产生稀疏、L2 不产生？答案是「形状」</text><text class="dia-t" x="360" y="56" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">灰色椭圆是损失等高线，彩色区域是正则约束 —— 解落在两者第一次相切的地方</text><text class="dia-t" x="360" y="400" font-size="12.5" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">⭐ 菱形的「角」正好落在坐标轴上，而等高线很容易先碰到角 —— 碰到角 = 那个维度的系数正好是 0</text><text class="dia-t" x="360" y="422" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">圆是光滑的，没有任何位置比别处更容易被碰到，所以不会恰好取 0</text></svg><figcaption>灰色椭圆是损失等高线，彩色区域是正则约束 —— 解落在两者第一次相切的地方。菱形的「角」正好在坐标轴上，等高线很容易先碰到角 —— 碰到角 = 那个系数正好是 0。圆是光滑的，没有哪里比别处更容易被碰到，所以不会恰好取 0。</figcaption></figure>
+
+
+
+
+
+
+
+<p>05a 讲过线性模型里的 L2 惩罚。本例将AdamW的 weight_decay=0.01 作为待验证的起点；同名参数在不同优化器或配置中可能代表耦合L2或解耦衰减，不能仅按名字视为相同更新。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>两个必须知道的细节：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>流程图</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>① 常见配置：</strong>把bias和归一化层的仿射参数列入no-decay候选</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这些参数会改变所表示的函数；是否衰减、收益或风险取决于结构与任务，不是数学上的统一禁令</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>② 耦合L2的Adam通常不等价于AdamW</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>耦合L2把惩罚梯度加进Adam的梯度 → 进入一阶/二阶矩估计及自适应更新 → 不能仅按当前梯度大小判断惩罚强弱</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AdamW把衰减直接作用于参数，不让衰减项进入矩估计 → 这是不同的更新定义；效果仍需验证</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 🧩 骨架：`model` 来自你自己的代码，这一段只看写法</span>
+<span class="c1"># ⭐ 一种分组示例；按本模型参数清单核对，再用验证集比较</span>
+<span class="k">import</span><span> torch</span>
+<span>decay, no_decay = [], []</span>
+<span class="k">for</span><span> n, p </span><span class="k">in</span><span> model.named_parameters():</span>
+<span class="k">    if</span><span> p.ndim &#x3C;= </span><span class="mi">1</span><span class="k"> or</span><span class="s2"> "bias"</span><span class="k"> in</span><span> n:      </span><span class="c1"># 按维数/名称筛候选；不能据此认定全部都是bias/norm</span>
+<span>        no_decay.append(p)</span>
+<span class="k">    else</span><span>:</span>
+<span>        decay.append(p)</span>
+<span>opt = torch.optim.AdamW([</span>
+<span>    {</span><span class="s2">"params"</span><span>: decay,    </span><span class="s2">"weight_decay"</span><span>: </span><span class="mi">0.01</span><span>},</span>
+<span>    {</span><span class="s2">"params"</span><span>: no_decay, </span><span class="s2">"weight_decay"</span><span>: </span><span class="mi">0.0</span><span>},   </span><span class="c1"># ⭐</span>
+<span>], lr=</span><span class="mi">3e-4</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>上面的维数/名称规则只是示例：</strong>有些归一化参数是多维的，其他一维参数也可能被选入；应核对实际参数名、形状和所属模块，再决定分组。比较耦合L2与AdamW时写清损失惩罚的系数约定、学习率与矩状态，并调参验证；普通无动量SGD在相应系数换算下可等价，但不能把这个关系直接推广给Adam。AdamW原论文与官方更新定义可供核对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 武器⑤：Dropout —— 训练时随机「停工」</h2>
+  <p>流程图</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>训练时：</strong>每个神经元以概率 p 被临时置 0</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>测试时：</strong>全部保留（框架自动处理缩放）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么有用：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>· 逼迫网络不能依赖某个特定神经元 → </strong>学到冗余表示</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>· 相当于每次训练一个不同的子网络 → </strong>隐式集成</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>&quot;隐式集成&quot;有多大规模：</strong>n 个神经元 → 2ⁿ 个可能的子网络。一个 1000 神经元的层，可用共享权重的随机子网络作近似集成直觉，并非精确训练和平均 2¹⁰⁰⁰ 个独立网络。这就是数学原理第 8 章说的&quot;集成降方差&quot;在起作用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>经验值：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">位置</th><th scope="col">p</th></tr></thead>
+  <tbody><tr><th scope="row">全连接层</th><td>0.2 – 0.5</td></tr><tr><th scope="row">卷积层</th><td>通常不用或 ≤0.1（BN 已经起了正则作用，且卷积参数本来就少）</td></tr><tr><th scope="row">Transformer</th><td>0.1（attention 和 FFN 后各一个）</td></tr><tr><th scope="row">输入层</th><td>很少用，用也 ≤0.1</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>最常见的两个 bug：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>流程图</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 忘了 model.eval() → </strong>测试时 Dropout 还在随机丢，结果每次都不一样
+      </li><li class="xm-list-lead"><strong>② 忘了 model.train() → </strong>恢复训练时 Dropout 没开，正则失效
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>一个自检起点：</strong>固定输入后若输出变动，先检查各子模块的train/eval状态，也检查随机采样、数据增强和非确定算子；不能仅凭两次不同就断言忘了 eval()。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上面那句「框架自动处理缩放」，缩放到底放在哪一边？先看未缩放的掩码，再看框架采用的约定：若只丢掉30%而不补偿，输出期望只剩70%，补法有两种（训练时除 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1</mn><mo>−</mo><mi>p</mi></mrow><annotation encoding="application/x-tex">1-p</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal">p</span></span></span></span> 的 inverted dropout，还是推理时整层乘 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>1</mn><mo>−</mo><mi>p</mi></mrow><annotation encoding="application/x-tex">1-p</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord mathnormal">p</span></span></span></span>），PyTorch采用前者：训练时除以1−p，eval时保持输入不变。附录 C 第 6 题把这 8 行写出来了，含实测输出（训练均值 1.0018 vs 推理 1.0000）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>权重约束、Dropout、数据增强和早停作用在不同环节，不能混成一种方法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 3 章 L1/L2 正则｜这里的对应：④ 权重衰减的线性模型版</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>推荐算法第 5 章 MF 的 λ｜这里的对应：L2 正则</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>10-3 讲武器⑥：BatchNorm、LayerNorm、GroupNorm 各沿哪些轴统计。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">判断</span>1. 耦合 L2 的 Adam 和 AdamW 通常等价，只是写法不同。</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：错误</strong></p>
+  <p>✓. 正确</p><p>✗. 错误</p><p>耦合L2的惩罚梯度会进入Adam的矩估计与自适应更新；AdamW将衰减直接作用于参数，通常不等价。不能只按当前梯度大小比较惩罚。bias/norm免衰减是常见候选配置；维数/名称筛选会漏选或误选，要核对参数清单、系数约定、学习率和矩状态，再按任务验证收益。</p>
+  </details>
+  </div><div class="ml-q" data-answer="a" role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">单选</span>2. PyTorch 的 Dropout 在训练和推理时怎样缩放？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">训练时保留项除以 1 − p；eval 时是恒等</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">训练时不缩放；eval 时乘 p</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">eval 时也随机丢弃</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="d"><span class="ml-q-key">D</span><span class="ml-q-text">训练和 eval 都乘 1 − p</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：A</strong></p>
+  <p>随机掩码可提供共享权重子网络的近似集成直觉，不是独立训练并精确平均2ⁿ个网络。PyTorch训练保留项除以1−p，eval为恒等；eval模式与禁用梯度不同。输出变动须检查子层模式和其他随机/非确定因素，不能仅凭两次不同下结论。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-1</span>
+          <span class="chapter-card-title">为什么「制造困难」会有用；加数据、数据增强、早停</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-3</span>
+          <span class="chapter-card-title">BatchNorm、LayerNorm、GroupNorm：先写形状与统计轴</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

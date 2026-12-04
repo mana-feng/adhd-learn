@@ -1,0 +1,1026 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>13-4 · 从单次选择到一组展示；探索与生态、预算和随机日志 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="13-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">13-4 · 从单次选择到一组展示；探索与生态、预算和随机日志</span>
+  <span class="prevnext"><a href="13-3.html" aria-label="上一页">←</a>
+  <a href="15-工程落地.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 13-4</p>
+  <h1 id="page-title">13-4 · 从单次选择到一组展示；探索与生态、预算和随机日志</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>TS 的 k &gt; 1 只是简化变体，真实推荐列表还要处理位置差异、重复项和相互影响；Contextual Bandit 把用户和情境也放进选择。推荐策略还决定以后能观察到什么。探索比例要按目标和风险论证，「随机日志 1%–5%」只是待论证的例子；随机日志要写清目标、保存候选和选择概率、检查覆盖：A、B 奖励固定为 0、1，日志按 90%、10% 选它们，直接平均只得 0.1，而各选 50% 的目标策略期望是 0.5。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出从单动作选择到一组展示还差什么；说出探索怎样补充数据覆盖、为什么也受资格和风险约束；为随机日志写出四条要求，用 0、1 的例子说明直接平均为什么评估不了另一个策略。</p>
+  <p class="prereq"><strong>先修：</strong>13-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 从一个动作到一组展示，还差什么</a><a href="#s2">2. Contextual Bandit：把当前用户和情境也放进来</a><a href="#s3">3. 为什么探索还关系到数据与生态</a><a href="#s4">4. 实践：先定目标，再定预算与记录</a><a href="#s5">回顾与衔接</a><a href="#s6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  <script type="application/json" class="lesson-glossary">{"b-cold-start":{"title":"冷启动","group":"推荐：可用信息","meaning":"新用户、新物品或新系统缺少足够的可用历史，难以直接沿用熟悉对象的估计。不等于完全无法判断：内容、上下文和可迁移信息仍可能有用。","role":"先确认缺的是谁的数据、已经有什么信息，再决定怎样开始，以及还需要收集什么证据。少数据不自动等于低质量。","example":"新品没有点击历史，但已训练的内容编码器仍可能产生表示。还要满足表示空间匹配、索引更新和资格筛选，才能进入候选。"},"a-explore-exploit":{"title":"探索与利用","group":"推荐：证据与机会分配","meaning":"利用是按已有信息选择当前估计较好的候选，不是已经知道谁真正最好。探索是为补充判断所需的证据分配机会，也可以重复尝试已有选项。","role":"在有限机会中权衡目标收益、证据缺口和试错成本。探索不必先亏，也不保证以后回本；只利用也不一定选错。","example":"同一个新视频可以被多次尝试：一次未点击不能说明它一定不好，还要结合先验、已有反馈与曝光环境判断。"},"loss":{"title":"损失（这里指探索的短期代价）","group":"本页用语：探索预算","meaning":"这里说的是试探可能带来的收益下降或体验成本，不是训练模型时优化的损失函数。先说明比较基准和单位，才能判断代价有多大。","role":"用可承受的代价和业务护栏约束探索预算；先比较同一条件下的收益与参考策略，不据此推断所有探索策略的长期表现。","example":"本页确定性例子中，B 每轮为 0.1 时，先试 B 再回 A，第 10 轮累计为 5.5；一直选 A 为 6。两者差 0.5，只对应这组规则与环境。"},"b-two-tower":{"title":"双塔","group":"推荐：分别编码与匹配","meaning":"用户查询与物品特征由两侧编码器分别变成向量，再用适配的匹配函数比较候选。内积是一种常见选择，不是唯一形式。","role":"物品侧输入和模型固定时，可预先计算表示并建立索引。能否服务新品，还取决于输入特征、编码器是否已训练，以及是否依赖新品专属的 ID 参数。","example":"ID-free 物品塔可以使用内容、类目等可用特征；仍要保证训练与服务处理一致、表示空间匹配、索引更新和资格筛选。得到向量不等于已经进入召回候选。"}}</script>
+  
+  
+<p><strong>最容易卡在哪：</strong>以为只要留一小部分随机流量，离线评估就无偏。日志策略要覆盖目标策略可能选的动作，还要按合适方法加权或重放（第 4 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 从一个动作到一组展示，还差什么</h2>
+  <p>13-3 里 TS 的 k=1对应一次单动作选择。k&gt;1只是一个简化变体：每个候选抽一次，按同一组抽样值取前 k 项，并非每个位置重新独立抽样。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>真实推荐列表还要处理位置差异、重复项、相互影响，以及用户实际看到了哪些项。要先定义“一个动作”是单物品还是整份列表，以及什么反馈能更新谁；不能把整列未点击都无条件记成各物品失败。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>代码允许空候选或 k=0 返回空列表，k 超过候选数时只返回可用项。TS 的抽样值不是日志所需的选择概率，本段也没有计算 TS 的完整选择概率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">什么时候值得考虑 TS，什么时候另选方法？</h3>
+  <p>Beta-Bernoulli 版本的抽样和计数更新很直接，适合用来理解不确定性如何影响选择。更复杂的先验、延迟反馈与并发决策，需要相应建模和实现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>若信息会自然到来、目标只是识别最佳候选，或剩余机会很短，合适的方法可能不同。TS 并非所有工业场景的统一最优方案。TS 教程 §8.2：适用边界</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. Contextual Bandit：把当前用户和情境也放进来</h2>
+  <p>同一篇体育文章，对不同用户可能有不同价值。Contextual Bandit（上下文老虎机）在选择前使用当前用户、候选和情境的特征，选择后仍只收到实际动作的反馈。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>LinUCB 用线性模型结合上下文；Neural Bandit 则用神经网络表达更复杂的关系。关键变化是“根据当前情境决策”，不是给所有用户共用一个物品平均分。不同算法如何表示不确定性，需要分别看模型假设。Li 等：LinUCB 模型与算法；Zhou 等：NeuralUCB</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 为什么探索还关系到数据与生态</h2>
+  <p>推荐策略不仅使用数据，也影响以后能观察到什么。总是没有机会出现的候选，很难获得用于更新模型的真实反馈。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia reading-diagram wb-fig" style="--diagram-width:1020px" >
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 1052 712" role="img" aria-labelledby="exposure-loop-title exposure-loop-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<title id="exposure-loop-title">曝光影响我们能学到什么，但反馈循环不是必然越走越窄</title><desc id="exposure-loop-desc">推荐策略决定曝光机会，曝光与真实反馈共同决定记录数据，训练与校验再影响下一轮策略。受约束的随机机会可以补充覆盖，必须记录选择概率与结果；它不自动消除位置、选择和延迟偏差。</desc>
+<defs><marker id="07-cold-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="var(--wb-sub,#586878)" /></marker></defs>
+<path aria-hidden="true" d="M2 3 Q499.2 -2 1038 3 L1037 697 Q572 702 2 697 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="28" y="84" font-size="23" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">曝光影响我们能学到什么，但反馈循环不是必然越走越窄</text>
+<rect x="28" y="170" width="360" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="46" y="201" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">① 策略分配曝光</text>
+<text x="46" y="231" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">不同候选得到不同机会</text>
+<text x="46" y="258" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">曝光并不保证用户点击</text>
+<rect x="630" y="170" width="360" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="648" y="201" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">② 记录机会与真实反馈</text>
+<text x="648" y="231" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">曝光、位置、点击或未点击</text>
+<text x="648" y="258" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">以及反馈窗口与延迟</text>
+<rect x="630" y="432" width="360" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="648" y="463" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">③ 得到受策略影响的数据</text>
+<text x="648" y="493" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">没展示不等于不喜欢</text>
+<text x="648" y="520" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">日志只覆盖实际可观察部分</text>
+<rect x="28" y="432" width="360" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="46" y="463" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">④ 训练并检查下一轮策略</text>
+<text x="46" y="493" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">检查偏差、覆盖与目标</text>
+<text x="46" y="520" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">并非必然只会强化旧偏好</text>
+<path d="M388 226 H630" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#07-cold-arrow)" />
+<path d="M810 282 V432" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#07-cold-arrow)" />
+<path d="M630 488 H388" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#07-cold-arrow)" />
+<path d="M208 432 V282" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#07-cold-arrow)" />
+<rect x="410" y="312" width="200" height="98" rx="12" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="428" y="343" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">补充信息入口</text>
+<text x="428" y="373" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">受约束的随机机会</text>
+<text x="428" y="400" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">记录选择概率</text>
+<path d="M410 347 H350 V282" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#07-cold-arrow)" />
+<text x="28" y="603" font-size="18" fill="var(--wb-green-ink,#175c48)" font-weight="700" text-anchor="start">随机不等于对任意问题都无偏：还要明确目标、覆盖、记录和评估方法。</text>
+<text x="28" y="639" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">安全筛选和曝光上限仍然有效；不可推荐的候选不因“探索”而越过约束。</text>
+</svg>
+
+<figcaption>顺着四个箭头看：我们学到的是已有策略允许观察到的数据。探索能补充部分机会，但不能自动把日志变成所有用户、物品或新策略的无偏样本；还要检查覆盖、已知选择概率及反馈记录。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>发现新机会：</strong>新品和新创作者需要被了解，但机会应受资格、质量与风险约束。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>补充数据覆盖：</strong>为旧策略很少展示的合法候选取得部分反馈，同时记录它们为何、以多大概率被选中。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>检查多样性与长期目标：</strong>覆盖、内容生态和用户体验可以成为目标，需要用预先定义的指标检验，而不是从“用了探索”直接推断留存上涨。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>反馈循环可能强化原有偏好，也可能被内容信号、用户主动表达和策略调整改变。先查实际曝光与更新机制，再讨论信息茧房，避免把一种风险讲成所有系统的必然结局。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 实践：先定目标，再定预算与记录</h2>
+  <p>冷启动阶段信息少、成熟系统已有反馈、热点内容寿命短，这些情境会改变探索的价值。用剩余机会、证据缺口、可承受损失和业务护栏一起定预算，再通过评估调整。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如，“新用户 20%–30%、成熟系统 5%–10%、随机日志 1%–5%”只能是待论证的配置例子，不是跨业务推荐比例。三者甚至可能分别指位置占比、随机分支概率和实验流量，必须先写清分母。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>高风险场景还需资格审查、专业监督和不可突破的安全边界；把 ε 调低并不能代替这些约束。探索名额、随机采样和上线实验也不应混成同一滑块。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title" id="random-logging"><strong>随机日志：有机会被观察，还要能回答指定问题</strong></p>
+  <ul class="xm-structured-list"><li>假设两个动作 A、B 的奖励分别固定为 0、1。日志策略以 90%、10% 的概率选它们，直接平均日志奖励的期望是 0.1；若想评估一个各选 50% 的目标策略，它的期望奖励却是 0.5。
+      </li><li>日志本来就是随机的，问题出在它代表的策略与目标策略不同。把一小部分流量称为“随机流量”，不会自动消除这种差异。
+      </li><li>1. 写清目标：评估哪类用户、哪些合法候选、哪个位置，以及哪一个策略的什么奖励。
+      </li><li>2. 保存选择过程：记录候选集、上下文、实际动作、位置和已知选择概率，再按约定窗口记录真实反馈。
+      </li><li>3. 检查覆盖：目标策略可能选到的动作，日志策略也要有机会选择；概率太小还会让估计很不稳定。
+      </li><li>4. 匹配评估方法：根据采样方式使用合适的重放或加权方法，并报告假设与不确定性。
+      </li><li>例如，Li 等的随机日志重放证明明确使用独立同分布事件与均匀随机记录策略；它还需要按目标策略的选择筛选事件，而不是直接平均全部日志。原论文 §4：评估方法与定理 1
+      </li><li>这样，随机机会有两个可以分别检验的用途：补充原来稀少的反馈，以及支持指定策略的离线评估。实际是否够用，要看有效样本、覆盖和记录质量，而不是仅看流量比例。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p><strong>强化学习：</strong>探索与利用继续比较 ε-greedy、UCB、TS，并理解遗憾界依赖的假设。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>强化学习在解什么问题把视野扩到动作会影响后续状态的连续决策；本章单步 Bandit 是更窄的起点。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MAP 与正则化的真身补先验与后验。TS 从后验抽样，MAP 取后验密度最大的参数，两者不是同一种决策。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>评估与 A/B 实验接着检查实验单位、观察窗口与上线证据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>动手任务：</strong>到信息流模拟器项目，在同一组环境、种子与预算下比较利用和探索策略。记录新物品覆盖、累计奖励与用户兴趣变化；结论只对应你实际运行的模型和参数，不预设 TS 一定能逆转所有反馈循环。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一章：</strong><a href="15-工程落地.html">15 · 工程落地</a>。完成上线主线后，可再读<a href="14-生成式推荐-2026前沿.html">14 · 生成式推荐</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">✅ 检查点</h2>
+  <p>1. 预留随机机会为什么可能同时帮助补充反馈与离线评估？只写“留 1%–5% 随机流量”还缺什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 随机机会可以让部分稀少候选被观察，也可能为指定策略的离线评估提供数据。还需明确目标、候选覆盖、位置、选择概率、成熟反馈与匹配的评估方法；比例本身没有无偏保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="13-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">13-3</span>
+          <span class="chapter-card-title">UCB 与 Thompson Sampling</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="15-工程落地.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15</span>
+          <span class="chapter-card-title">工程落地</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

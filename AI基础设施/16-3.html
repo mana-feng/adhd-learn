@@ -1,0 +1,1263 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>16-3 · MLA：存潜向量，「吸收」为什么不用额外花钱 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="16-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">16-3 · MLA：存潜向量，「吸收」为什么不用额外花钱</span>
+  <span class="prevnext"><a href="16-2.html" aria-label="上一页">←</a>
+  <a href="16-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 16-3</p>
+  <h1 id="page-title">16-3 · MLA：存潜向量，「吸收」为什么不用额外花钱</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>MHA → MQA → GQA 做的是同一件事：少存几个头。MLA 走另一条路：每个 token 只缓存一个短的潜向量 c = W_DKV · h，需要时再用投影参与注意力。注意力分数可以改写成 (W_UKᵀ q)ᵀ c，把上投影矩阵「吸收」进 query 一侧，就不必每一步把 c 展开成所有头的 K、V。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 MLA 和 MQA / GQA 是不是同一条路、它缓存的是什么；用矩阵乘法的结合律说明「吸收」为什么可以不显式展开 K、V；说出「以算换带宽」在什么条件下才划算。</p>
+  <p class="prereq"><strong>先修：</strong>16-2；08 FlashAttention（计算与搬运的交换）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. MLA：换一条思路压 KV</a><a href="#s2">2. ① 压缩：存潜向量，不存 K 和 V</a><a href="#s3">3. ② 吸收：为什么「展开」不用额外花钱</a><a href="#s4">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 MLA 每一步都要把潜向量展开回全部头的 K、V，省了显存又搭上算力。分数可以按结合律重排，上投影并进 query 一侧（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. MLA：换一条思路压 KV</h2>
+  <p>MHA → MQA → GQA 这条线，做的其实是同一件事：少存几个头。KV 头数从 32 减到 8、再到 1 时，容量会按头数继续下降；但 H_kv=1 已是这条结构路线的下限，输出质量是否下降及下降多少取决于训练与任务评测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MLA（Multi-head Latent Attention，DeepSeek-V2/V3 用的方案）走的是另一条路：头数一个不减，但换一种东西存 —— 存一个压缩过的低秩向量，用的时候再还原。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 732 328" role="img" aria-label="MHA、MQA、GQA、MLA 四种方案每 token 每层缓存内容的对比" class="wb-svg" data-wb-styled="1" style="--wb-max-w:700px" data-wb-wide="1">
+<path aria-hidden="true" d="M2 3 Q345.6 -2 718 3 L717 313 Q396 318 2 313 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="350" y="22" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">四种方案缓存的到底是什么（每 token 每层）</text>
+<rect x="18" y="38" width="148" height="192" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<text x="92" y="60" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">MHA</text>
+<text x="92" y="79" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">每个头存一组</text>
+<text x="92" y="99" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">Q 头（画 8 个）</text>
+<rect x="34" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="49" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="64" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="79" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="94" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="109" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="124" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="139" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<line x1="40" y1="120" x2="40" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="55" y1="120" x2="55" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="70" y1="120" x2="70" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="85" y1="120" x2="85" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="100" y1="120" x2="100" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="115" y1="120" x2="115" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="130" y1="120" x2="130" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="145" y1="120" x2="145" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<rect x="34" y="148" width="12" height="20" rx="2" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<rect x="49" y="148" width="12" height="20" rx="2" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<rect x="64" y="148" width="12" height="20" rx="2" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<rect x="79" y="148" width="12" height="20" rx="2" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<rect x="94" y="148" width="12" height="20" rx="2" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<rect x="109" y="148" width="12" height="20" rx="2" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<rect x="124" y="148" width="12" height="20" rx="2" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<rect x="139" y="148" width="12" height="20" rx="2" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<text x="92" y="187" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">缓存 8 组 K/V</text>
+<text x="92" y="208" font-size="12" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">1×　基准</text>
+<rect x="190" y="38" width="148" height="192" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<text x="264" y="60" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">MQA</text>
+<text x="264" y="79" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">所有头共用一组</text>
+<text x="264" y="99" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">Q 头（画 8 个）</text>
+<rect x="206" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="221" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="236" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="251" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="266" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="281" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="296" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="311" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<line x1="212" y1="120" x2="264" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="227" y1="120" x2="264" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="242" y1="120" x2="264" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="257" y1="120" x2="264" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="272" y1="120" x2="264" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="287" y1="120" x2="264" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="302" y1="120" x2="264" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="317" y1="120" x2="264" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<rect x="248" y="148" width="32" height="20" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<text x="264" y="187" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">缓存 1 组 K/V</text>
+<text x="264" y="208" font-size="12" text-anchor="middle" fill="var(--wb-pink-ink,#8f2d56)" font-weight="700">1/8×　容量示意</text>
+<rect x="362" y="38" width="148" height="192" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<text x="436" y="60" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">GQA</text>
+<text x="436" y="79" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">分组，组内共用</text>
+<text x="436" y="99" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">Q 头（画 8 个）</text>
+<rect x="378" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="393" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="408" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="423" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="438" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="453" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="468" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="483" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<line x1="384" y1="120" x2="406" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="399" y1="120" x2="406" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="414" y1="120" x2="406" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="429" y1="120" x2="406" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="444" y1="120" x2="466" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="459" y1="120" x2="466" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="474" y1="120" x2="466" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="489" y1="120" x2="466" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<rect x="392" y="148" width="28" height="20" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<rect x="452" y="148" width="28" height="20" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" />
+<text x="436" y="187" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">缓存 2 组 K/V</text>
+<text x="436" y="208" font-size="12" text-anchor="middle" fill="var(--wb-green-ink,#175c48)" font-weight="700">1/4×　容量示意</text>
+<rect x="534" y="38" width="148" height="192" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" />
+<text x="608" y="60" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">MLA</text>
+<text x="608" y="79" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">压成一个潜向量</text>
+<text x="608" y="99" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">Q 头（一个不减）</text>
+<rect x="550" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="565" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="580" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="595" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="610" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="625" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="640" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<rect x="655" y="104" width="12" height="16" rx="2" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.2" />
+<line x1="556" y1="120" x2="583" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="571" y1="120" x2="583" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="586" y1="120" x2="583" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="601" y1="120" x2="583" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="616" y1="120" x2="583" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="631" y1="120" x2="583" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="646" y1="120" x2="583" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<line x1="661" y1="120" x2="583" y2="148" stroke="var(--wb-sub,#586878)" stroke-width="1" />
+<rect x="548" y="148" width="70" height="20" rx="3" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.6" />
+<text x="583" y="162" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">潜向量 c</text>
+<rect x="624" y="148" width="42" height="20" rx="3" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.4" stroke-dasharray="3 2" />
+<text x="645" y="162" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">k_pos</text>
+<text x="608" y="187" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">512 维 + 64 维</text>
+<text x="608" y="208" font-size="12" text-anchor="middle" fill="var(--wb-green-ink,#175c48)" font-weight="700">≈ GQA 分 2.25 组</text>
+<text x="350" y="256" font-size="12" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">⭐ 前三种都在「少存几个头」，MLA 在「压到低秩，用的时候再展开」——两条不同的路</text>
+<text x="350" y="278" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">虚线那块 k_pos 是被单独拆出来的位置分量，只有 64 维、所有头共享（下面讲为什么要拆）</text>
+</svg>
+
+<figcaption>图里画 8 个 Q 头只是为了看得清；真实模型是 32～128 头，压缩比按同样比例放大。MLA 那一格的 Q 头一个都没少 —— 它省的不是头数，是每个 token 存下来的东西。</figcaption></figure>
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. ① 压缩：存潜向量，不存 K 和 V</h2>
+  <p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>MHA / GQA 缓存的是：</strong>k₁…k_h, v₁…v_h （一堆按头切好的向量）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>MLA 缓存的是： </strong>c = W_DKV · h （一个短向量，长度 d_c）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>要用的时候再展开：</strong>k = W_UK · c v = W_UV · c</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>W_DKV 是下投影（把 hidden 压到 d_c 维），W_UK / W_UV 是上投影（还原回每个头的 K、V）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>DeepSeek-V2 / V3 的实际配置是 128 个头、head_dim 128、d_c = 512。同样这套注意力配置，如果用 MHA 存，每 token 每层要存 2 × 128 × 128 = 32768 个数；MLA 只存 512 个（外加下面要讲的 64 个）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这不是&quot;无损压缩&quot;，但也不是&quot;硬砍&quot;：低秩投影当然会丢信息。关键是 W_DKV / W_UK / W_UV 是和整个模型一起训出来的 —— 模型自己学会了&quot;该往这 512 维里塞什么&quot;。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>和 GQA 的本质差别：</strong>GQA 的压缩是结构性的（强行让 4 个 Q 头共用一组 KV，这几个头的差异是真的没了）；MLA 的压缩是学出来的（每个头还是独立的，只是换了个存法）。DeepSeek-V2 论文在其评测设置中报告模型能力不低于对应对照；换模型、训练配方或任务后仍要重新评测，不能把它写成 MLA 的无条件保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. ② 吸收：为什么「展开」不用额外花钱</h2>
+  <p><strong>第一反应会担心：</strong>每一步都要把 c 展开成 128 个头的 K 和 V，那不是省了显存又搭上算力？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>关键在于 attention 分数可以这样重写：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msup><mi>q</mi><mi>T</mi></msup><mi>k</mi><mo>=</mo><msup><mi>q</mi><mi>T</mi></msup><mo stretchy="false">(</mo><msub><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow></msub><mtext> </mtext><mi>c</mi><mo stretchy="false">)</mo><mo>=</mo><mo stretchy="false">(</mo><msubsup><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow><mi>T</mi></msubsup><mi>q</mi><msup><mo stretchy="false">)</mo><mi>T</mi></msup><mi>c</mi></mrow><annotation encoding="application/x-tex">q^{T}k = q^{T}(W_{UK}\,c) = (W_{UK}^{T}q)^{T}c</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.0858em;vertical-align:-0.1944em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8913em;"><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span></span></span></span></span></span><span class="mord mathnormal" style="margin-right:0.03148em;">k</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.1413em;vertical-align:-0.25em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8913em;"><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span></span></span></span></span></span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">c</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.1413em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8913em;"><span style="top:-2.453em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.247em;"><span></span></span></span></span></span></span><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="mclose"><span class="mclose">)</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8913em;"><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span></span></span></span></span></span><span class="mord mathnormal">c</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>也就是说，上投影矩阵可以挪到 q 那一边去，和 q 自己的投影矩阵合并成一个矩阵 —— 这一步叫吸收（absorption）。合并之后：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>因果链</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>推理时根本不用把 K 展开</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>直接拿&quot;吸收过的 q&quot;和缓存里的 c 做内积</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同理 W_UV 可以吸收进输出投影 W_O</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Decode 阶段等于直接在潜空间里算注意力</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>代价不是零：</strong>吸收之后的矩阵更大，每一步的乘法量比 GQA 多。在部分低 batch、带宽受限的 Decode 负载中，计算单元可能利用不足，因此增加一些乘法、减少 KV 搬运可能是划算的；换成高 batch、不同硬件或不同算子后，瓶颈可能变化，不能固定写成某个计算单元空闲百分比。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MLA 的吸收改变了“计算量”和“KV 搬运量”的交换关系 —— 在低 batch、带宽受限的 Decode 负载中，它与 FlashAttention、投机解码一样，都可能通过增加一部分计算来减少更昂贵的数据搬运或权重读取；具体比例不能跨硬件和实现照搬。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>Prefill 往往具有更大的矩阵乘法和并行度，瓶颈可能与 Decode 不同；某些实现因此在 Prefill 显式展开 K/V、在 Decode 使用吸收路径。这是实现选择而非普遍最优解，应由目标内核、batch、长度和硬件测量决定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p class="xm-labeled-paragraph"><strong>MLA 走的是另一条路：</strong>缓存训练得到的低秩潜向量，再用投影参与注意力。DeepSeek 论文中的容量与质量数字只对其配置和评测成立，不能外推成 MLA 的通用倍率或质量保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>「吸收」会改变计算与搬运的交换关系：</strong>在部分低 batch、带宽受限的 Decode 负载中，计算单元可能利用不足，以额外计算换更少 KV 搬运才可能划算；Prefill、高 batch 或不同硬件上的瓶颈可能不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 8 章 多算 10-20% 换少搬 97%｜这里的位置：MLA 的吸收也是计算与搬运的交换；只有当前负载确实受带宽限制时才可能划算</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 19 章 用额外候选计算减少串行解码轮次｜这里的位置：与 MLA 都是条件化的资源交换；接受率、batch、带宽与计算利用率必须实测</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>16-4 讲 RoPE 和吸收打架时怎么办，以及 MLA 到底省了多少。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. MLA 和 MQA/GQA 走的是同一条路吗？它缓存的是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. MLA 的&quot;吸收&quot;是什么意思？为什么可以不显式展开 K、V？“以算换带宽”在什么负载条件下才可能划算？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 不是同一条路。MQA/GQA 减少 KV 头数；MLA 头数不按这条方式减少，而缓存低秩潜向量 c，再通过训练得到的投影使用它。DeepSeek-V2 论文在其模型和评测设置中报告能力不低于对照，但换模型、训练配方或任务后仍须重新评测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 因为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>q</mi><mi>T</mi></msup><mo stretchy="false">(</mo><msub><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow></msub><mi>c</mi><mo stretchy="false">)</mo><mo>=</mo><mo stretchy="false">(</mo><msubsup><mi>W</mi><mrow><mi>U</mi><mi>K</mi></mrow><mi>T</mi></msubsup><mi>q</mi><msup><mo stretchy="false">)</mo><mi>T</mi></msup><mi>c</mi></mrow><annotation encoding="application/x-tex">q^{T}(W_{UK}c) = (W_{UK}^{T}q)^{T}c</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.0913em;vertical-align:-0.25em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8413em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span></span></span></span></span></span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord mathnormal">c</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.1167em;vertical-align:-0.2753em;"></span><span class="mopen">(</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">W</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8413em;"><span style="top:-2.4247em;margin-left:-0.1389em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.10903em;">U</span><span class="mord mathnormal mtight" style="margin-right:0.07153em;">K</span></span></span></span><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2753em;"><span></span></span></span></span></span></span><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="mclose"><span class="mclose">)</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8413em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.13889em;">T</span></span></span></span></span></span></span></span></span><span class="mord mathnormal">c</span></span></span></span>，上投影矩阵可以移到 q 一侧并与 q 的投影合并，所以 Decode 可直接在潜空间计算，不必显式展开完整 K（W_UV 可相应吸收到输出投影）。代价是矩阵与乘法量变化；只有在低 batch、带宽受限且计算单元利用不足等负载下，“增加计算、减少搬运”才可能划算，必须按硬件、内核和长度实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="16-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">16-2</span>
+          <span class="chapter-card-title">KV Cache 有多大？容量公式与 GQA / MQA</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="16-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">16-4</span>
+          <span class="chapter-card-title">RoPE 解耦与 MLA 到底省了多少</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

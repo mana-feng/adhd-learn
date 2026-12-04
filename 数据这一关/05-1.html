@@ -1,0 +1,1658 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05-1 · 缺失有哪三种成因？同一份数据七种处理，偏差差 40 倍 · 数据这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="数据这一关" data-progress-key="data-progress" data-progress-file="05-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">05-1 · 缺失有哪三种成因？同一份数据七种处理，偏差差 40 倍</span>
+  <span class="prevnext"><a href="05-缺失不是一种东西.html" aria-label="上一页">←</a>
+  <a href="05-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">数据这一关 · 05-1</p>
+  <h1 id="page-title">05-1 · 缺失有哪三种成因？同一份数据七种处理，偏差差 40 倍</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>判断缺失机制只问一句：是谁决定了这个值不出现。MCAR 和什么都无关，MAR 只取决于已观测的字段，MNAR 取决于值本身或看不见的东西；MAR 和 MNAR 无法只凭数据区分。实跑里均值填充只碰了 x1，却把没动过的 x2 的系数从 −0.80 打到 −0.27。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出三种机制各取决于什么、哪些能从数据里验证；读懂七种处理的实跑表，说出均值填充把 b1、b2 各打偏多少；说出随机回归填充为什么反而更偏、加上什么后回到 −0.7%，以及这条为什么不适用于预测建模。</p>
+  <p class="prereq"><strong>先修：</strong>04 脏数据的十种形态（哨兵值先转成 NULL）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 三种成因：全看「这个值为什么没有」</a><a href="#s2">2. 实跑：同一份数据，七种处理，系数偏差差 40 倍</a><a href="#s3">回顾与衔接</a><a href="#_13">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把 MAR 当成「随机」。它是在你已经看到的东西的条件下随机，判断机制永远要靠业务（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 三种成因：全看「这个值为什么没有」</h2>
+  <p>df.fillna(df.mean()) 是这份教程里最贵的一行代码。缺失有三种成因完全不同的类型，需要三种完全不同的处理。用错了，你不是「损失了一点信息」—— 你是亲手造了一个偏差，然后把它喂进了模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>操作步骤</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 问一句话就够了：这一行的这个字段，是谁决定了它不出现？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. MCAR 完全随机缺失</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 缺不缺 和 任何东西 都无关</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 例：网络丢包、随机抽样只调查了 30% 的人、设备随机故障</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 现实中非常罕见。大多数被当成 MCAR 的其实不是</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. MAR 随机缺失（准确说是「条件随机」）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7. 缺不缺 只取决于你已经观测到的其他字段</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8. 例：老年用户填邮箱的比例低 —— 取决于「年龄」，而年龄你有</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>9. 某个渠道的埋点没上报某字段 —— 取决于「渠道」，而渠道你有</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>10. MNAR 非随机缺失</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>11. 缺不缺 取决于这个值本身，或取决于你没观测到的东西</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>12. 例：高收入的人不愿意填收入</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>13. 病重的病人没能做完那项检查</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>14. 系统在高负载时丢日志 —— 而&quot;高负载&quot;恰恰是故障样本的特征</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MAR 里的那个 R 骗了所有人。MAR 不是「随机」，是「在你已经看到的东西的条件下随机」。这个区别决定了：在 MAR 和模型设定成立时，合适的方法可减少偏差；MNAR 通常还需要外部信息、额外假设与敏感性分析。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三者最本质的区别，是「能不能从数据里验证」：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">缺失取决于</th><th scope="col">能从数据里验证吗</th><th scope="col">推断还依赖什么</th></tr></thead>
+  <tbody><tr><th scope="row">MCAR</th><td>什么都不取决于</td><td>✅ 可以证伪（见下面的检验）</td><td>模型设定、估计目标及相应条件</td></tr><tr><th scope="row">MAR</th><td>已观测的字段</td><td>不能证明，只能证伪 MCAR</td><td>模型设定、估计目标及相应条件</td></tr><tr><th scope="row">MNAR</th><td>缺失的值本身 / 未观测的东西</td><td>❌ 原则上不可能 </td><td>仅凭观测数据通常不可识别；需额外假设或信息</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么 MAR 和 MNAR 无法用数据区分：区分它们需要知道「缺掉的那些值长什么样」—— 而那正是缺掉的东西。所以判断机制这件事，永远是业务判断，不是统计判断。数据能帮你做的只有一件：排除 MCAR。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 实跑：同一份数据，七种处理，系数偏差差 40 倍</h2>
+  <p>真实模型是 y = 2.0 + 1.5·x1 − 0.8·x2 + ε，n = 20000，x1（会缺失，比如「月收入」）和 x2（完整观测，比如「注册天数」）的相关系数 0.60，三种机制各造出约 30% 的缺失。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>rng = np.random.default_rng(</span><span class="mi">42</span><span>)</span>
+<span>N, B1, B2 = </span><span class="mi">20000</span><span>, </span><span class="mi">1.5</span><span>, -</span><span class="mi">0.8</span>
+<span>x2 = rng.normal(</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>, N)</span>
+<span>x1 = </span><span class="mi">0.6</span><span> * x2 + np.sqrt(</span><span class="mi">1</span><span> - </span><span class="mi">0.36</span><span>) * rng.normal(</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>, N)</span>
+<span>e = rng.normal(</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>, N)</span>
+<span>y = </span><span class="mi">2.0</span><span> + B1 * x1 + B2 * x2 + e</span>
+<span>sig = </span><span class="k">lambda</span><span> z: </span><span class="mi">1</span><span> / (</span><span class="mi">1</span><span> + np.exp(-z))</span>
+
+<span>MECH = {</span><span class="s2">"MCAR"</span><span>: np.full(N, </span><span class="mi">0.30</span><span>),</span>
+<span class="s2">        "MAR"</span><span>:  sig(-</span><span class="mi">1.05</span><span> + </span><span class="mi">1.6</span><span> * x2),          </span><span class="c1"># 只依赖【已观测的】x2</span>
+<span class="s2">        "MNAR"</span><span>: sig(-</span><span class="mi">1.30</span><span> + </span><span class="mi">1.2</span><span> * x1 + </span><span class="mi">1.2</span><span> * e)}  </span><span class="c1"># 依赖它自己 + y 里说不清的那部分</span>
+
+<span class="k">def</span><span class="nf"> ols</span><span>(X, yy):</span>
+<span>    A = np.column_stack([np.ones(</span><span class="nb">len</span><span>(yy)), X])</span>
+<span class="k">    return</span><span> np.linalg.lstsq(A, yy, rcond=</span><span class="k">None</span><span>)[</span><span class="mi">0</span><span>]</span>
+
+<span class="k">def</span><span class="nf"> compare</span><span>(m):</span>
+<span>    obs, out = ~m, {}</span>
+<span>    out[</span><span class="s2">"完整数据（上帝视角）"</span><span>] = ols(np.column_stack([x1, x2]), y)</span>
+<span>    xm = x1.copy(); xm[m] = x1[obs].mean()</span>
+<span>    out[</span><span class="s2">"均值填充"</span><span>] = ols(np.column_stack([xm, x2]), y)</span>
+<span>    out[</span><span class="s2">"均值填充+缺失指示"</span><span>] = ols(np.column_stack([xm, x2, m.astype(</span><span class="nb">float</span><span>)]), y)</span>
+<span>    out[</span><span class="s2">"整行删除"</span><span>] = ols(np.column_stack([x1[obs], x2[obs]]), y[obs])</span>
+<span>    a = ols(x2[obs].reshape(-</span><span class="mi">1</span><span>, </span><span class="mi">1</span><span>), x1[obs])</span>
+<span>    xr = x1.copy(); xr[m] = a[</span><span class="mi">0</span><span>] + a[</span><span class="mi">1</span><span>] * x2[m]</span>
+<span>    out[</span><span class="s2">"回归填充(只用x2)"</span><span>] = ols(np.column_stack([xr, x2]), y)</span>
+<span>    res = x1[obs] - (a[</span><span class="mi">0</span><span>] + a[</span><span class="mi">1</span><span>] * x2[obs])</span>
+<span>    xs = x1.copy(); xs[m] = a[</span><span class="mi">0</span><span>] + a[</span><span class="mi">1</span><span>] * x2[m] + rng.normal(</span><span class="mi">0</span><span>, res.std(), m.sum())</span>
+<span>    out[</span><span class="s2">"随机回归填充(只用x2)"</span><span>] = ols(np.column_stack([xs, x2]), y)</span>
+<span>    b = ols(np.column_stack([x2[obs], y[obs]]), x1[obs])   </span><span class="c1"># ⭐ 填充模型里带上 y</span>
+<span>    pred = b[</span><span class="mi">0</span><span>] + b[</span><span class="mi">1</span><span>] * x2 + b[</span><span class="mi">2</span><span>] * y</span>
+<span>    r2 = (x1[obs] - pred[obs]).std()</span>
+<span>    xy = x1.copy(); xy[m] = pred[m] + rng.normal(</span><span class="mi">0</span><span>, r2, m.sum())</span>
+<span>    out[</span><span class="s2">"随机回归填充(x2+y)"</span><span>] = ols(np.column_stack([xy, x2]), y)</span>
+<span class="k">    return</span><span> out</span>
+
+<span class="k">for</span><span> k, p </span><span class="k">in</span><span> MECH.items():</span>
+<span class="nb">    print</span><span>(k, {n: </span><span class="nb">round</span><span>(b[</span><span class="mi">1</span><span>], </span><span class="mi">4</span><span>) </span><span class="k">for</span><span> n, b </span><span class="k">in</span><span> compare(rng.random(N) &#x3C; p).items()})</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MAR 的结果（真值 b1 = 1.500，b2 = −0.800，缺失率 32.9%）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  
+  <thead><tr><th scope="col">处理方式</th><th scope="col">b1</th><th scope="col">偏差</th><th scope="col">b2</th><th scope="col">偏差</th></tr></thead>
+  <tbody><tr><th scope="row">完整数据（上帝视角）</th><td>+1.4994</td><td>−0.0%</td><td>−0.8002</td><td>−0.000</td></tr><tr><th scope="row">均值填充</th><td>+1.2417</td><td>−17.2%</td><td>−0.2676</td><td>+0.532</td></tr><tr><th scope="row">均值填充 + 缺失指示</th><td>+1.3318</td><td>−11.2%</td><td>−0.4536</td><td>+0.346</td></tr><tr><th scope="row">整行删除</th><td>+1.4970</td><td>−0.2%</td><td>−0.7945</td><td>+0.006</td></tr><tr><th scope="row">回归填充（只用 x2）</th><td>+1.4970</td><td>−0.2%</td><td>−0.7890</td><td>+0.011</td></tr><tr><th scope="row">随机回归填充（只用 x2）</th><td>+0.9981</td><td>−33.5%</td><td>−0.4994</td><td>+0.301</td></tr><tr><th scope="row">随机回归填充（x2 + y）</th><td>+1.4900</td><td>−0.7%</td><td>−0.7894</td><td>+0.011</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MNAR 的结果（缺失率 29.6%）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  
+  <thead><tr><th scope="col">处理方式</th><th scope="col">b1</th><th scope="col">偏差</th><th scope="col">b2</th><th scope="col">偏差</th></tr></thead>
+  <tbody><tr><th scope="row">均值填充</th><td>+1.0560</td><td>−29.6%</td><td>−0.2861</td><td>+0.514</td></tr><tr><th scope="row">均值填充 + 缺失指示</th><td>+1.2077</td><td>−19.5%</td><td>−0.5414</td><td>+0.259</td></tr><tr><th scope="row">整行删除</th><td>+1.3601</td><td>−9.3%</td><td>−0.7980</td><td>+0.002</td></tr><tr><th scope="row">回归填充（只用 x2）</th><td>+1.3601</td><td>−9.3%</td><td>−0.6480</td><td>+0.152</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这两张表里有三个反直觉的结论，值得单独记住：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li>① 偏差会传染给你根本没动过的特征。均值填充只碰了 x1，却把 x2 的系数从 −0.80 打到 −0.27（错了 66%）—— 比 x1 自己的 17% 严重得多。因为填充改变的是相关结构，而不只是那一列。
+      </li><li>② 看起来最&quot;讲究&quot;的方法，偏得最厉害。随机回归填充恢复了方差（填充后 std = 1.004，原始 1.003），结果 b1 偏了 −33.5%，比无脑均值填充还糟一倍。原因只有一个：填充模型里没有 y。加上 y 之后立刻回到 −0.7%。
+      </li><li>③ 本例同一个方法在两种机制下的偏差不同，不能推广成所有 MAR/MNAR 的固定结论。整行删除在 MAR 下是 −0.2%，在 MNAR 下是 −9.3%—— 而你无法从数据里分辨自己处在哪一种。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>为什么「填充模型必须带上 y」：</strong>填充的目的不是「猜一个像样的数」，而是在给定所有已知信息（包括标签）的条件下，从 x1 的后验分布里抽一个样本。把 y 排除在外，等于对模型宣布：「这些行的 x1 和 y 没关系」—— 于是斜率被系统性地拉平。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>但这里有个巨大的陷阱：填充模型用了 y，而推理时你没有 y。这条只适用于估计系数 / 做统计推断。做预测建模时，可比较仅用预测时可得特征的折内填充、原生支持缺失的模型与缺失指示；不能使用待预测的 y。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>缺失有三种成因，需要三种处理。中间那一档的名字骗人——它不是「随机」，是「在你已看到的东西的条件下随机」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>后两种原则上无法用数据区分，因为区分它们需要知道缺掉的值长什么样，而那正是缺掉的东西。数据唯一能做的是排除最理想的那一档；判断机制永远是业务判断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 4 章 脏数据的十种形态｜为什么：</strong>哨兵值先转成 NULL，才轮到这一章；「最高频单值占比」能抓住本章的事故</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>机器学习的数学原理 13 EM与高斯混合｜为什么：「填充 = 从后验分布抽样」的原理版：EM 就是「缺失/隐变量」的正式框架，那一章把「缺失值填补」明写成它的应用之一</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>机器学习的数学原理 01 最大似然｜为什么：上面那句「必须带上 y」的根：选损失函数 = 选你对噪声的信念，所以填充模型也必须建成「以其他特征和 y 为条件」的那个分布</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>SQL 查询这一关 04 NULL 与三值逻辑｜为什么：同名不同物：这一章讲缺失的成因（MCAR/MAR/MNAR）和该不该填；那一章讲值已经是 NULL 之后 SQL 怎么对待它。缺失机制处理得再对，照样会被三值逻辑打中</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>05-2 讲均值填充错在哪、缺失本身怎样成为信息，以及怎样诊断缺失机制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_13">✅ 检查点</h2>
+  <p>1. MCAR / MAR / MNAR 各自取决于什么？MAR 里的 &quot;R&quot; 为什么骗人？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 三种机制里，哪些能从数据里验证、哪些不能？为什么 MAR 和 MNAR 原则上无法区分？数据唯一能帮你做的是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. MAR 实跑里，均值填充把 b1 和 b2 分别打偏了多少？为什么说「偏差会传染给你没动过的特征」？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 随机回归填充恢复了方差，为什么反而偏了 −33.5%？加上什么之后回到 −0.7%？为什么这条不适用于预测建模？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 整行删除在 MAR 和 MNAR 下的偏差分别是多少？这个对比说明了什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. MCAR：缺不缺和任何东西都无关；MAR：只取决于已观测到的其他字段（老年用户少填邮箱 → 取决于年龄，而年龄你有）；MNAR：取决于这个值本身或你没观测到的东西（高收入不填收入、高负载丢日志）。&quot;R&quot; 骗人是因为MAR 不是「随机」，是「在你已经看到的东西的条件下随机」——这个区别决定了 MAR 能修回来、MNAR 修不回来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. MCAR 可以证伪（用已观测特征预测缺失，AUC 明显 &gt; 0.5 就不是 MCAR）；MAR 不能被证明，只能证伪 MCAR；MNAR 原则上不可能从数据验证。因为区分 MAR 和 MNAR 需要知道缺掉的那些值长什么样，而那正是缺掉的东西。数据唯一能做的是排除 MCAR，判断机制永远是业务判断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. b1 从 1.500 → 1.2417（−17.2%）；b2 从 −0.800 → −0.2676（错了 66%，偏差 +0.532）。均值填充只碰了 x1，却把没动过的 x2 打得更惨 —— 因为填充改变的是特征之间的相关结构，而不只是那一列。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 因为填充模型里没有 y：把 y 排除在外等于告诉模型「这些行的 x1 和 y 没关系」，于是这些行把 x1–y 的关系稀释掉，斜率被系统性拉平。加上 y 之后从 −33.5% 回到 −0.7%。不适用于预测建模是因为推理时你没有 y；预测场景可比较仅用预测时可得特征的折内填充、原生支持缺失的模型与缺失指示，不能使用待预测的 y。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. MAR 下 −0.2%，MNAR 下 −9.3%。说明本例同一个方法在两种机制下的偏差不同，不能推广成普遍无偏保证，而你无法从数据里分辨自己处在哪一种 —— 这就是为什么必须靠业务判断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="05-缺失不是一种东西.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05</span>
+          <span class="chapter-card-title">缺失不是一种东西</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-2</span>
+          <span class="chapter-card-title">均值填充错在哪？缺失本身是信息，机制怎么诊断</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

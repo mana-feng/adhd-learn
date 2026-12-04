@@ -1,0 +1,1221 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-4 · 决策树、显存碎片与一张速查表 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="09-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-4 · 决策树、显存碎片与一张速查表</span>
+  <span class="prevnext"><a href="09-3.html" aria-label="上一页">←</a>
+  <a href="05-互联与集群拓扑.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 09-4</p>
+  <h1 id="page-title">09-4 · 决策树、显存碎片与一张速查表</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>决策树从「batch = 1 仍 OOM 吗」分两路：是，先看状态、激活、工作区和分配器；否，峰值和 batch 有关，先定位激活或工作区。「明明还有显存却 OOM」可能是空闲块不适合当前请求，但要结合快照、统计和失败请求确认；empty_cache() 不会释放活跃张量。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>沿决策树为一次 OOM 选出排查路径；说出哪些现象提示要检查分配器、怎样核实；按速查表说出每种手段省哪块、代价是什么，FlashAttention 降低了什么、没降低什么。</p>
+  <p class="prereq"><strong>先修：</strong>09-3；08 FlashAttention。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 决策树（照着走）</a><a href="#s2">2. 显存碎片：那个「明明还有显存却 OOM」</a><a href="#s3">3. 一张速查表</a><a href="#s4">4. 条件与依据</a><a href="#s5">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>看到 reserved 和 allocated 差距大就断定是碎片。缓存本来就会造成差距，没有统一的百分比诊断线（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 决策树（照着走）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia reading-diagram repair-diagram wb-fig" id="relationship-aimd-09-1" style="--diagram-width:720px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 752 435" role="img" aria-label="从上往下读问题；满足条件走右边，不满足再往下。右侧是选择入口，具体限制与原有说明保留在图下。" class="wb-svg" data-wb-styled="1" style="--wb-max-w:648px" data-wb-wide="1"><title>从上往下读问题；满足条件走右边，不满足再往下。右侧是选择入口，具体限制与原有说明保留在图下。</title><path aria-hidden="true" d="M2 3 Q355.2 -2 738 3 L737 420 Q407 425 2 420 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="20" y="30" font-size="20" text-anchor="start" fill="var(--wb-ink,#344453)">按问题逐步判断</text><rect x="20" y="65" width="300" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="170.0" y="93" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">batch = 1 仍然 OOM？</text><rect x="395" y="65" width="300" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="545.0" y="93" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">核对状态、激活与工作区</text><line x1="320" y1="101" x2="395" y2="101" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon fill="var(--wb-sub,#586878)" points="395.0,101.0 386.0,106.0 386.0,96.0" /><text x="356" y="87" font-size="16" text-anchor="middle" fill="var(--wb-ink,#344453)">是</text><line x1="170" y1="113" x2="170" y2="195" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon fill="var(--wb-sub,#586878)" points="170.0,195.0 165.0,186.0 175.0,186.0" /><text x="187" y="138" font-size="16" text-anchor="start" fill="var(--wb-ink,#344453)">否</text><rect x="20" y="195" width="300" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="170.0" y="223" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">时好时坏，容量看似够？</text><rect x="395" y="195" width="300" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="545.0" y="223" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">检查碎片与分配</text><line x1="320" y1="231" x2="395" y2="231" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon fill="var(--wb-sub,#586878)" points="395.0,231.0 386.0,236.0 386.0,226.0" /><text x="356" y="217" font-size="16" text-anchor="middle" fill="var(--wb-ink,#344453)">是</text><line x1="170" y1="243" x2="170" y2="325" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon fill="var(--wb-sub,#586878)" points="170.0,325.0 165.0,316.0 175.0,316.0" /><text x="187" y="289" font-size="16" text-anchor="start" fill="var(--wb-ink,#344453)">否</text><rect x="20" y="325" width="675" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="357.5" y="353" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">结合快照核对激活、状态与分配</text></svg><figcaption>从上往下读问题；满足条件走右边，不满足再往下。右侧是选择入口，具体限制与原有说明保留在图下。</figcaption></figure>
+
+
+
+
+
+
+
+<p>图下说明</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>OOM 了</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>batch=1 仍 OOM？不能仅凭这一点定因</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>是 → 先看状态、激活、工作区和分配器；确认状态占主要峰值时再比较下列方案</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 任务允许参数高效微调吗？</strong>→ 比较 LoRA / QLoRA 与全量微调目标
+      </li><li class="xm-list-lead"><strong>② 状态占主要峰值？</strong>→ 比较低精度状态、Adafactor 与分片
+      </li><li class="xm-list-lead"><strong>③ 上 ZeRO-2 → </strong>ZeRO-3（第 11 章）
+      </li><li class="xm-list-lead"><strong>④ 还不行 → </strong>张量并行 / 流水线并行（第 12-13 章）
+      </li><li class="xm-list-lead"><strong>⑤ 容量仍不足且传输可接受？</strong>→ 评估 CPU/NVMe Offload，并测主机内存与吞吐
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>否 → 峰值与 batch 设置有关，仍需定位激活或工作区，再比较下列方案</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① M_act 占主要峰值？</strong>→ 评估梯度检查点并测重算代价
+      </li><li>② FlashAttention（第 8 章：减少注意力中间矩阵的额外保存与 HBM 搬运，主计算仍是 O(n²d)）
+      </li><li class="xm-list-lead"><strong>③ 序列长度能不能减？</strong>能不能 packing？
+      </li><li>④ 序列并行（超长序列时）
+      </li><li>⑤ 减小 micro batch + 梯度累积
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>时好时坏 / 显存看似够但报 OOM？→ 检查峰值、工作区及分配快照；碎片只是候选原因</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 显存碎片：那个「明明还有显存却 OOM」</h2>
+  <p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>以下只是排查线索，不能单独证明碎片：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>· 报错说&quot;tried to allocate 2GB，free 8GB&quot;但还是失败</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>· 训练跑了几小时后突然 OOM</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>· reserved 与 allocated 差距较大；缓存本就可能造成差距，没有统一 20% 诊断阈值</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>一种可能：</strong>空闲块分布不适合当前分配请求，</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但需结合快照、统计和失败请求确认，并排查活跃张量、工作区及其他占用</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># ⭐ 三个常用手段</span>
+<span class="k">import</span><span> os</span>
+<span class="c1"># 在 CUDA 初始化前设置；实际运行优先从外部环境传入</span>
+<span>os.environ.setdefault(</span><span class="s2">"PYTORCH_ALLOC_CONF"</span><span>, </span><span class="s2">"expandable_segments:True"</span><span>)</span>
+<span class="k">import</span><span> torch</span>
+
+<span>torch.cuda.empty_cache()          </span><span class="c1"># 仅释放未使用缓存；别当作释放活跃张量</span>
+
+<span class="c1"># 候选措施：让形状更规律，例如把变长序列分桶</span>
+<span class="c1"># 是否有效要由快照、分配统计和峰值复测确认</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>旧版本请核对分配器配置名 <code>PYTORCH_CUDA_ALLOC_CONF</code>；仅在目标后端支持时测试该选项。<a href="https://docs.pytorch.org/docs/stable/notes/cuda.html#memory-management" target="_blank" rel="noopener">依据：PyTorch CUDA 内存管理</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>empty_cache() 可释放未使用缓存，但不会释放活跃张量；频繁调用可能增加重新分配或同步开销。若快照支持分配模式问题，可尝试让分配模式更规律 —— 固定形状、分桶、expandable_segments。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 一张速查表</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">手段</th><th scope="col">省哪块</th><th scope="col">容量变化与边界</th><th scope="col">代价</th></tr></thead>
+  <tbody><tr><th scope="row">梯度检查点</th><td>激活</td><td>只省激活；理想顺序链可到约 O(√L)</td><td>重算增加；按峰值与 step time 实测</td></tr><tr><th scope="row">FlashAttention</th><td>激活</td><td>避免额外保存 O(n²) 中间矩阵，常降到 O(nd)</td><td>精确注意力计算仍是 O(n²d)；受后端与形状限制</td></tr><tr><th scope="row">ZeRO-3 / FSDP</th><td>参数+梯度+优化器</td><td>被分片项理想接近 ÷N</td><td>通信、聚合临时量与未分片峰值</td></tr><tr><th scope="row">8-bit Adam</th><td>优化器</td><td>状态位宽与主权重分别核算</td><td>质量、速度与算子支持需评测</td></tr><tr><th scope="row">LoRA</th><td>梯度+优化器</td><td>只缩小可训练梯度/状态，比例取决于 rank 与目标层</td><td>只适用微调；能力与全量微调不等价</td></tr><tr><th scope="row">BF16</th><td>实际采用 BF16 保存的参数/激活等</td><td>FP32→BF16 的对应张量减半，不等于整个峰值减半</td><td>硬件/算子支持、数值范围与精度需验证</td></tr><tr><th scope="row">CPU offload</th><td>被卸载的参数/状态/激活</td><td>按实际卸载集合核算</td><td>主机内存与传输增加，是否变慢取决于重叠</td></tr><tr><th scope="row">减小 batch</th><td>激活</td><td>常降低随 micro-batch 增长的激活；并非所有项线性</td><td>利用率与通信占比可能变差，需实测</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>注意 FlashAttention 和混合精度这两行：它们往往应在目标硬件与框架上优先评估，但不是免费开关。先确认支持的后端、实际 dtype、数值质量与峰值变化，再决定是否继续叠加检查点、分片或 Offload。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 条件与依据</h2>
+  <p>峰值账本是容量预算，不是假装所有分项同时到峰值。检查点、低精度、分片与 Offload 的节省/耗时取决于模型图、输入形状、硬件、互联和实现，不能当固定承诺。8-bit Adam 两份矩的存储不应与包含 FP32 主权重的 12 字节直接混算。batch=1 仍 OOM 也可能是激活、工作区或分配模式问题。梯度累积需处理不足整组的尾窗口，按实际样本数归一化；DDP 中间微步只有在前向和反向都位于 no_sync() 内时才跳过同步，窗口边界和尾窗口最后一步必须同步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>PyTorch CUDA 内存说明；PyTorch Activation Checkpointing；DeepSpeed ZeRO；本站第 8 章：FlashAttention 的 I/O 与复杂度边界</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>决策树提供排查入口，先按快照确认主要占用。状态占峰值时比较 LoRA、低精度优化器或分片；激活/工作区占峰值时比较检查点、注意力实现、序列长度与 micro-batch，逐项复测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>看似还有空闲容量却分配失败，需要继续检查峰值与分配状态，不能凭现象或缓存差值确诊碎片。稳定形状、分桶或分配器选项应在证据支持时尝试；empty_cache() 不能释放活跃张量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>最后一句是顺序问题：</strong>先评估目标硬件上可用的注意力内核与混合精度，但把它们当作需要验证的候选基线，而不是免费开关；之后再按峰值主因叠加检查点、分片或 Offload，每次只改一项并复测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 6 章 混合精度｜这里的位置：</strong>只缩小实际采用低精度保存的张量；硬件、算子和数值质量另行验证</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 8 章 FlashAttention｜这里的位置：减少注意力中间矩阵的额外保存与 HBM 搬运；不改变精确注意力的 O(n²d) 主计算</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一章：</strong><a href="05-互联与集群拓扑.html">05 · 互联与集群拓扑</a>，进入分布式训练。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 哪些现象提示需要检查分配器？如何核实并选择措施？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. FlashAttention 到底降低了什么，没有降低什么？为什么混合精度也不是免费开关？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 分配失败、运行一段时间后 OOM 或缓存差值变大，都只是调查入口。先核对活跃张量/工作区峰值、其他占用与分配快照；若证据支持分配模式问题，再比较分桶、稳定形状和匹配 backend 的配置。empty_cache() 不释放活跃张量，频繁调用还可能增加开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. FlashAttention 通过分块避免额外保存 O(n²) 注意力中间矩阵，常把额外保存量降到 O(nd)，但精确注意力的主要计算仍是 O(n²d)。混合精度只缩小真正采用低精度存储的张量，还需验证硬件/算子支持、缩放、溢出和任务质量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-3</span>
+          <span class="chapter-card-title">七件武器（下）：CPU Offload、PEFT、梯度累积与组合顺序</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05-互联与集群拓扑.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05</span>
+          <span class="chapter-card-title">互联与集群拓扑</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

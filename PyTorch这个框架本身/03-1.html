@@ -1,0 +1,1591 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03-1 · 什么算就地；版本计数器；三种会报错的形态 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="03-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03-1 · 什么算就地；版本计数器；三种会报错的形态</span>
+  <span class="prevnext"><a href="03-三种就地操作报错.html" aria-label="上一页">←</a>
+  <a href="03-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 03-1</p>
+  <h1 id="page-title">03-1 · 什么算就地；版本计数器；三种会报错的形态</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>就地操作把结果写回原张量。普通张量的版本计数器会记录框架知道的就地修改，视图与 detach 别名可共享计数器；前向保存的版本在反向取用时对不上，就会报错。直接修改需要梯度的叶子或其视图通常在写入时就报错。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>认出三类就地写法；用 _version 观察版本计数器；看报错原文分清形态①②③，并从形态③的报错里读出张量形状和算子。</p>
+  <p class="prereq"><strong>先修：</strong>01 张量到底是什么；02 autograd 怎么建图。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 8 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 就地操作省什么、付什么</a><a href="#s2">2. 先说清什么算「就地」</a><a href="#s3">3. 版本计数器：它怎么发现你改了</a><a href="#s4">4. 形态①：叶子被就地改（报在你写的那一行）</a><a href="#s5">5. 形态②：叶子的视图被就地改（报的是另一句话）</a><a href="#s6">6. 形态③：反向要用的中间结果被就地改（报在 backward() 那一行）</a><a href="#s7">回顾与衔接</a><a href="#_11">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为报错的那一行就是出错的那一行。形态③是 backward() 报的，真正的就地修改在几十行之前的前向里（第 6 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 就地操作省什么、付什么</h2>
+  <p>就地操作省下的是一次内存分配，付出的代价是「autograd 记的账可能对不上」。PyTorch 用一个叫版本计数器的东西来抓这件事 —— 它能抓住三种形态，抓不住第四种。本章把这四种形态各跑一遍，报错原文逐字抄下来，然后告诉你分别该怎么改。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>本章存在的理由：</strong>ML 基础 11 章的「梯度断流四来源」里，第四条只写了一句 「原地操作（in-place）：x += 1 有时会破坏计算图，改成 x = x + 1」。这一章就是把那个「有时」拆开 —— 什么时候会、什么时候不会、什么时候会但不报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 先说清什么算「就地」</h2>
+  <p><strong>判据只有一条：</strong>结果写回原来那块内存，还是写进新分配的一块。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>a = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>])</span>
+<span>b = a + </span><span class="mi">1</span><span class="c1">                      # 非就地：结果放进新分配的一块内存</span>
+<span class="nb">print</span><span>(</span><span class="s2">"a + 1     和 a 同一块内存吗:"</span><span>, b.data_ptr() == a.data_ptr())</span>
+<span>before = a.data_ptr()</span>
+<span>a.add_(</span><span class="mi">1</span><span>)                      </span><span class="c1"># ⭐ 下划线后缀 = 就地</span>
+<span class="nb">print</span><span>(</span><span class="s2">"a.add_(1) 之后 a 还是原来那块吗:"</span><span>, a.data_ptr() == before, </span><span class="s2">" a ="</span><span>, a.tolist())</span>
+
+<span>x = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>])</span>
+<span>y = x</span>
+<span>y += </span><span class="mi">1</span><span class="c1">                         # ⭐ += 也是就地</span>
+<span class="nb">print</span><span>(</span><span class="s2">"y += 1     之后 x ="</span><span>, x.tolist(), </span><span class="s2">" y is x:"</span><span>, y </span><span class="k">is</span><span> x)</span>
+
+<span>p = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>])</span>
+<span>q = p</span>
+<span>q = q + </span><span class="mi">1</span><span class="c1">                      # 不是就地：q 被重新绑到了新对象上</span>
+<span class="nb">print</span><span>(</span><span class="s2">"q = q + 1  之后 p ="</span><span>, p.tolist(), </span><span class="s2">" q is p:"</span><span>, q </span><span class="k">is</span><span> p)</span>
+
+<span>s = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>, </span><span class="mi">3.0</span><span>])</span>
+<span>s[</span><span class="mi">0</span><span>] = </span><span class="mi">99</span><span class="c1">                      # ⭐ 下标赋值也是就地</span>
+<span class="nb">print</span><span>(</span><span class="s2">"s[0] = 99  之后 s ="</span><span>, s.tolist())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">a + 1     和 a 同一块内存吗: False
+a.add_(1) 之后 a 还是原来那块吗: True  a = [2.0, 3.0]
+y += 1     之后 x = [2.0, 3.0]  y is x: True
+q = q + 1  之后 p = [1.0, 2.0]  q is p: False
+s[0] = 99  之后 s = [99.0, 2.0, 3.0]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三种写法都是就地，别只盯着下划线：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">写法</th><th scope="col">就地吗</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">t.add_(1)、t.mul_(2)、t.zero_()、t.clamp_(0)</th><td>是</td><td>下划线后缀是 PyTorch 的统一约定</td></tr><tr><th scope="row">t += 1、t *= 2、t -= lr * g</th><td>是</td><td>Python 的 __iadd__，最容易被忽略的一种</td></tr><tr><th scope="row">t[0] = 99、t[0:2] = v、t[mask] = 0</th><td>是</td><td>下标赋值写的就是原来那块内存</td></tr><tr><th scope="row">t = t + 1</th><td>不是</td><td>造了个新张量，把名字重新绑上去</td></tr><tr><th scope="row">torch.relu_(t)、F.relu(t, inplace=True)</th><td>⭐ 是</td><td>函数名带下划线、或者带 inplace=True 参数</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>y += 1 和 y = y + 1 在纯 Python 的数字上没区别，在张量上是两件事。上面 y += 1 把 x 也改掉了（它们本来就是同一个对象），q = q + 1 没有。这是「我明明没动那个变量，它怎么变了」的头号来源。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 版本计数器：它怎么发现你改了</h2>
+  <p>版本计数器是 autograd 用来登记就地修改的整数；普通视图和 <code>detach()</code> 返回的别名与原张量共用计数器。<code>_version</code> 这里只用于诊断，不作为应用逻辑的依赖。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>t = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"刚建出来      _version ="</span><span>, t._version)</span>
+<span>t += </span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"+= 之后        _version ="</span><span>, t._version)</span>
+<span>t.mul_(</span><span class="mi">2</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"mul_ 之后      _version ="</span><span>, t._version)</span>
+<span>u = t * </span><span class="mi">3</span>
+<span class="nb">print</span><span>(</span><span class="s2">"非就地的产物   _version ="</span><span>, u._version, </span><span class="s2">"  而 t 仍然是"</span><span>, t._version)</span>
+
+<span>x = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>, </span><span class="mi">3.0</span><span>])</span>
+<span>v = x[</span><span class="mi">0</span><span>:</span><span class="mi">2</span><span>]                       </span><span class="c1"># 视图：和 x 共享同一块内存</span>
+<span>v += </span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"改视图之后     x._version ="</span><span>, x._version, </span><span class="s2">" v._version ="</span><span>, v._version)</span>
+
+<span>d = x.detach()                   </span><span class="c1"># ⚠️ detach 出来的也共享同一个计数器</span>
+<span>d.mul_(</span><span class="mi">2</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"改 detach 之后 x._version ="</span><span>, x._version)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">刚建出来      _version = 0
++= 之后        _version = 1
+mul_ 之后      _version = 2
+非就地的产物   _version = 0   而 t 仍然是 2
+改视图之后     x._version = 1  v._version = 1
+改 detach 之后 x._version = 2</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 259" role="img" aria-label="同一组视图共享版本计数，报错时机却不同" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 251 Q330 255 7 251 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q164.73 -4 323 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">同一组视图共享版本计数，报错时机却不同</text>
+<path d="M32 67 Q110.667 64 189.333 67 Q194.333 66 193.333 72 L193.333 95 Q194.333 101 188.333 100 Q110.667 103 33 100 Q27 101 28 95 L28 72 Q27 66 32 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">x / 切片 v</text>
+<path d="M197.333 84 Q206.333 82 213.333 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 67 Q300 64 378.667 67 Q383.667 66 382.667 72 L382.667 95 Q383.667 101 377.667 100 Q300 103 222.333 100 Q216.333 101 217.333 95 L217.333 72 Q216.333 66 221.333 67 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">v += 1：版本 1</text>
+<path d="M386.667 84 Q395.667 82 402.667 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 67 Q489.333 64 568 67 Q573 66 572 72 L572 95 Q573 101 567 100 Q489.333 103 411.667 100 Q405.667 101 406.667 95 L406.667 72 Q405.667 66 410.667 67 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">detach 后改：版本 2</text>
+<path d="M32 120 Q159.5 117 287 120 Q292 119 291 125 L291 195 Q292 201 286 200 Q159.5 203 33 200 Q27 201 28 195 L28 125 Q27 119 32 120 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">正向当场阻止</text>
+<text x="38" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">需梯度的叶子被就地改</text>
+<text x="38" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">或修改这类叶子的视图</text>
+<path d="M313 120 Q440.5 117 568 120 Q573 119 572 125 L572 195 Q573 201 567 200 Q440.5 203 314 200 Q308 201 309 195 L309 125 Q308 119 313 120 Z" fill="var(--wb-pink,#fce7f3)" stroke="var(--wb-pink-ink,#8f2d56)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">反向才发现</text>
+<text x="319" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">sigmoid 保存了输出 v0</text>
+<text x="319" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">再次读取时发现已变成 v1</text>
+<text x="27" y="229" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">两行是不同的示例：第一行观测计数，第二行对比报错时机。</text>
+</g>
+</svg>
+<figcaption>先看原张量与视图如何一起涨版本，再看 sigmoid 为什么能在反向时发现版本不匹配。依据：<a href="https://docs.pytorch.org/docs/stable/notes/autograd.html#in-place-correctness-checks" target="_blank" rel="noopener">Autograd mechanics：原地正确性检查</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>节点在前向存张量时记下版本；反向解包时发现版本已变，就不会拿新值算旧前向的梯度。不是任何共享同一段物理内存的对象都共享计数器；绕过框架的改法见 <a href="03-2.html">03-2</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 形态①：叶子被就地改（报在你写的那一行）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span class="k">try</span><span>:</span>
+<span>    x += </span><span class="mi">1</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"形态① ->"</span><span>, e)</span>
+
+<span>y = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>])           </span><span class="c1"># 不要梯度，随便改</span>
+<span>y += </span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"不要梯度的张量:"</span><span>, y.tolist())</span>
+
+<span>z = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span class="k">with</span><span> torch.no_grad():                  </span><span class="c1"># ⭐ 优化器就是这么更新参数的</span>
+<span>    z -= </span><span class="mi">0.5</span>
+<span class="nb">print</span><span>(</span><span class="s2">"no_grad 里改叶子:"</span><span>, z.tolist(), </span><span class="s2">" is_leaf ="</span><span>, z.is_leaf,</span>
+<span class="s2">      " requires_grad ="</span><span>, z.requires_grad)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果（报错是真实原文）</figcaption><pre class="xm-output-body">形态① -&gt; a leaf Variable that requires grad is being used in an in-place operation.
+不要梯度的张量: [2.0, 3.0]
+no_grad 里改叶子: [0.5, 1.5]  is_leaf = True  requires_grad = True</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>关键词：</strong>a leaf Variable that requires grad。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">特征</th><th scope="col">值</th></tr></thead>
+  <tbody><tr><th scope="row">什么时候报</th><td>就在你写那一行，立刻报，不用等到 backward()</td></tr><tr><th scope="row">为什么报</th><td>叶子是 AccumulateGrad 的目标（见 02 章第一节）。你在建图期间改它，autograd 无法保证梯度还对得上</td></tr><tr><th scope="row">例外</th><td>包在 torch.no_grad() 里就允许 —— 实测 z 从 [1,2] 变成 [0.5,1.5]，而且仍然是叶子、仍然 requires_grad=True</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>那个例外正是优化器的工作方式：</strong>optimizer.step() 内部就是在 no_grad 下对参数做就地减法。03-3 第 1 节会把这两行手写出来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 形态②：叶子的视图被就地改（报的是另一句话）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.zeros(</span><span class="mi">3</span><span>, requires_grad=</span><span class="k">True</span><span>)</span>
+<span class="k">try</span><span>:</span>
+<span>    x[</span><span class="mi">0</span><span>] = </span><span class="mi">1.0</span><span class="c1">                     # 下标赋值：先取视图，再往视图里写</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"x[0] = 1.0  ->"</span><span>, e)</span>
+
+<span>w = torch.zeros(</span><span class="mi">3</span><span>, requires_grad=</span><span class="k">True</span><span>)</span>
+<span class="k">try</span><span>:</span>
+<span>    w[</span><span class="mi">0</span><span>:</span><span class="mi">2</span><span>] += </span><span class="mi">1</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"w[0:2] += 1 ->"</span><span>, e)</span>
+
+<span class="c1"># ⭐ 正确写法：非就地地造一个新张量</span>
+<span>m = torch.zeros(</span><span class="mi">3</span><span>, requires_grad=</span><span class="k">True</span><span>)</span>
+<span>out = m + torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">0.0</span><span>, </span><span class="mi">0.0</span><span>])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"非就地版本 ->"</span><span>, out.tolist(), </span><span class="s2">" grad_fn ="</span><span>, </span><span class="nb">type</span><span>(out.grad_fn).__name__)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">x[0] = 1.0  -&gt; a view of a leaf Variable that requires grad is being used in an in-place operation.
+w[0:2] += 1 -&gt; a view of a leaf Variable that requires grad is being used in an in-place operation.
+非就地版本 -&gt; [1.0, 0.0, 0.0]  grad_fn = AddBackward0</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>关键词多了三个字：</strong>a view of a leaf Variable。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>注意 x[0] = 1.0 报的是「视图」那一句，不是形态①那一句。因为 x[0] = v 在底层是两步：先取出 x[0] 这个视图，再往视图里写。这也是第 01 章那句「切片改的只是说明书，底下还是同一块内存」的直接后果 —— 你以为你在改 x 的一个元素，autograd 看到的是「有人在改一个视图」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你想做的事</th><th scope="col">❌ 会撞形态②</th><th scope="col">改成</th></tr></thead>
+  <tbody><tr><th scope="row">给参数的某几维赋初值</th><td>w[0] = 1.0</td><td>with torch.no_grad(): w[0] = 1.0</td></tr><tr><th scope="row">把某些位置置零（掩码）</th><td>x[mask] = 0</td><td>x = x * (~mask) 或 x = x.masked_fill(mask, 0)</td></tr><tr><th scope="row">拼一个带梯度的向量</th><td>先 zeros 再逐位赋值</td><td>各段分别算好，最后 torch.cat / torch.stack</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>最后一行那个模式值得单独记：</strong>很多人写「先开一个 zeros(n, requires_grad=True)，然后一位一位填」，这在 NumPy 里是标准写法，在 PyTorch 里每一次赋值都撞形态②。正确的做法是先把各段算出来，最后拼。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">6. 形态③：反向要用的中间结果被就地改（报在 backward() 那一行）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>y = torch.sigmoid(x)</span>
+<span>y += </span><span class="mi">1</span><span class="c1">                     # 💀 sigmoid 的输出正是它反向要用的东西</span>
+<span class="k">try</span><span>:</span>
+<span>    y.sum().backward()     </span><span class="c1"># ⚠️ 报错发生在这里，不在上面那行</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"形态③ ->"</span><span>, e)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测输出（一字未改）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>操作步骤</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>形态③ -&gt; one of the variables needed for gradient computation has been modified by an inplace operation: [torch.FloatTensor [2]], which is output 0 of Sigmoid, is at version 1; expected version 0 instead. Hint: enable anomaly detection to find the operation that failed to compute its gradient, with torch.autograd.set_detect_anomaly(True, check_nan=False).</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这条报错信息量最大，逐段拆：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">原文片段</th><th scope="col">它在告诉你</th></tr></thead>
+  <tbody><tr><th scope="row">one of the variables needed for gradient computation</th><td>有一个反向要用的张量出问题了</td></tr><tr><th scope="row">[torch.FloatTensor [2]]</th><td>⭐ 它的形状是 [2] —— 在真实网络里靠这个定位是哪一层</td></tr><tr><th scope="row">which is output 0 of Sigmoid</th><td>是哪个算子的第几个输出 —— 定位的关键</td></tr><tr><th scope="row">is at version 1; expected version 0</th><td>第 3 节那个计数器：存的时候是 0，取的时候变成 1 了</td></tr><tr><th scope="row">Hint: ... set_detect_anomaly(True, ...)</th><td>03-3 第 3 节讲怎么用</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>报错的位置和出错的位置差了一整段：错是 y += 1 犯的，报是 backward() 报的。在真实训练循环里，这意味着报错栈顶是 loss.backward() 那一行，而真凶在几十行之前的 forward 里。03-3 第 3 节的 set_detect_anomaly 就是干这个的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s7">回顾与衔接</h2>
+  <p>就地操作省的是一次内存分配，付的是「autograd 记的账可能对不上」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先查修改发生在保存之前还是之后。对于普通张量，改视图或 detach 别名会同步改变原张量的版本；反向解包时比较的是保存版本与当前版本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>01 · 张量到底是什么｜为什么：</strong>形态②的根源在那一章：「切片改的只是说明书，底下还是同一块内存」。03-2 第 2 节 from_numpy 共享内存的实测也在那里</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>03-2 讲为什么有的算子炸、有的不炸，以及根本不报错的第四种形态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_11">✅ 检查点</h2>
+  <p>1. 除了下划线后缀，还有哪两类写法也是就地操作？y += 1 和 y = y + 1 在张量上的区别是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 版本计数器的三步机制是什么？为什么改 <code>x</code> 的视图会改变 <code>x</code> 的版本？实测它变成了几？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 形态①的报错原文关键词是什么？它报在哪一行？唯一的例外是什么，为什么那个例外很重要？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. x[0] = 1.0（x 是要梯度的叶子）报的是形态①还是形态②？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 形态③的报错原文里，哪两段是定位用的关键信息？为什么说「报错的位置和出错的位置差了一整段」？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. t += 1 这类复合赋值（Python 的 __iadd__）和 t[0] = 99 这类下标赋值。判据只有一条：结果写回原来那块内存，还是写进新分配的一块。实测 y = x; y += 1 之后 x 也变成了 [2.0, 3.0]、y is x 是 True；而 q = p; q = q + 1 之后 p 还是 [1.0, 2.0]、q is p 是 False。前者是「我明明没动那个变量，它怎么变了」的头号来源。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ① 前向保存张量和当时的版本；② 反向取保存张量时核当前版本；③ 不同就报错。本例改 <code>x[0:2]</code> 后，<code>x</code> 和视图都从 0 变成 1；再改 <code>x.detach()</code> 的结果时，<code>x</code> 也升到 2，因为两种别名都共享计数器。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. a leaf Variable that requires grad is being used in an in-place operation. 就报在你写那一行，不用等到 backward()。例外是包在 torch.no_grad() 里就允许 —— 实测 z 从 [1,2] 变成 [0.5, 1.5]，而且仍然是叶子、仍然 requires_grad=True。这个例外正是 optimizer.step() 的工作方式。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 形态②，报的是 a view of a leaf Variable that requires grad ...。因为 x[0] = v 底层是两步：先取出 x[0] 这个视图，再往视图里写。这是 01 章「切片改的只是说明书」的直接后果 —— 你以为在改元素，autograd 看到的是有人在改一个视图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. [torch.FloatTensor [2]]（出问题张量的形状）和 which is output 0 of Sigmoid（哪个算子的第几个输出）。错是 y += 1 犯的、报是 backward() 报的 —— 在真实训练循环里报错栈顶是 loss.backward()，真凶在几十行之前的 forward 里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03-三种就地操作报错.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03</span>
+          <span class="chapter-card-title">就地操作：三种报错，三个不同的原因</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-2</span>
+          <span class="chapter-card-title">为什么 x * 2 不报错、sigmoid 报错；不报错的第四种；no_grad 和 detach 拦不住</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

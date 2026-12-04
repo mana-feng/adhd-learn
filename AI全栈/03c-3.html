@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03c-3 · 条件请求：那个 304 是怎么来的？ · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="03c-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03c-3 · 条件请求：那个 304 是怎么来的？</span>
+  <span class="prevnext"><a href="03c-2.html" aria-label="上一页">←</a>
+  <a href="03c-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 03c-3</p>
+  <h1 id="page-title">03c-3 · 条件请求：那个 304 是怎么来的？</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>服务器给每份表示附上 ETag，客户端再读时把它放进 If-None-Match；内容没变就返回 304，客户端继续用手里的旧正文。304 省掉的是正文传输，请求往返和授权检查照旧。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>写出一次 GET 200 和一次条件 GET 304 的请求头与响应头；说出 304 省掉了什么、没省掉什么；说出它和 04 章的模型结果缓存差在哪。</p>
+  <p class="prereq"><strong>先修：</strong>03c-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 3 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 重看同一份会话，怎样省掉正文</a><a href="#s2">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把 304 当成「服务端什么都没做」。它照样要收请求、做授权检查、比对标签，只是不再发正文（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 重看同一份会话，怎样省掉正文</h2>
+  <p>上面解决的是「写」。读这一侧也有重复：用户每隔几秒刷一次会话列表，内容一个字没变，你却把整段 JSON 又发了一遍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第一次读取 c_42 时，浏览器会收到 JSON。服务器给这份表示附上实体标签（Entity Tag，ETag），这里的 &quot;c_42-v7&quot; 对应第 7 版。ETag 由服务器签发，客户端只需要记住并带回它。下列报文使用同一份 UTF-8 JSON 表示。为突出条件，省略了实际服务所需的身份凭证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>GET /conversations/c_42 HTTP/1.1</span>
+<span>Host: app.example.invalid</span>
+<span></span>
+<span></span>
+<span>HTTP/1.1 200 OK</span>
+<span>Date: Mon, 09 Nov 2026 12:00:00 GMT</span>
+<span>ETag: "c_42-v7"</span>
+<span>Cache-Control: private, no-cache</span>
+<span>Content-Type: application/json</span>
+<span>Content-Length: 45</span>
+<span></span>
+<span>{"id":"c_42","title":"旧标题","version":7}</span>
+<span></span>
+<span>GET /conversations/c_42 HTTP/1.1</span>
+<span>Host: app.example.invalid</span>
+<span>If-None-Match: W/"c_42-v7"</span>
+<span></span>
+<span></span>
+<span>HTTP/1.1 304 Not Modified</span>
+<span>Date: Mon, 09 Nov 2026 12:00:01 GMT</span>
+<span>ETag: "c_42-v7"</span>
+<span>Cache-Control: private, no-cache</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第二个 GET 带 If-None-Match。对 GET 而言，弱比较允许忽略标签前的 W/，所以 W/&quot;c_42-v7&quot; 与服务器的 &quot;c_42-v7&quot; 匹配。服务器只发 304 和相关响应头，客户端继续显示先前保存的正文。标签不匹配时，服务器正常返回 200、新的标签和正文。先完成身份与访问检查，再判断能否复用表示。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本例的 private, no-cache 允许私有缓存存储，但每次复用前必须验证。下文用 If-None-Match 做 GET 缓存验证。它也能作为写入前置条件，例如用 If-None-Match: * 表达「仅当目标不存在时才创建」。RFC 9110 §13.1.2 · 304 响应。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>304 省掉正文传输。浏览器仍发出请求，服务端仍要做鉴权和版本检查。正文大且更新少时更容易见到收益，实际成本要看验证方式。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>服务器可以按选定表示的内容生成标签，也可以用版本字段派生。用版本作强标签时，本示例固定表示格式，并约定会改变该表示的更新都会递增版本。若响应还会因格式、内容编码等变化，要保证强标签能区分不同表示。updated_at 的精度未必够区分每次更新。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>强比较要求双方都是强标签，且引号内的值相同。弱比较只比较引号内的值。If-Match 使用强比较，If-None-Match 使用弱比较。RFC 9110 §8.8.3.2。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Last-Modified 精度只到秒，回滚还会让时间和内容对不上 —— 两个都能给就给 ETag。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>两个必须点破的边界：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>它和 04 章的 LLM 结果缓存是两件事：那一章问「同样的输入要不要再问一次模型」（能否复用取决于上下文、权限、版本与产品要求），这一节问「同样的资源要不要再传一次字节」（省的是流量）。一个在调用层、一个在 HTTP 层，两层都做不冲突。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>即席生成的流未必有可事先验证的完整表示。若应用保存了一个已完成结果，可按普通资源提供独立的读取接口与验证器。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">可跳过：先判断新鲜，再决定是否发起条件验证</h3>
+  <p>新鲜度回答“可否直接复用”，ETag验证回答“旧表示是否仍可用”。以允许存储的私有HTTP缓存为例，响应max-age给新鲜寿命；没有它时，显式Expires可用Expires−Date算寿命。共享缓存还须处理s-maxage等适用规则，不能把这个私有缓存算例不加条件照搬。Age是已经积累的年龄，不是“还剩几秒”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>按RFC9111的保守年龄计算：</strong>apparent_age=max(0,收到响应时刻−Date)，corrected_age_value=Age+本次响应延迟；初始年龄取二者最大值，再加驻留缓存的时间。只有 current_age &lt; freshness_lifetime 才是fresh，边界相等已经不新鲜；过期也不等于内容必定变化，通常再用If-None-Match验证，304可更新缓存元信息后继续使用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>教学手算：</strong>假设max-age=60秒，apparent_age=4秒，Age=10秒，本次请求到响应耗时2秒，之后在缓存里又待15秒，则初始年龄max(4,10+2)=12秒，当前年龄27秒，距寿命还有33秒。这里已明示输入，不是实际浏览器抓包；Date/时钟与传输时间不能都忽略后只看本机存了多久。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>无字段参数的响应 no-cache 允许存储，但每次复用前须成功验证；no-store 要求不存储该请求/响应相关内容，不是“照存、立刻过期”。它们不替代TLS、鉴权或当前ACL，也不保证擦除已存在的所有副本。含私人会话的数据还要明确private/no-store等缓存策略，不能只因有ETag就允许共享缓存。依据 RFC9111 §4.2/5.2。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">回顾与衔接</h2>
+  <p>ETag 标出一份表示的版本；条件 GET 用弱比较，没变就返回 304，省掉正文，但请求往返和授权检查照旧。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>03c-4 讲写这一侧：两个人都改同一个会话时，If-Match 怎样防止后存的覆盖先存的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 304 省掉的是什么、没省掉的是什么？它和 04 章的 LLM 结果缓存差在哪？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 304 省正文传输，仍有请求往返和授权检查。模型结果缓存决定能否复用生成结果，条件 GET 则验证先前保存的 HTTP 表示是否还能使用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03c-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03c-2</span>
+          <span class="chapter-card-title">服务端拿到 Idempotency-Key 之后，要回答哪四个问题？</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03c-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03c-4</span>
+          <span class="chapter-card-title">If-Match 就是 HTTP 层的乐观锁：412、409 与三件事怎么拼</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

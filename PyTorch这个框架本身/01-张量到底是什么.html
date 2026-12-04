@@ -1,0 +1,3422 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>01 · 张量：一块内存 + 一份说明书 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="01-张量到底是什么.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">01 · 张量：一块内存 + 一份说明书</span>
+  <span class="prevnext"><a href="00-怎么用这份教程.html" aria-label="上一页">←</a>
+  <a href="02-autograd怎么建图.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 01</p>
+  <h1 id="page-title">01 · 张量：一块内存 + 一份说明书</h1>
+  <p class="question">两个张量形状相同，为什么 view 或设备操作结果不同？</p>
+  
+  
+  <p class="dek">沿说明书字段、stride 和共享内存核张量，而不只看 shape。</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 13 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#_1">一句话</a><a href="#_2">一、说明书上有六个字段</a><a href="#_3">二、切片只改说明书上的三个数</a><a href="#view">三、view 改不出来的时候会报错</a><a href="#dtype">四、dtype：默认值本身就是坑</a><a href="#device">五、device：唯一必须搬数据的字段</a><a href="#requires_grad">六、requires_grad：说明书上唯一改变「未来」的字段</a><a href="#_4">七、下划线结尾 = 就地改</a><a href="#numpy">八、和 NumPy 之间：一个借内存，一个拷贝</a><a href="#expandstride-0">九、expand：stride 可以是 0</a><a href="#_5">这一章连到哪里</a><a href="#_6">✅ 检查点</a><a href="#_7">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>实测：</strong>x[1:, 1:3] 和 x 是同一块 storage，切片改的只是说明书上的三个数</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="_1">一句话</h2>
+  <p>对本章有真实数据的普通稠密张量，可以先分成两部分：底层字节存储（storage），以及描述如何读取这些字节的元数据。基本切片、转置、成功的形状 <code>view</code>、<code>expand</code> 和 <code>detach</code> 都有共享存储的用法；高级索引和需要复制的 <code>reshape</code> 不在这条规则内。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">一、说明书上有六个字段</h2>
+  <p>先把它们一次打出来看看：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.arange(</span><span class="mi">12.0</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"shape         "</span><span>, </span><span class="nb">tuple</span><span>(x.shape))      </span><span class="c1"># 每一维多长</span>
+<span class="nb">print</span><span>(</span><span class="s2">"stride        "</span><span>, x.stride())          </span><span class="c1"># ⭐ 走一步跳几个元素</span>
+<span class="nb">print</span><span>(</span><span class="s2">"storage_offset"</span><span>, x.storage_offset())  </span><span class="c1"># 从内存的第几个元素开始</span>
+<span class="nb">print</span><span>(</span><span class="s2">"dtype         "</span><span>, x.dtype)             </span><span class="c1"># 每个元素占几字节、怎么解释</span>
+<span class="nb">print</span><span>(</span><span class="s2">"device        "</span><span>, x.device)            </span><span class="c1"># 这块内存在谁那儿</span>
+<span class="nb">print</span><span>(</span><span class="s2">"requires_grad "</span><span>, x.requires_grad)     </span><span class="c1"># 要不要被 autograd 记账</span>
+<span class="nb">print</span><span>(</span><span class="s2">"底下的字节数  "</span><span>, </span><span class="nb">len</span><span>(x.untyped_storage()))</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">shape          (3, 4)
+stride         (4, 1)
+storage_offset 0
+dtype          torch.float32
+device         cpu
+requires_grad  False
+底下的字节数   48</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 278" role="img" aria-label="同一块 48 B，张量说明书决定读哪些格" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 270 Q330 274 7 270 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q113.144 -4 221.85 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">同一块 48 B：三种张量视图</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">底层 float32 storage：12 格，每格 4 B</text>
+<path d="M33 92 Q47 89 61 92 Q66 91 65 97 L65 115 Q66 121 60 120 Q47 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="47" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">0</text>
+<path d="M75 92 Q89 89 103 92 Q108 91 107 97 L107 115 Q108 121 102 120 Q89 123 76 120 Q70 121 71 115 L71 97 Q70 91 75 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="89" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">1</text>
+<path d="M117 92 Q131 89 145 92 Q150 91 149 97 L149 115 Q150 121 144 120 Q131 123 118 120 Q112 121 113 115 L113 97 Q112 91 117 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="131" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<path d="M159 92 Q173 89 187 92 Q192 91 191 97 L191 115 Q192 121 186 120 Q173 123 160 120 Q154 121 155 115 L155 97 Q154 91 159 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="173" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">3</text>
+<path d="M201 92 Q215 89 229 92 Q234 91 233 97 L233 115 Q234 121 228 120 Q215 123 202 120 Q196 121 197 115 L197 97 Q196 91 201 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="215" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">4</text>
+<path d="M243 92 Q257 89 271 92 Q276 91 275 97 L275 115 Q276 121 270 120 Q257 123 244 120 Q238 121 239 115 L239 97 Q238 91 243 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="257" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">5</text>
+<path d="M285 92 Q299 89 313 92 Q318 91 317 97 L317 115 Q318 121 312 120 Q299 123 286 120 Q280 121 281 115 L281 97 Q280 91 285 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="299" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">6</text>
+<path d="M327 92 Q341 89 355 92 Q360 91 359 97 L359 115 Q360 121 354 120 Q341 123 328 120 Q322 121 323 115 L323 97 Q322 91 327 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="341" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">7</text>
+<path d="M369 92 Q383 89 397 92 Q402 91 401 97 L401 115 Q402 121 396 120 Q383 123 370 120 Q364 121 365 115 L365 97 Q364 91 369 92 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="383" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">8</text>
+<path d="M411 92 Q425 89 439 92 Q444 91 443 97 L443 115 Q444 121 438 120 Q425 123 412 120 Q406 121 407 115 L407 97 Q406 91 411 92 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="425" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">9</text>
+<path d="M453 92 Q467 89 481 92 Q486 91 485 97 L485 115 Q486 121 480 120 Q467 123 454 120 Q448 121 449 115 L449 97 Q448 91 453 92 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="467" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">10</text>
+<path d="M495 92 Q509 89 523 92 Q528 91 527 97 L527 115 Q528 121 522 120 Q509 123 496 120 Q490 121 491 115 L491 97 Q490 91 495 92 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="509" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">11</text>
+<path d="M32 139 Q112.667 136 193.333 139 Q198.333 138 197.333 144 L197.333 214 Q198.333 220 192.333 219 Q112.667 222 33 219 Q27 220 28 214 L28 144 Q27 138 32 139 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">原张量 x</text>
+<text x="38" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">形状 (3,4)</text>
+<text x="38" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">步长 (4,1)，偏移 0</text>
+<path d="M219.333 139 Q300 136 380.667 139 Q385.667 138 384.667 144 L384.667 214 Q385.667 220 379.667 219 Q300 222 220.333 219 Q214.333 220 215.333 214 L215.333 144 Q214.333 138 219.333 139 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="225.333" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">切片 x[1:,1:3]</text>
+<text x="225.333" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">形状 (2,2)</text>
+<text x="225.333" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">步长 (4,1)，偏移 5</text>
+<path d="M406.667 139 Q487.333 136 568 139 Q573 138 572 144 L572 214 Q573 220 567 219 Q487.333 222 407.667 219 Q401.667 220 402.667 214 L402.667 144 Q401.667 138 406.667 139 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="412.667" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">转置 x.t()</text>
+<text x="412.667" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">形状 (4,3)</text>
+<text x="412.667" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">步长 (1,4)，偏移 0</text>
+<text x="27" y="248" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">这里 stride 和 storage_offset 以元素计，不是以字节计。</text>
+</g>
+</svg>
+<figcaption>同一条 48 字节的 storage，靠 shape、stride 和起点读成 3 行 4 列。依据：<a href="https://docs.pytorch.org/docs/stable/storage.html" target="_blank" rel="noopener">PyTorch Storage</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>六个字段各自管什么：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">字段</th><th scope="col">管什么</th><th scope="col">改了它会怎样</th></tr></thead>
+  <tbody><tr><th scope="row">shape</th><td>逻辑上是几维、每维多长</td><td>只是「怎么数」，不动内存</td></tr><tr><th scope="row">stride</th><td>沿这一维走一步，在 storage 里跳几个元素</td><td>只是「怎么走」，不动内存</td></tr><tr><th scope="row">storage_offset</th><td>从 storage 的第几个元素开始看</td><td>只是「从哪起」，不动内存</td></tr><tr><th scope="row">dtype</th><td>每个元素几字节、按整数还是浮点解释</td><td>改它必然要新内存（字节含义变了）</td></tr><tr><th scope="row">device</th><td>这块内存在 CPU 还是某张卡上</td><td>改它必然要搬数据</td></tr><tr><th scope="row">requires_grad</th><td>要不要被 autograd 记账</td><td>不动内存，但改变后面每一步的行为（第 02、04 章）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>前三个是纯说明书，后三个碰内存或碰语义。这条分界线记住，本章后面全在用它。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>stride 的机制不在这一章讲。「为什么 stride 是这几个数、C 序和 F 序怎么走、按行求和为什么反而慢」属于缓冲区那一层，站内归 NumPy 与向量化思维 05。这一章只用到一句话：stride 是说明书上的一个数组，改它不搬内存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">二、切片只改说明书上的三个数</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.arange(</span><span class="mi">12.0</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>y = x[</span><span class="mi">1</span><span>:, </span><span class="mi">1</span><span>:</span><span class="mi">3</span><span>]                 </span><span class="c1"># 切片：只改说明书，不搬数据</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"x  shape"</span><span>, </span><span class="nb">tuple</span><span>(x.shape), </span><span class="s2">"stride"</span><span>, x.stride(), </span><span class="s2">"offset"</span><span>, x.storage_offset())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"y  shape"</span><span>, </span><span class="nb">tuple</span><span>(y.shape), </span><span class="s2">"stride"</span><span>, y.stride(), </span><span class="s2">"offset"</span><span>, y.storage_offset())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"同一块 storage 吗:"</span><span>,</span>
+<span>      x.untyped_storage().data_ptr() == y.untyped_storage().data_ptr())  </span><span class="c1"># ⭐</span>
+
+<span>y[</span><span class="mi">0</span><span>, </span><span class="mi">0</span><span>] = -</span><span class="mi">1</span><span class="c1">                   # 改 y</span>
+<span class="nb">print</span><span>(</span><span class="s2">"x 变了吗:\n"</span><span>, x)        </span><span class="c1"># ⚠️ x[1,1] 也变成 -1</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">x  shape (3, 4) stride (4, 1) offset 0
+y  shape (2, 2) stride (4, 1) offset 5
+同一块 storage 吗: True
+x 变了吗:
+ tensor([[ 0.,  1.,  2.,  3.],
+        [ 4., -1.,  6.,  7.],
+        [ 8.,  9., 10., 11.]])</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>逐个字段看差在哪：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">x</th><th scope="col">y = x[1:, 1:3]</th><th scope="col">变化</th></tr></thead>
+  <tbody><tr><th scope="row">shape</th><td>(3, 4)</td><td>(2, 2)</td><td>少看了一行两列</td></tr><tr><th scope="row">stride</th><td>(4, 1)</td><td>(4, 1)</td><td>完全没变 —— 行还是隔 4 个元素</td></tr><tr><th scope="row">offset</th><td>0</td><td>5</td><td>起点右移 5 个元素，正好是 x[1,1] 的位置（1×4 + 1 = 5）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一个字节都没搬。所以 y[0,0] = -1 直接就改到了 x[1,1]。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是新手最常掉进去的一个坑，因为它不报错：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>X = torch.ones(</span><span class="mi">200</span><span>, </span><span class="mi">3</span><span>)</span>
+<span>val_x = X[:</span><span class="mi">100</span><span>]          </span><span class="c1"># 想「取出验证集」</span>
+<span>val_x[:] = </span><span class="mi">0</span><span class="c1">             # 想「把这份拷贝清零」</span>
+<span class="nb">print</span><span>(</span><span class="s2">"X 的前 100 行被清零了吗:"</span><span>, </span><span class="nb">bool</span><span>((X[:</span><span class="mi">100</span><span>] == </span><span class="mi">0</span><span>).all()))   </span><span class="c1"># ⚠️ True</span>
+<span class="nb">print</span><span>(</span><span class="s2">"X 剩下的行:"</span><span>, X[</span><span class="mi">100</span><span>].tolist())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">X 的前 100 行被清零了吗: True
+X 剩下的行: [1.0, 1.0, 1.0]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>想要独立数据就写 <code>.clone()</code>。比对本例底层存储地址时用 <code>untyped_storage().data_ptr()</code>，不要用张量自己的 <code>data_ptr()</code>：带偏移的视图首元素不在同一个地址。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只留下一个很小的切片也可能保留整块大存储：删掉原张量的变量名后，只要切片还引用同一块存储，它就不能释放。要长期只保留切片数据，先 <code>clone()</code>，再让原张量和原视图的引用都离开作用域。依据：<a href="https://docs.pytorch.org/docs/stable/tensor_view.html" target="_blank" rel="noopener">Tensor Views</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>不是所有索引都是视图。「哪些索引给视图、哪些给拷贝」这条分界线属于缓冲区层，在 NumPy 与向量化思维 04 有完整的判据表，torch 的规则和那边一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="view">三、view 改不出来的时候会报错</h2>
+  <p>view 的定义就是「只准改说明书」。改不出来它就直说：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.arange(</span><span class="mi">12.0</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>t = x.t()                       </span><span class="c1"># 转置：只把 stride 反过来</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"x stride"</span><span>, x.stride(), </span><span class="s2">"连续?"</span><span>, x.is_contiguous())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"t stride"</span><span>, t.stride(), </span><span class="s2">"连续?"</span><span>, t.is_contiguous())   </span><span class="c1"># ⭐ (1, 4)</span>
+
+<span class="k">try</span><span>:</span>
+<span>    t.view(-</span><span class="mi">1</span><span>)                  </span><span class="c1"># ⚠️ view 只改说明书，改不出来就报错</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"t.view(-1) ->"</span><span>, e)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"t.reshape(-1) 可以:"</span><span>, t.reshape(-</span><span class="mi">1</span><span>).tolist())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"reshape 的结果连续吗:"</span><span>, t.reshape(-</span><span class="mi">1</span><span>).is_contiguous())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果（报错是真实原文）</figcaption><pre class="xm-output-body">x stride (4, 1) 连续? True
+t stride (1, 4) 连续? False
+t.view(-1) -&gt; view size is not compatible with input tensor&#39;s size and stride (at least one dimension spans across two contiguous subspaces). Use .reshape(...) instead.
+t.reshape(-1) 可以: [0.0, 4.0, 8.0, 1.0, 5.0, 9.0, 2.0, 6.0, 10.0, 3.0, 7.0, 11.0]
+reshape 的结果连续吗: True</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>t.view(-1) -&gt; view size is not compatible with input tensor's size and stride (at least one dimension spans across two contiguous subspaces). Use .reshape( · ) instead.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>t.reshape(-1) 可以: [0.0, 4.0, 8.0, 1.0, 5.0, 9.0, 2.0, 6.0, 10.0, 3.0, 7.0, 11.0]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>reshape 的结果连续吗: True</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>.t() 只把 stride 从 (4, 1) 换成 (1, 4)，一个字节没搬。于是要把它「拉平成一条」时，按新说明书走出来的顺序（0, 4, 8, 1, 5, 9, …）在 storage 里是跳着的，一份说明书表达不出来 —— 这就是那句 spans across two contiguous subspaces 的意思。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你写的</th><th scope="col">它保证什么</th><th scope="col">改不出来时</th></tr></thead>
+  <tbody><tr><th scope="row">view(...)</th><td>一定不拷贝（要么是视图，要么报错）</td><td>报错</td></tr><tr><th scope="row">reshape(...)</th><td>尽量给视图，给不了就悄悄拷一份</td><td>静默拷贝（is_contiguous() 变 True 就是证据）</td></tr><tr><th scope="row">.contiguous()</th><td>显式重排一次内存</td><td>——</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>报错原文让你 Use .reshape(...) instead，但那不一定是你该做的。（这就是 00 章说的第 ④ 个主题：报错原文带着答案，但它建议的修法不一定对。）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>你只是想换个形状、不在乎多一次拷贝 → 用 reshape，没问题</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>你在乎这一步不能拷贝（比如就地写回、或者在意显存） → 应该往回看为什么它不连续，而不是用 reshape 把问题盖住</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>多头注意力里 transpose(1,2) 之后拼回去那一步的标准写法（.contiguous().view(...)） 在 ML 基础附录 C 里已经有了，这里不重写。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>工程补充：</strong>对逻辑形状仍为 <code>(N,C,H,W)</code> 的四维张量，<code>torch.channels_last</code> 是通过 stride 让通道方向在存储中走得最密的内存格式。它不改变维的名字或索引顺序，也不是 <code>permute</code>。检查已有张量用 <code>is_contiguous(memory_format=torch.channels_last)</code>；转换现有布局可能需要重排数据。依据：<a href="https://docs.pytorch.org/tutorials/intermediate/memory_format_tutorial.html" target="_blank" rel="noopener">Channels Last Memory Format</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="dtype">四、dtype：默认值本身就是坑</h2>
+  <p>dtype 决定「一个元素占几个字节、按什么解释」。改 dtype 一定会新开内存，因为字节的含义变了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>真正咬人的是默认值不统一：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"torch.tensor([1, 2, 3]).dtype ="</span><span>, torch.tensor([</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>]).dtype)   </span><span class="c1"># ⚠️ int64</span>
+<span class="nb">print</span><span>(</span><span class="s2">"torch.tensor([1., 2.]).dtype  ="</span><span>, torch.tensor([</span><span class="mi">1</span><span>., </span><span class="mi">2</span><span>.]).dtype)    </span><span class="c1"># float32</span>
+<span class="nb">print</span><span>(</span><span class="s2">"torch.Tensor([1, 2, 3]).dtype ="</span><span>, torch.Tensor([</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>]).dtype)   </span><span class="c1"># ⚠️ 大写 T 一律 float32</span>
+<span class="nb">print</span><span>(</span><span class="s2">"torch.arange(3).dtype         ="</span><span>, torch.arange(</span><span class="mi">3</span><span>).dtype)           </span><span class="c1"># ⚠️ int64</span>
+<span class="nb">print</span><span>(</span><span class="s2">"torch.zeros(3).dtype          ="</span><span>, torch.zeros(</span><span class="mi">3</span><span>).dtype)            </span><span class="c1"># float32</span>
+
+<span class="k">try</span><span>:</span>
+<span>    torch.tensor([</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>], requires_grad=</span><span class="k">True</span><span>)      </span><span class="c1"># ⭐ 整数不能要梯度</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"整数 + requires_grad ->"</span><span>, e)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">torch.tensor([1, 2, 3]).dtype = torch.int64
+torch.tensor([1., 2.]).dtype  = torch.float32
+torch.Tensor([1, 2, 3]).dtype = torch.float32
+torch.arange(3).dtype         = torch.int64
+torch.zeros(3).dtype          = torch.float32
+整数 + requires_grad -&gt; Only Tensors of floating point and complex dtype can require gradients</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. torch.tensor(...) 看你给的字面量：[1, 2, 3] 是 int64，[1., 2.] 是 float32。少写一个小数点，整个张量的类型就变了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. torch.Tensor(...)（大写 T）不看内容，一律 float32。它是老 API，别用，永远写小写的 torch.tensor。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 整数张量不能 requires_grad=True —— 报错原文 Only Tensors of floating point and complex dtype can require gradients。梯度是导数，整数格点上没有导数可言。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两个最高频的 dtype 报错，抄的是真实原文：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+
+<span>m = nn.Linear(</span><span class="mi">3</span><span>, </span><span class="mi">1</span><span>)</span>
+<span class="k">try</span><span>:</span>
+<span>    m(torch.randn(</span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>).double())        </span><span class="c1"># ⚠️ 输入 float64，权重 float32</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"dtype 不一致 ->"</span><span>, e)</span>
+
+<span>logits = torch.randn(</span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>)</span>
+<span class="k">try</span><span>:</span>
+<span>    nn.CrossEntropyLoss()(logits, torch.tensor([</span><span class="mi">0</span><span>., </span><span class="mi">1</span><span>.]))   </span><span class="c1"># ⚠️ 标签是浮点</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"交叉熵标签用了浮点 ->"</span><span>, e)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">dtype 不一致 -&gt; mat1 and mat2 must have the same dtype, but got Double and Float
+交叉熵标签用了浮点 -&gt; expected target dtype to be Long or Byte, but got Float</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">报错关键词</th><th scope="col">真实原因</th><th scope="col">修法</th></tr></thead>
+  <tbody><tr><th scope="row">mat1 and mat2 must have the same dtype</th><td>数据是 float64（多半来自 NumPy 的默认 float64），模型权重是 float32</td><td>把数据 .float()，别把模型 .double() —— 后者会让整个模型慢一大截</td></tr><tr><th scope="row">expected target dtype to be Long or Byte</th><td>标签建成了浮点</td><td>labels.long()。顺便确认标签是整数类别索引而不是 one-hot（ML 基础 15 的六个 Bug 里有这条）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>float64 从哪来的：从 NumPy。NumPy 的浮点默认是 float64，torch 的默认是 float32，所以「从 NumPy 转过来的数据喂进模型就报 Double and Float」是必然会撞一次的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="device">五、device：唯一必须搬数据的字段</h2>
+  <p>device 说的是「这块 storage 在谁的内存里」。CPU 上的张量和显卡上的张量不能直接一起算，因为它们在物理上根本不在一个地方。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+
+<span>device = </span><span class="s2">"cuda"</span><span class="k"> if</span><span> torch.cuda.is_available() </span><span class="k">else</span><span class="s2"> "cpu"</span>
+<span class="nb">print</span><span>(</span><span class="s2">"这台机器上 device ="</span><span>, device)</span>
+
+<span>model = nn.Linear(</span><span class="mi">3</span><span>, </span><span class="mi">1</span><span>)</span>
+<span>x = torch.randn(</span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>)</span>
+
+<span>x.to(device)                      </span><span class="c1"># ⚠️ 白写一行：返回了一个新张量，没人接</span>
+<span>x = x.to(device)                  </span><span class="c1"># ⭐ 正确</span>
+<span>model.to(device)                  </span><span class="c1"># ⭐ Module 是就地改，这样写是有效的</span>
+<span class="nb">print</span><span>(</span><span class="s2">"x 在"</span><span>, x.device, </span><span class="s2">"  权重在"</span><span>, model.weight.device)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测输出（本机没有 GPU，所以 device 是 cpu）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>要点</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这台机器上 device = cpu</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>x 在 cpu 权重在 cpu</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两个必须分清的行为差异（这一条是 05 章的伏笔）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">对象</th><th scope="col">.to(device) 的行为</th></tr></thead>
+  <tbody><tr><th scope="row">张量</th><td>返回一个新张量，原来的不变。x.to(&quot;cuda&quot;) 单写一行等于白写，必须 x = x.to(...)</td></tr><tr><th scope="row">nn.Module</th><td>就地改（并且返回自己）。model.to(device) 单写一行是有效的</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>未实跑 —— 需要 GPU：</strong>本套的验证环境 torch.cuda.is_available() 是 False，所以「设备不匹配」那条报错（Expected all tensors to be on the same device）没有实跑原文，本章不引用它的具体措辞。上面那两条 .to() 的行为差异在 CPU 上同样成立，是可验证的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>工程补充：</strong><code>device=&quot;meta&quot;</code> 是没有实际元素值的设备。可以先检查形状或搭模块结构，但不能对它做 <code>item()</code>，也不能直接 <code>.to(&quot;cpu&quot;)</code> 拷出并不存在的数据。实际初始化或装载见 <a href="05-nnModule内部.html#to-float">05 · 模块转换</a>。依据：<a href="https://docs.pytorch.org/docs/stable/meta.html" target="_blank" rel="noopener">Meta device</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="requires_grad">六、requires_grad：说明书上唯一改变「未来」的字段</h2>
+  <p>前五个字段描述的是「这块数据现在是什么样」，requires_grad 描述的是「接下来对它做的每一步要不要被记账」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>它是 False：</strong>算就算了，算完什么都不留</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>它是 True：</strong>每一步运算都会在结果上挂一个「怎么反着算回来」的节点</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这就是第 02 章的全部内容。这里只要记住一件事：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>requires_grad 只能设在「叶子」上。你自己造出来的张量（模型参数、你手动 requires_grad=True 的那个）是叶子；由运算产生的中间结果不是叶子，它的 requires_grad 是算出来的，不是你设的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">七、下划线结尾 = 就地改</h2>
+  <p>PyTorch 有一条贯穿全库的命名约定：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>方法名以下划线结尾（add_、mul_、clamp_、zero_、normal_）= 就地修改调用者本身，并返回它自己。不带下划线的同名方法 = 新开一块内存放结果，原张量不动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.ones(</span><span class="mi">3</span><span>)</span>
+
+<span>y = x.add(</span><span class="mi">1</span><span>)          </span><span class="c1"># 不带下划线：新开一块内存</span>
+<span class="nb">print</span><span>(</span><span class="s2">"x ="</span><span>, x.tolist(), </span><span class="s2">" y ="</span><span>, y.tolist(), </span><span class="s2">" 同一块?"</span><span>, x.data_ptr() == y.data_ptr())</span>
+
+<span>z = x.add_(</span><span class="mi">1</span><span>)         </span><span class="c1"># ⭐ 带下划线：就地改 x，并把 x 自己返回</span>
+<span class="nb">print</span><span>(</span><span class="s2">"x ="</span><span>, x.tolist(), </span><span class="s2">" z ="</span><span>, z.tolist(), </span><span class="s2">" 同一块?"</span><span>, x.data_ptr() == z.data_ptr())</span>
+
+<span>c = x.clone()         </span><span class="c1"># 拷一份新内存，梯度关系保留</span>
+<span>d = x.detach()        </span><span class="c1"># ⭐ 同一块内存，只是不再记账（第 4 章细讲）</span>
+<span class="nb">print</span><span>(</span><span class="s2">"clone 同一块?"</span><span>, x.data_ptr() == c.data_ptr(),</span>
+<span class="s2">      " detach 同一块?"</span><span>, x.data_ptr() == d.data_ptr())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">x = [1.0, 1.0, 1.0]  y = [2.0, 2.0, 2.0]  同一块? False
+x = [2.0, 2.0, 2.0]  z = [2.0, 2.0, 2.0]  同一块? True
+clone 同一块? False  detach 同一块? True</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两行最容易混的：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">写法</th><th scope="col">新内存？</th><th scope="col">还记账吗？</th><th scope="col">什么时候用</th></tr></thead>
+  <tbody><tr><th scope="row">x.clone()</th><td>是</td><td>是（梯度会流回 x）</td><td>想要一份真正独立的数据</td></tr><tr><th scope="row">x.detach()</th><td>否（同一块）</td><td>否</td><td>只想断梯度（第 04 章）</td></tr><tr><th scope="row">x.detach().clone()</th><td>是</td><td>否</td><td>「既要独立数据、又不要梯度」的标准写法</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>x.detach() 共享内存这件事是第 03、04 章几个坑的根源：你以为拿到了一份「安全的副本」，其实改它就是在改原张量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>就地操作会和 autograd 打架，三种打法三种报错，那是第 03 章一整章的内容。这里只先立住命名约定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="numpy">八、和 NumPy 之间：一个借内存，一个拷贝</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+<span class="k">import</span><span> torch</span>
+
+<span>arr = np.array([</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>])</span>
+
+<span>a = torch.from_numpy(arr)       </span><span class="c1"># ⭐ 借用同一块内存</span>
+<span>a[</span><span class="mi">0</span><span>] = </span><span class="mi">99</span>
+<span class="nb">print</span><span>(</span><span class="s2">"from_numpy 之后改 tensor，numpy 数组 ="</span><span>, arr)</span>
+
+<span>arr2 = np.array([</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>])</span>
+<span>b = torch.tensor(arr2)          </span><span class="c1"># ⚠️ 这个是拷贝</span>
+<span>b[</span><span class="mi">0</span><span>] = </span><span class="mi">99</span>
+<span class="nb">print</span><span>(</span><span class="s2">"torch.tensor  之后改 tensor，numpy 数组 ="</span><span>, arr2)</span>
+
+<span>c = torch.ones(</span><span class="mi">3</span><span>)</span>
+<span>d = c.numpy()                   </span><span class="c1"># ⭐ 反方向同样是借用</span>
+<span>c[</span><span class="mi">0</span><span>] = </span><span class="mi">42</span>
+<span class="nb">print</span><span>(</span><span class="s2">"改 tensor 之后 .numpy() 拿到的数组 ="</span><span>, d)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">from_numpy 之后改 tensor，numpy 数组 = [99  2  3]
+torch.tensor  之后改 tensor，numpy 数组 = [1 2 3]
+改 tensor 之后 .numpy() 拿到的数组 = [42.  1.  1.]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>一句话：</strong>torch.from_numpy() 和 .numpy() 是借，torch.tensor() 是拷。 名字长得很像，行为完全相反。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">写法</th><th scope="col">内存</th><th scope="col">什么时候用</th></tr></thead>
+  <tbody><tr><th scope="row">torch.from_numpy(arr)</th><td>⭐ 共享</td><td>数据很大、不想多占一份；⚠️ 代价是之后改哪边都会互相影响</td></tr><tr><th scope="row">torch.tensor(arr)</th><td>拷贝</td><td>⭐ 默认就用这个，行为最不容易出意外</td></tr><tr><th scope="row">t.numpy()</th><td>共享</td><td>只是拿去画图 / 算指标时用；别在这个数组上就地改</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>两个附加条件：</strong>.numpy() 要求张量在 CPU 上、且 requires_grad 是 False （要梯度的得先 .detach().cpu().numpy()）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>完整的 NumPy ↔ torch 术语对照表（dim 和 axis、广播规则的差异、随机数种子怎么各管各的） 不在这一章。站内归 NumPy 与向量化思维 11。这里只留和「内存说明书」直接相关的这三行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="expandstride-0">九、expand：stride 可以是 0</h2>
+  <p>最后一个例子，把「说明书能编到什么程度」推到极限：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.arange(</span><span class="mi">3.0</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">1</span><span>)</span>
+<span>e = x.expand(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)                 </span><span class="c1"># ⭐ 广播成 (3,4)，但没有多占内存</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"e shape"</span><span>, </span><span class="nb">tuple</span><span>(e.shape), </span><span class="s2">"stride"</span><span>, e.stride())   </span><span class="c1"># ⚠️ 第二维步长是 0</span>
+<span class="nb">print</span><span>(</span><span class="s2">"底下还是"</span><span>, </span><span class="nb">len</span><span>(e.untyped_storage()), </span><span class="s2">"字节（3 个 float32）"</span><span>)</span>
+
+<span>e[</span><span class="mi">0</span><span>, </span><span class="mi">0</span><span>] = -</span><span class="mi">1</span><span class="c1">                       # ⚠️ 不报错</span>
+<span class="nb">print</span><span>(</span><span class="s2">"只改了 e[0,0]，整行都变了:"</span><span>, e[</span><span class="mi">0</span><span>].tolist())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"连来源 x 也变了:"</span><span>, x.flatten().tolist())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">e shape (3, 4) stride (1, 0)
+底下还是 12 字节（3 个 float32）
+只改了 e[0,0]，整行都变了: [-1.0, -1.0, -1.0, -1.0]
+连来源 x 也变了: [-1.0, 1.0, 2.0]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 319" role="img" aria-label="expand 的一整行，其实指向同一格" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 311 Q330 315 7 311 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q141.061 -4 276.59 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">expand 的一整行，其实指向同一格</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">底层 x：3 个 float32，只用 12 B</text>
+<path d="M33 92 Q56 89 79 92 Q84 91 83 97 L83 115 Q84 121 78 120 Q56 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="56" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">0</text>
+<path d="M93 92 Q116 89 139 92 Q144 91 143 97 L143 115 Q144 121 138 120 Q116 123 94 120 Q88 121 89 115 L89 97 Q88 91 93 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="116" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">1</text>
+<path d="M153 92 Q176 89 199 92 Q204 91 203 97 L203 115 Q204 121 198 120 Q176 123 154 120 Q148 121 149 115 L149 97 Q148 91 153 92 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="176" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<text x="28" y="150" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">expand 到 (3,4)，步长是 (1,0)</text>
+<path d="M33 164 Q52.5 161 72 164 Q77 163 76 169 L76 187 Q77 193 71 192 Q52.5 195 34 192 Q28 193 29 187 L29 169 Q28 163 33 164 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="52.5" y="182" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">0</text>
+<path d="M86 164 Q105.5 161 125 164 Q130 163 129 169 L129 187 Q130 193 124 192 Q105.5 195 87 192 Q81 193 82 187 L82 169 Q81 163 86 164 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="105.5" y="182" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">0</text>
+<path d="M139 164 Q158.5 161 178 164 Q183 163 182 169 L182 187 Q183 193 177 192 Q158.5 195 140 192 Q134 193 135 187 L135 169 Q134 163 139 164 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="158.5" y="182" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">0</text>
+<path d="M192 164 Q211.5 161 231 164 Q236 163 235 169 L235 187 Q236 193 230 192 Q211.5 195 193 192 Q187 193 188 187 L188 169 Q187 163 192 164 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="211.5" y="182" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">0</text>
+<path d="M33 198 Q52.5 195 72 198 Q77 197 76 203 L76 221 Q77 227 71 226 Q52.5 229 34 226 Q28 227 29 221 L29 203 Q28 197 33 198 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="52.5" y="216" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">1</text>
+<path d="M86 198 Q105.5 195 125 198 Q130 197 129 203 L129 221 Q130 227 124 226 Q105.5 229 87 226 Q81 227 82 221 L82 203 Q81 197 86 198 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="105.5" y="216" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">1</text>
+<path d="M139 198 Q158.5 195 178 198 Q183 197 182 203 L182 221 Q183 227 177 226 Q158.5 229 140 226 Q134 227 135 221 L135 203 Q134 197 139 198 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="158.5" y="216" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">1</text>
+<path d="M192 198 Q211.5 195 231 198 Q236 197 235 203 L235 221 Q236 227 230 226 Q211.5 229 193 226 Q187 227 188 221 L188 203 Q187 197 192 198 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="211.5" y="216" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">1</text>
+<path d="M33 232 Q52.5 229 72 232 Q77 231 76 237 L76 255 Q77 261 71 260 Q52.5 263 34 260 Q28 261 29 255 L29 237 Q28 231 33 232 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="52.5" y="250" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<path d="M86 232 Q105.5 229 125 232 Q130 231 129 237 L129 255 Q130 261 124 260 Q105.5 263 87 260 Q81 261 82 255 L82 237 Q81 231 86 232 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="105.5" y="250" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<path d="M139 232 Q158.5 229 178 232 Q183 231 182 237 L182 255 Q183 261 177 260 Q158.5 263 140 260 Q134 261 135 255 L135 237 Q134 231 139 232 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="158.5" y="250" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<path d="M192 232 Q211.5 229 231 232 Q236 231 235 237 L235 255 Q236 261 230 260 Q211.5 263 193 260 Q187 261 188 255 L188 237 Q187 231 192 232 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="211.5" y="250" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<text x="27" y="289" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">跨列的步长为 0；写 e[0,0] 也会改变同一行其他列读到的数。</text>
+</g>
+</svg>
+<figcaption>沿第二维走不移动地址，逻辑上的四格会读到同一个数；对一个索引的写入也能影响其他格和原张量。依据：<a href="https://docs.pytorch.org/docs/stable/generated/torch.Tensor.expand.html" target="_blank" rel="noopener">Tensor.expand</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>规矩：</strong>expand 出来的张量只读。要写就先 .clone()（或者用 repeat，那个是真复制）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">复制数据？</th><th scope="col">能安全写入？</th></tr></thead>
+  <tbody><tr><th scope="row">expand</th><td>不复制（stride=0）</td><td>不能</td></tr><tr><th scope="row">repeat</th><td>复制</td><td>能</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">这一章连到哪里</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">相关的地方</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">02 · autograd 怎么建图</th><td>说明书上的第六个字段 requires_grad 展开就是下一章 —— 它一开，每一步运算就开始留节点</td></tr><tr><th scope="row">03 · 三种就地操作报错</th><td>本章第七节的「下划线 = 就地」和第二节的「共享内存」撞在一起，就是那一章的三种报错</td></tr><tr><th scope="row">NumPy 与向量化思维 05 · 内存布局与 stride</th><td>stride 到底怎么算出来的、C 序 F 序怎么走 —— 本章只用了「它是说明书上的一个数组」这一句</td></tr><tr><th scope="row">NumPy 与向量化思维 04 · 视图还是拷贝</th><td>「哪些索引给视图、哪些给拷贝」的完整判据表，torch 的规则和那边一致</td></tr><tr><th scope="row">NumPy 与向量化思维 11 · 从 NumPy 到 PyTorch</th><td>dim 和 axis、广播差异、种子各管各的 —— 完整对照表在那边</td></tr><tr><th scope="row">ML 基础附录 C · 手撕代码速查</th><td>多头注意力拼回去那一步 .contiguous().view(...) 的标准写法，本章第三节引用的就是它</td></tr><tr><th scope="row">AI 基础设施 02 · GPU 到底是什么</th><td>「不连续为什么慢」的硬件层答案：跳跃访问无法合并成一次内存事务，有效带宽可能掉到 1/32</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 张量的说明书上有哪六个字段？哪三个是「纯说明书」（改了不动内存），哪三个碰内存或碰语义？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. x = torch.arange(12.).reshape(3,4) 之后 y = x[1:, 1:3]，y 的 shape、stride、offset 各是多少？为什么 stride 没变？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. x.t() 之后 x.t().view(-1) 报的是什么错？为什么 reshape 就可以？reshape 付出了什么代价？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. torch.tensor([1, 2, 3]) 和 torch.Tensor([1, 2, 3]) 的 dtype 分别是什么？为什么建议永远用小写的那个？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 整数张量能不能 requires_grad=True？报错原文的关键词是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. mat1 and mat2 must have the same dtype, but got Double and Float 通常从哪来？该改哪一边？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7. .clone()、.detach()、.detach().clone() 三者在「新内存」和「记不记账」上各是什么组合？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8. torch.from_numpy(arr) 和 torch.tensor(arr) 有什么区别？实测里改了 tensor 之后 numpy 数组分别变成了什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>9. x.expand(3, 4) 的 stride 是多少？底下真实占了多少字节？为什么说它「只读」？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. shape / stride / storage_offset / dtype / device / requires_grad。前三个是纯说明书，改了一个字节都不动；dtype 和 device 改了必然要新内存或搬数据；requires_grad 不动内存，但改变后面每一步的行为。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. shape=(2, 2)、stride=(4, 1)、offset=5。stride 完全没变，因为「隔一行」在 storage 里仍然是跳 4 个元素这件事没变；变的只是从哪起（offset 从 0 到 5，正好是 x[1,1] 的位置 1×4+1=5）和看几个（shape）。同一块 storage，所以 y[0,0] = -1 会把 x[1,1] 也改成 -1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 报 view size is not compatible with input tensor's size and stride (at least one dimension spans across two contiguous subspaces). Use .reshape(...) instead.。因为 .t() 只把 stride 从 (4,1) 换成 (1,4)，拉平后的顺序（0,4,8,1,5,9,…）在内存里是跳着的，一份说明书表达不出来。reshape 可以，代价是它悄悄拷了一份（结果的 is_contiguous() 变成 True 就是证据）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. torch.tensor([1,2,3]) 是 int64（跟着字面量走），torch.Tensor([1,2,3]) 是 float32（大写 T 不看内容，一律 float32，是老 API）。建议永远用小写的，因为大写那个的行为和你写的字面量无关。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 不能。报错原文是 Only Tensors of floating point and complex dtype can require gradients —— 梯度是导数，整数格点上没有导数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. 数据多半是从 NumPy 来的（NumPy 浮点默认 float64，torch 默认 float32）。改数据这一边，把数据 .float()；不要把模型 .double()，那会让整个模型慢一大截。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7. .clone() = 新内存 + 还记账（梯度会流回原张量）；.detach() = 同一块内存 + 不记账；.detach().clone() = 新内存 + 不记账，是「既要独立数据又不要梯度」的标准写法。.detach() 共享内存这件事是第 03、04 章几个坑的根源。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8. torch.from_numpy(arr) 是借同一块内存，torch.tensor(arr) 是拷贝。实测：from_numpy 那条改完 tensor 后 numpy 数组变成 [99 2 3]；torch.tensor 那条 numpy 数组还是 [1 2 3]。反方向的 .numpy() 也是借（实测 [42. 1. 1.]）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>9. stride 是 (1, 0) —— 第二维步长为 0，走一步原地不动。底下真实只有 12 字节（3 个 float32），逻辑上却是 12 个格子。说它只读是因为往 stride=0 的维度写会一个下标改到一整片而且不报错：实测 e[0,0] = -1 一句改掉了整行 [-1.0, -1.0, -1.0, -1.0]，还顺手把来源 x 改成了 [-1.0, 1.0, 2.0]。要写就先 .clone()，或者用真复制的 repeat。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">本节回顾</h2>
+  <p>走神救援</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先记住这几件事</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把张量分成底层存储与描述它的元数据来理解。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>shape、stride 和 storage_offset 一起决定元素怎样映射到存储。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>改变设备、数据类型或求导设置的代价不同；判断是否共享内存要实际检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 02-autograd怎么建图.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="00-怎么用这份教程.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">00</span>
+          <span class="chapter-card-title">怎么用这份教程</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="02-autograd怎么建图.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02</span>
+          <span class="chapter-card-title">autograd：图是什么时候建的，又是什么时候没的</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

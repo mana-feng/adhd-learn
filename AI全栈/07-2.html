@@ -1,0 +1,738 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07-2 · 一次提问怎样变成排序？手算余弦距离，索引别建太早 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="07-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">07-2 · 一次提问怎样变成排序？手算余弦距离，索引别建太早</span>
+  <span class="prevnext"><a href="07-1.html" aria-label="上一页">←</a>
+  <a href="07-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 07-2</p>
+  <h1 id="page-title">07-2 · 一次提问怎样变成排序？手算余弦距离，索引别建太早</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>一次提问要经过四步：把问题编码成向量、确定可搜范围、按距离由近到远取前 K 个、交付片段和来源。余弦距离只比较方向：q = (1, 0) 与 (3, 4) 的距离是 0.4，与 (0, 2) 的距离是 1。先用精确搜索做对照，确实要提速时再比较近似索引的召回和延迟。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>按四步说出一次检索的流程；手算两个二维向量的余弦距离并排出顺序；说出 IVFFlat 为什么不能在数据很少时建；说出数据只有几万条时索引该怎么建。</p>
+  <p class="prereq"><strong>先修：</strong>07-1；《推荐算法》10 讲 HNSW、IVF 的原理，本页不重复。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 把一次文档提问变成可核对的排序</a><a href="#s2">2. 索引：别建太早</a><a href="#s3">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>数据很少时就建 IVFFlat。它要靠代表性数据划分候选列表，建早了结果条数或召回会不达标，而且很难发现（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 把一次文档提问变成可核对的排序</h2>
+  <p>用户问「退款什么时候到账？」手里有几段说明文字。逐字找「到账」会漏掉写着「款项原路退回」的片段。嵌入（Embedding）模型把文本编码成一串数字，称为向量（Vector）。如果模型把相关文字映射到相近方向，就能先取回值得阅读的片段。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 问题 → 向量：</strong>按查询侧约定编码问题，得到查询向量。
+      </li><li class="xm-list-lead"><strong>② 确定可搜范围：</strong>本例只允许当前用户尚未归档且已有可用向量的片段。
+      </li><li class="xm-list-lead"><strong>③ 由近到远取前 K 个：</strong>精确搜索比较范围内所有合格向量。K 是最多取回的片段数。
+      </li><li class="xm-list-lead"><strong>④ 交付片段和来源：</strong>下游收到片段文字和来源编号，再核对这些文字能否回答问题。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么这里比较方向？如果两个向量都指向同一方向，仅长度不同，余弦相似度（Cosine Similarity）把它们视为同样接近。做法是先把两个向量各自除以长度，再把对应坐标相乘相加，得到两个方向的点积。下例向量只有两个坐标，长度用勾股定理算。查询向量 q 和片段向量 v 必须处于同一向量空间，长度必须非零。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用假设的二维向量来手算，数字是为了演示，实际向量的坐标通常没有这样简单的含义。设 q = (1, 0)，片段 C11 的 v = (3, 4)。两向量长度分别为 √(1² + 0²) = 1 和 √(3² + 4²) = 5。归一化后相乘相加：1 × (3/5) + 0 × (4/5) = 0.6。pgvector 的 &lt;=&gt; 返回余弦距离（Cosine Distance），即 1 − 余弦相似度，所以 C11 的距离为 1 − 0.6 = 0.4。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>再算当前用户的 C12，v = (0, 2)，长度为 2，余弦相似度为 1 × (0/2) + 0 × (2/2) = 0，距离为 1。允许使用的只有 C11 和 C12，取 Top‑2 得到 C11 → C12。数据库按距离升序排。距离 0.4 无单位，也不表示答案有 40% 的概率正确。下游仍须看片段是否包含到账时间，才能决定是否引用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 索引：别建太早</h2>
+  <p>精确搜索逐个计算合格候选的距离。没有向量索引时，Postgres 仍可能先通过普通索引缩小范围，不一定全表扫描。先量自己的候选数、延迟和吞吐，再决定是否上近似索引。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>pgvector 有两种索引：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">IVFFlat</th><th scope="col">HNSW</th></tr></thead>
+  <tbody><tr><th scope="row">建索引速度</th><td>快</td><td>慢很多</td></tr><tr><th scope="row">占用空间</th><td>小</td><td>大</td></tr><tr><th scope="row">查询速度</th><td>好</td><td>更好</td></tr><tr><th scope="row">召回率</th><td>依赖参数调优</td><td>通常更高</td></tr><tr><th scope="row">致命点</th><td>先载入代表性数据再建（需要聚类）</td><td>可以在空表上建</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>IVFFlat 需要足够的代表性数据来划分候选列表。如果过早建了索引，结果条数或召回可能不达标。先补足数据，再考虑重建并与精确结果对照。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>实践建议：</strong>先用精确搜索做正确性对照。合格范围小且延迟达标时可以继续用它。需要提速时，在同一批查询上比较 HNSW、IVFFlat 的延迟、召回和资源开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>近似最近邻搜索（Approximate Nearest Neighbor Search，ANN）用有限的扫描预算找可能接近的向量。当查询实际走近似索引时，结果可能与精确搜索不同。效果变差时，先核对实际计划、数据和过滤范围，再试调 HNSW 的 ef_search 或 IVFFlat 的 probes。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>先测精确搜索。只有查询确实需要提速时，才测近似索引的召回和延迟。IVFFlat 先载入代表性数据再建索引。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>推荐算法 10 · 向量检索 ANN｜为什么：HNSW 和 IVF 为什么快、怎么工作在那一章。本章只讲该选哪个、什么时候建</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>07-3 讲最容易被讲错的一点：带过滤条件的向量检索。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. IVFFlat 有一个新手必栽的坑，是什么？为什么特别难发现？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 数据量只有几万条时，索引该怎么建？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. IVFFlat 需要代表性数据来划分候选列表。数据过少就建索引，结果条数和召回可能不达标。先补数据，再重建并核对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 先按业务过滤后的候选规模实测精确搜索。延迟达标时可以不建近似索引。延迟不达标时，比较索引的召回、延迟和资源开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="07-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07-1</span>
+          <span class="chapter-card-title">需要多一个向量数据库吗？pgvector：把向量当成一个字段</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="07-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07-3</span>
+          <span class="chapter-card-title">过滤 + 向量检索：差别到底在哪？</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

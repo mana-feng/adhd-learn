@@ -1,0 +1,927 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-4 · 成本怎么记，缓存为什么更难？ · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="04-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-4 · 成本怎么记，缓存为什么更难？</span>
+  <span class="prevnext"><a href="04-3.html" aria-label="上一页">←</a>
+  <a href="04-选读.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 04-4</p>
+  <h1 id="page-title">04-4 · 成本怎么记，缓存为什么更难？</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>成本记账必须放在调用层，因为只有这一层同时知道谁、哪个功能、哪个模型和实际用了多少 token；不认识的模型返回 None 而不是 0，让漏配单价在报表里显形。AI 应用的缓存多一个前置问题：同样的问题，换了用户、文档或权限，答案就不同，缓存 key 必须包含这些维度。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>手算一次调用的成本（1,200 个输入 token × 2 元 / 百万 token，加 800 个输出 token × 8 元 / 百万 token，得 0.0088 元）；说出记账的三个归因维度；判断一个请求能不能缓存、key 里要放什么。</p>
+  <p class="prereq"><strong>先修：</strong>04-1、04-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 成本记账：不在这层做，之后就没地方做了</a><a href="#s2">2. 缓存：不确定性让它变难了</a><a href="#s3">3. 换个栈怎么对应</a><a href="#s4">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>缓存 key 漏掉文档 ID 或租户。B 公司会拿到 A 公司的合同摘要，而且不会报错（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 成本记账：不在这层做，之后就没地方做了</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">层</th><th scope="col">它知道什么</th><th scope="col">它不知道什么</th></tr></thead>
+  <tbody><tr><th scope="row">云厂商账单</th><td>一个总数</td><td>谁、哪个功能、哪次请求</td></tr><tr><th scope="row">业务代码</th><td>谁、哪个功能</td><td>token 数——它拿到的是一段文本</td></tr><tr><th scope="row">调用层</th><td>两边都知道</td><td>——</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># cost.py —— 每次调用都记 token 和钱。⚠️ 单价是【占位数字】，用前去官方价格页抄一遍</span>
+<span>PRICES = {</span><span class="s2">"small"</span><span>: {</span><span class="s2">"in"</span><span>: </span><span class="mi">2.0</span><span>, </span><span class="s2">"out"</span><span>: </span><span class="mi">8.0</span><span>},          </span><span class="c1"># 🗓️ 元 / 百万 token</span>
+<span class="s2">          "big"</span><span>: {</span><span class="s2">"in"</span><span>: </span><span class="mi">20.0</span><span>, </span><span class="s2">"out"</span><span>: </span><span class="mi">60.0</span><span>}}</span>
+
+
+<span class="k">def</span><span class="nf"> cost_of</span><span>(model, in_tokens, out_tokens):</span>
+<span>    p = PRICES.get(model)</span>
+<span class="k">    if</span><span> p </span><span class="k">is</span><span class="k"> None</span><span>:</span>
+<span class="k">        return</span><span class="k"> None</span><span class="c1">        # ⭐ 不认识的模型返回 None，别默默算成 0 —— 新模型的账会凭空消失</span>
+<span class="k">    return</span><span> (in_tokens * p[</span><span class="s2">"in"</span><span>] + out_tokens * p[</span><span class="s2">"out"</span><span>]) / </span><span class="mi">1_000_000</span>
+
+
+<span class="k">def</span><span class="nf"> record</span><span>(trace_id, user_id, feature, model, in_tok, out_tok, ms, cached=</span><span class="k">False</span><span>, retries=</span><span class="mi">0</span><span>):</span>
+<span class="s2">    """最小字段集。少任何一个，事后都有一类问题查不了：</span>
+<span class="s2">    user_id 少了答不出"谁把钱花光的"，⭐ feature 少了答不出"哪个功能在烧钱"，</span>
+<span class="s2">    model 少了答不出"换模型省了多少"，</span>
+<span class="s2">    cached 少了算不出缓存省了多少，retries 少了看不见重试烧掉的那笔账。"""</span>
+<span class="k">    return</span><span> {</span><span class="s2">"trace_id"</span><span>: trace_id, </span><span class="s2">"user_id"</span><span>: user_id, </span><span class="s2">"feature"</span><span>: feature, </span><span class="s2">"model"</span><span>: model,</span>
+<span class="s2">            "in"</span><span>: in_tok, </span><span class="s2">"out"</span><span>: out_tok, </span><span class="s2">"ms"</span><span>: ms, </span><span class="s2">"cached"</span><span>: cached, </span><span class="s2">"retries"</span><span>: retries,</span>
+<span class="s2">            "cost"</span><span>: cost_of(model, in_tok, out_tok)}</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span class="k">    for</span><span> m </span><span class="k">in</span><span> (</span><span class="s2">"small"</span><span>, </span><span class="s2">"big"</span><span>, </span><span class="s2">"忘了配单价的新模型"</span><span>):</span>
+<span class="nb">        print</span><span>(m, </span><span class="s2">"→"</span><span>, record(</span><span class="s2">"t1"</span><span>, </span><span class="s2">"u_9"</span><span>, </span><span class="s2">"摘要"</span><span>, m, </span><span class="mi">1200</span><span>, </span><span class="mi">800</span><span>, </span><span class="mi">940</span><span>)[</span><span class="s2">"cost"</span><span>])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>用示例中的 small 手算一次：</strong>1,200 个输入 token × 2 元／百万 token，加上 800 个输出 token × 8 元／百万 token，再除以 1,000,000，得到 (2,400 + 6,400) ÷ 1,000,000 = 0.0088 元。一次业务操作有多次模型请求时，应分开记录每次尝试的已知用量；只记最终用量和重试次数，无法算出前几次实际花了多少。缺失的用量等对账时补核。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>单价必须是配置，不能是散落在代码里的字面量——它一年变好几次，而且新模型上线时你会忘了加。cost_of 对不认识的模型返回 None 而不是 0，就是为了让「忘了加」在报表里显形，而不是安静地变成一笔零元开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>三个归因维度一个都不能少：</strong>user_id（谁）、feature（哪个功能）、model（哪个模型）。前两个只有业务层知道，所以得由调用方传进来——feature 是最常被漏掉的那个，因为它是唯一一个「不传也能跑」的字段。漏了它，本节开头那个问题「聊天花的还是摘要花的」就永远答不出来，而且事后补不回去：历史记录里没有这一列。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>有了这张表，12 章的配额扣减、15 章的成本看板都只是拿它做聚合——15 章那三条 GROUP BY 正是按天 / 按 feature / 按 user_id。顺序不能反：先有记录，才谈得上限制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 缓存：不确定性让它变难了</h2>
+  <p>普通 Web 的缓存判据是「这个资源变没变」。AI 应用多一个前置问题：同样的输入，是不是「应该」得到同样的输出？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">能缓存</th><th scope="col">不能缓存</th></tr></thead>
+  <tbody><tr><th scope="row">temperature=0 的调用</th><td>temperature &gt; 0 的创作：用户点「换一个」你给他一模一样的，这是 bug 不是优化</td></tr><tr><th scope="row">embedding：相同文本在固定模型版本、预处理和参数下常可复用；模型或预处理改变时应失效，不能假设跨版本逐位相同</th><td>带工具调用的对话：工具结果随时在变</td></tr><tr><th scope="row">固定提示词的分类 / 抽取：幂等</th><td>流式响应：缓存的是「一整段」，和「边生成边吐」对不上</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># cache.py —— key 隔离身份、权限范围和文档修订（可直接跑）</span>
+<span class="k">import</span><span> hashlib</span>
+<span class="k">import</span><span> json</span>
+
+
+<span class="k">def</span><span class="nf"> cacheable</span><span>(temperature, stream=</span><span class="k">False</span><span>, tools=</span><span class="k">None</span><span>):</span>
+<span class="s2">    """相同输入应复用同一结果时才考虑缓存；t=0 也不保证模型逐字确定。"""</span>
+<span class="k">    return</span><span> temperature == </span><span class="mi">0</span><span class="k"> and</span><span class="k"> not</span><span> stream </span><span class="k">and</span><span class="k"> not</span><span> tools</span>
+
+
+<span class="k">def</span><span class="nf"> cache_key</span><span>(*, tenant_id, scope_id, permission_version, model, prompt,</span>
+<span>              system=</span><span class="s2">""</span><span>, temperature=</span><span class="mi">0.0</span><span>, docs=()):</span>
+<span class="c1">    # 身份与权限字段来自已认证的服务端上下文，不接受模型/请求正文自报。</span>
+<span class="c1">    # scope_id 标识实际可见范围；docs 是最终上下文顺序的 (doc_id, revision)。</span>
+<span>    blob = json.dumps({</span>
+<span class="s2">        "tenant"</span><span>: tenant_id, </span><span class="s2">"scope"</span><span>: scope_id, </span><span class="s2">"permissions"</span><span>: permission_version,</span>
+<span class="s2">        "model"</span><span>: model, </span><span class="s2">"system"</span><span>: system, </span><span class="s2">"prompt"</span><span>: prompt,</span>
+<span class="s2">        "temperature"</span><span>: temperature, </span><span class="s2">"docs"</span><span>: </span><span class="nb">list</span><span>(docs),</span>
+<span>    }, sort_keys=</span><span class="k">True</span><span>, ensure_ascii=</span><span class="k">False</span><span>)</span>
+<span class="k">    return</span><span> hashlib.sha256(blob.encode(</span><span class="s2">"utf-8"</span><span>)).hexdigest()</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    base = </span><span class="nb">dict</span><span>(tenant_id=</span><span class="s2">"A"</span><span>, scope_id=</span><span class="s2">"reader:u1"</span><span>, permission_version=</span><span class="s2">"p1"</span><span>,</span>
+<span>                model=</span><span class="s2">"s"</span><span>, prompt=</span><span class="s2">"这份合同有什么风险"</span><span>, docs=[(</span><span class="s2">"contract"</span><span>, </span><span class="s2">"r1"</span><span>)])</span>
+<span>    first = cache_key(**base)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"同问题、同文档 id，换租户后相同吗："</span><span>,</span>
+<span>          first == cache_key(**(base | {</span><span class="s2">"tenant_id"</span><span>: </span><span class="s2">"B"</span><span>})))  </span><span class="c1"># False</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"同租户、同文档 id，修订后相同吗："</span><span>,</span>
+<span>          first == cache_key(**(base | {</span><span class="s2">"docs"</span><span>: [(</span><span class="s2">"contract"</span><span>, </span><span class="s2">"r2"</span><span>)]})))  </span><span class="c1"># False</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"权限版本改变后相同吗："</span><span>,</span>
+<span>          first == cache_key(**(base | {</span><span class="s2">"permission_version"</span><span>: </span><span class="s2">"p2"</span><span>})))  </span><span class="c1"># False</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>缓存命中不等于允许返回。两个租户可以都有 contract，同一文档也会从 r1 更新到 r2；只放 id，就会复用别人的摘要或旧版本答案。上面的三个比较都应为 False。模型、system、温度、最终上下文的内容与顺序也必须反映到 key。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>tenant_id、scope_id 和权限版本由服务端认证与授权结果提供；不同有效可见范围不能共用 scope，授权变化要更新版本。每次命中后仍要按当前 ACL 复验全部引用文档，并检查修订是否有效，再返回缓存答案；撤权或版本失效就丢弃命中，不能只靠 TTL 或旧 key 放行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>缓存失效、旧读回填与 Redis 的容量代价（见 04-选读）。只实现本章调用层可以跳过；遇到缓存把数据库拖慢、命中旧答案或 Redis 内存上涨时再看。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 换个栈怎么对应</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">概念</th><th scope="col">Python</th><th scope="col">Node（Express / Hono）</th><th scope="col">Go</th></tr></thead>
+  <tbody><tr><th scope="row">HTTP 客户端</th><td>httpx / requests</td><td>fetch / undici</td><td>net/http 的 Client</td></tr><tr><th scope="row">连接超时 vs 读取超时</th><td>httpx.Timeout(connect=, read=)</td><td>fetch 只有一个整体超时，要自己拆</td><td>DialContext 与 ResponseHeaderTimeout 分开设</td></tr><tr><th scope="row">取消传播</th><td>asyncio 的 CancelledError</td><td>AbortController</td><td>context.WithTimeout 一路传下去</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>重点在第二行：</strong>不是每个栈都替你把「连不上」和「连上了不说话」分开。分不开的那些栈，你必须自己在外面补——否则你以为设了超时，其实只设了一半。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>成本记账必须在这一层，因为只有它同时知道两边。三个归因维度一个都不能少，其中「功能」最容易漏——它是唯一「不传也能跑」的，漏了就永远答不出「聊天花的还是摘要花的」，而且事后补不回去。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>12 · 限流、配额与成本护栏｜为什么：04-4 第 1 节那张记账表就是它的输入。先有记录才谈得上限制，顺序不能反</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 为什么成本记账必须在调用层做？账单层和业务层各缺什么？记账表的三个归因维度是哪三个？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. cost_of 对不认识的模型为什么返回 None 而不是 0？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 缓存 key 漏掉文档 id 会发生什么？为什么这个 bug 特别危险？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 因为只有这一层同时知道两边：账单层只有一个总数（不知道谁、哪个功能），业务层不知道 token 数（它拿到的是一段文本）。三个归因维度是 user_id（谁）/ feature（哪个功能）/ model（哪个模型）——前两个只有业务层知道，得由调用方传进来，feature 最容易漏，而漏了事后补不回去。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为了让「新模型上线时忘了配单价」在报表里显形，而不是安静地变成一笔零元开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. B 公司会拿到 A 公司的合同摘要——同一个问题、不同的检索文档，key 却一样。危险在于没有任何报错，而且命中率还会变得很好看。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-3</span>
+          <span class="chapter-card-title">超时怎么设，哪些失败能重试？</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-选读.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-选读</span>
+          <span class="chapter-card-title">缓存失效、旧读回填与 Redis 的容量代价</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

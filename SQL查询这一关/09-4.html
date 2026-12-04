@@ -1,0 +1,1040 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-4 · OR 的三种命运，和一个 LIKE 的意外 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="09-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-4 · OR 的三种命运，和一个 LIKE 的意外</span>
+  <span class="prevnext"><a href="09-3.html" aria-label="上一页">←</a>
+  <a href="09-5.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 09-4</p>
+  <h1 id="page-title">09-4 · OR 的三种命运，和一个 LIKE 的意外</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>OR 有三种命运：本例两侧都能用索引时，SQLite 各走索引再合并（MULTI-INDEX OR）；一侧没有可用索引时，原夹具的顶层 OR 选择 SCAN；不要背「OR 一律改 UNION」。两个反直觉的实测：TEXT 列 user_id = 123 仍然 SEARCH；前缀 LIKE 'u00123%' 默认却是 SCAN，因为默认 LIKE 对 ASCII 大小写不敏感，PRAGMA case_sensitive_like = ON 后变成 SEARCH，快约 3100 倍，但匹配语义也跟着变了。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 OR 的三种命运和各自的条件；说出前缀 LIKE 为什么默认仍是 SCAN，改成大小写敏感或范围替换前要核对什么；说出 MySQL 字符串列与数字比较时的具体限制。</p>
+  <p class="prereq"><strong>先修：</strong>09-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. OR 的三种命运，和一个 LIKE 的意外</a><a href="#s2">2. 可选深入：把 IN、LIKE 与连接键放进同一个受控小例</a><a href="#s3">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把前缀 LIKE 无条件替换成范围比较。默认 LIKE 返回 U00123a 和 u00123a 两行，BINARY 范围只返回小写一行（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. OR 的三种命运，和一个 LIKE 的意外</h2>
+  <p class="xm-labeled-paragraph"><strong>本节用同一张表比较三种 OR 写法：</strong>分支能否索引化会影响可选路径，是否采用仍由优化器比较成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>先限定下面历史记录的前提：</strong>原代码生成统一小写的 ASCII u 加数字 ID，原列/索引采用默认 BINARY 比较；在这批固定数据上，LIKE 'u00123%' 与 &gt;='u00123' AND &lt;'u00124' 选中相同的行。原代码和旧输出中的“范围改写（永远有效）”标签保留作历史记录，不是当前的普遍建议：这个范围谓词不受 LIKE 开关影响，不代表它在允许大小写混合或不同排序规则的数据上仍与 LIKE 等价。先核结果语义，再核计划和耗时。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3, random, time</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE ev (id INTEGER PRIMARY KEY, user_id TEXT, uid_int INTEGER, amount REAL)"</span><span>)</span>
+<span>random.seed(</span><span class="mi">11</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO ev VALUES (?,?,?,?)"</span><span>,</span>
+<span>               [(i, </span><span class="s2">"u%05d"</span><span> % random.randint(</span><span class="mi">1</span><span>, </span><span class="mi">50000</span><span>), random.randint(</span><span class="mi">1</span><span>, </span><span class="mi">50000</span><span>),</span>
+<span>                 random.random() * </span><span class="mi">100</span><span>) </span><span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1</span><span>, </span><span class="mi">200001</span><span>)])</span>
+<span>db.execute(</span><span class="s2">"CREATE INDEX ix_user   ON ev(user_id)"</span><span>)     </span><span class="c1"># TEXT 列</span>
+<span>db.execute(</span><span class="s2">"CREATE INDEX ix_uidint ON ev(uid_int)"</span><span>)     </span><span class="c1"># INTEGER 列</span>
+<span>db.commit()</span>
+<span>db.execute(</span><span class="s2">"ANALYZE"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> show</span><span>(label, sql):</span>
+<span>    p = [r[</span><span class="mi">3</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"EXPLAIN QUERY PLAN "</span><span> + sql)]</span>
+<span>    db.execute(sql).fetchall()</span>
+<span>    t = time.perf_counter()</span>
+<span class="k">    for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">20</span><span>):</span>
+<span>        db.execute(sql).fetchall()</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"%-22s %8.4f ms"</span><span> % (label, (time.perf_counter() - t) / </span><span class="mi">20</span><span> * </span><span class="mi">1000</span><span>))</span>
+<span class="k">    for</span><span> line </span><span class="k">in</span><span> p:</span>
+<span class="nb">        print</span><span>(</span><span class="s2">"                       "</span><span>, line)</span>
+
+
+<span class="nb">print</span><span>(</span><span class="s2">"== OR 的三种命运（20 万行）=="</span><span>)</span>
+<span>show(</span><span class="s2">"① 两侧都有索引"</span><span>, </span><span class="s2">"SELECT id FROM ev WHERE user_id='u00123' OR uid_int=7"</span><span>)</span>
+<span>show(</span><span class="s2">"② 改写成 UNION"</span><span>,</span>
+<span class="s2">     "SELECT id FROM ev WHERE user_id='u00123' UNION SELECT id FROM ev WHERE uid_int=7"</span><span>)</span>
+<span>show(</span><span class="s2">"③ 一侧没有索引"</span><span>, </span><span class="s2">"SELECT id FROM ev WHERE user_id='u00123' OR amount>99.9"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n== 类型对不上时，SQLite 会不会丢索引 =="</span><span>)</span>
+<span>show(</span><span class="s2">"TEXT 列 = 整数字面量"</span><span>, </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id = 123"</span><span>)</span>
+<span>show(</span><span class="s2">"INTEGER 列 = 字符串"</span><span>, </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE uid_int = '123'"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n== LIKE 前缀能不能用索引，取决于一个 PRAGMA =="</span><span>)</span>
+<span>show(</span><span class="s2">"LIKE 'u00123%'（默认）"</span><span>, </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id LIKE 'u00123%'"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"PRAGMA case_sensitive_like=ON"</span><span>)</span>
+<span>show(</span><span class="s2">"同一句，PRAGMA 打开后"</span><span>, </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id LIKE 'u00123%'"</span><span>)</span>
+<span>show(</span><span class="s2">"范围改写（永远有效）"</span><span>, </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id>='u00123' AND user_id&#x3C;'u00124'"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">== OR 的三种命运（20 万行）==
+① 两侧都有索引                 0.0066 ms
+                        MULTI-INDEX OR
+                        INDEX 1
+                        SEARCH ev USING INDEX ix_user (user_id=?)
+                        INDEX 2
+                        SEARCH ev USING INDEX ix_uidint (uid_int=?)
+② 改写成 UNION              0.0179 ms
+                        COMPOUND QUERY
+                        LEFT-MOST SUBQUERY
+                        SEARCH ev USING COVERING INDEX ix_user (user_id=?)
+                        UNION USING TEMP B-TREE
+                        SEARCH ev USING COVERING INDEX ix_uidint (uid_int=?)
+③ 一侧没有索引                15.7034 ms
+                        SCAN ev
+
+== 类型对不上时，SQLite 会不会丢索引 ==
+TEXT 列 = 整数字面量           0.0024 ms
+                        SEARCH ev USING COVERING INDEX ix_user (user_id=?)
+INTEGER 列 = 字符串          0.0022 ms
+                        SEARCH ev USING COVERING INDEX ix_uidint (uid_int=?)
+
+== LIKE 前缀能不能用索引，取决于一个 PRAGMA ==
+LIKE &#39;u00123%&#39;（默认）      10.3474 ms
+                        SCAN ev USING COVERING INDEX ix_user
+同一句，PRAGMA 打开后           0.0033 ms
+                        SEARCH ev USING COVERING INDEX ix_user (user_id&gt;? AND user_id&lt;?)
+范围改写（永远有效）               0.0034 ms
+                        SEARCH ev USING COVERING INDEX ix_user (user_id&gt;? AND user_id&lt;?)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三件事：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li>① 本例 SQLite 在两侧可索引化时，选择各走索引再合并（计划里那句 MULTI-INDEX OR，实测 0.0066 ms）。所以「OR 一定用不上索引」是个过时的说法。未实跑：MySQL 管这叫 index_merge，Postgres 叫 BitmapOr，三家的触发条件都不一样。
+      </li><li>② 原夹具中，amount 分支无可用索引，这个顶层 OR 的旧计划选择 SCAN（实测 15.7034 ms，比①慢约 2400 倍）。这个结果只描述原夹具，不能推出一侧无索引就必然整条全扫。其他可索引的 AND 条件仍可能先筛行，例如 a=17 AND (b=3 OR c=5) 中，即使 c 无索引，也可能先按 a 定位；实际路径与耗时须在目标版本、索引、统计和数据下核验。手工改写成 UNION 在原本机实验反而更慢（0.0179 ms，因为多了一步去重的 TEMP B-TREE）—— 别背「OR 要改 UNION」这条口诀，先看计划。依据：SQLite OR 优化。
+      </li><li>③ 两个和直觉相反的实测，都值得单独记住：
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">现象</th><th scope="col">实测</th><th scope="col">该记住的</th></tr></thead>
+  <tbody><tr><th scope="row">user_id（TEXT 列）= 123（整数）</th><td>仍然 SEARCH，0.0024 ms</td><td>SQLite 有「类型亲和」，会把字面量转成列的类型再比。它不丢索引</td></tr><tr><th scope="row">user_id LIKE 'u00123%'（前缀，没有前导通配）</th><td>默认是 SCAN，10.3474 ms</td><td>因为 SQLite 的 LIKE 默认不区分大小写，而索引是区分的，对不上就不敢用</td></tr><tr><th scope="row">同一句，PRAGMA case_sensitive_like=ON 之后</th><td>SEARCH，0.0033 ms（约 3100 倍）</td><td>同一句 SQL、同一个索引，快慢由一个连接级开关决定</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>②③ 合起来给出本节最该带走的一条：访问路径取决于目标数据库版本、设置、比较规则与数据。先确认改写返回相同结果，再查看实际计划；清单只用来猜方向。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面只加两行 ASCII ID，就能推翻无条件范围替换。新连接先断言默认 LIKE 对 ASCII 大小写不敏感，列显式使用 BINARY：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span class="k">assert</span><span> db.execute(</span><span class="s2">"SELECT 'a' LIKE 'A'"</span><span>).fetchone() == (</span><span class="mi">1</span><span>,)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE ids(user_id TEXT COLLATE BINARY)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO ids VALUES(?)"</span><span>, [(</span><span class="s2">"u00123a"</span><span>,), (</span><span class="s2">"U00123a"</span><span>,)])</span>
+<span>like = db.execute(</span><span class="s2">"SELECT user_id FROM ids WHERE user_id LIKE 'u00123%' ORDER BY user_id"</span><span>).fetchall()</span>
+<span>span = db.execute(</span><span class="s2">"SELECT user_id FROM ids WHERE user_id >= 'u00123' AND user_id &#x3C; 'u00124' ORDER BY user_id"</span><span>).fetchall()</span>
+<span class="k">assert</span><span> like == [(</span><span class="s2">"U00123a"</span><span>,), (</span><span class="s2">"u00123a"</span><span>,)]</span>
+<span class="k">assert</span><span> span == [(</span><span class="s2">"u00123a"</span><span>,)]</span>
+<span class="nb">print</span><span>(</span><span class="s2">"default LIKE:"</span><span>, like)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"BINARY range:"</span><span>, span)</span>
+<span>db.close()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>实际结果：</strong>默认 LIKE 返回 U00123a、u00123a 两行；BINARY 范围只返回小写一行。若业务确实约束全部 ID 为统一小写且范围边界与排序规则匹配，须先断言两种条件结果相等，再比计划；不能从更快推断答案没变。下面原有 NOCASE 受控例继续保留 LIKE，并配置匹配的内置 NOCASE 索引，是另一候选方案，仍须满足优化的其他前提。依据：SQLite LIKE 优化条件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>类型比较要承接 02 章的亲和性边界：</strong>02 章原来的 a(k)/b(k) 都未声明类型，字符串 '1' 与整数 1 不匹配，原两行结果少一半；这不能推广到所有 CSV 文本与整数连接。声明 INTEGER / TEXT 列时，SQLite 可在比较前应用数值亲和性，使这对可转换值配上。入库前应明确类型与格式契约，不能把自动转换当业务校验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MySQL 8.4 官方说明的具体限制是：字符串列与数字比较时，不能使用该字符串列索引快速查找该值。不能由此断言所有索引、反方向比较或连接路径都失效；其他情况要查目标版本的实际计划。这里仅作文档核对，没有运行 MySQL 服务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 可选深入：把 IN、LIKE 与连接键放进同一个受控小例</h2>
+  <p>下例保持 6000 行 ev、100 个用户和确定的分布。列使用内置 NOCASE，保留 SQLite 默认的 ASCII 大小写不敏感 LIKE；显式关闭自动索引，避免它掩盖连接键有无持久索引的差别。每次建索引后重新 ANALYZE。这里的参数是绑定的值/模式串，不把列名当参数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"PRAGMA automatic_index=OFF"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE ev(id INTEGER PRIMARY KEY,user_id TEXT COLLATE NOCASE,uid_int INT,amount REAL)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE users(id INTEGER PRIMARY KEY,city TEXT)"</span><span>)</span>
+<span>data = [(i, </span><span class="k">f</span><span class="s2">"u</span><span>{i%</span><span class="mi">100</span><span class="k">:03d</span><span>}</span><span class="s2">"</span><span>, i%</span><span class="mi">100</span><span>, </span><span class="nb">float</span><span>(i%</span><span class="mi">10</span><span>)) </span><span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">6000</span><span>)]</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO ev VALUES(?,?,?,?)"</span><span>, data)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO users VALUES(?,?)"</span><span>, [(i,</span><span class="s2">"A"</span><span class="k"> if</span><span> i </span><span class="k">in</span><span> (</span><span class="mi">7</span><span>,</span><span class="mi">9</span><span>) </span><span class="k">else</span><span class="s2"> "B"</span><span>) </span><span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">100</span><span>)])</span>
+<span>db.execute(</span><span class="s2">"CREATE INDEX ix_ev_user ON ev(user_id)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"ANALYZE"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"SQLite"</span><span>, sqlite3.sqlite_version)</span>
+<span>tests = [</span>
+<span> (</span><span class="s2">"IN"</span><span>, </span><span class="s2">"user_id IN (?,?)"</span><span>, (</span><span class="s2">"u007"</span><span>,</span><span class="s2">"u009"</span><span>), [r[</span><span class="mi">0</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> data </span><span class="k">if</span><span> r[</span><span class="mi">2</span><span>] </span><span class="k">in</span><span> (</span><span class="mi">7</span><span>,</span><span class="mi">9</span><span>)]),</span>
+<span> (</span><span class="s2">"prefix LIKE"</span><span>, </span><span class="s2">"user_id LIKE ?"</span><span>, (</span><span class="s2">"u00%"</span><span>,), [r[</span><span class="mi">0</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> data </span><span class="k">if</span><span> r[</span><span class="mi">1</span><span>].startswith(</span><span class="s2">"u00"</span><span>)]),</span>
+<span> (</span><span class="s2">"leading wildcard"</span><span>, </span><span class="s2">"user_id LIKE ?"</span><span>, (</span><span class="s2">"%007"</span><span>,), [r[</span><span class="mi">0</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> data </span><span class="k">if</span><span> r[</span><span class="mi">1</span><span>].endswith(</span><span class="s2">"007"</span><span>)])]</span>
+<span class="k">for</span><span> label, predicate, args, expected </span><span class="k">in</span><span> tests:</span>
+<span>    sql = </span><span class="s2">"SELECT id FROM ev WHERE "</span><span> + predicate + </span><span class="s2">" ORDER BY id"</span>
+<span>    actual = [r[</span><span class="mi">0</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(sql,args)]</span>
+<span class="k">    assert</span><span> actual == expected</span>
+<span class="nb">    print</span><span>(label, </span><span class="nb">len</span><span>(actual), db.execute(</span><span class="s2">"EXPLAIN QUERY PLAN "</span><span>+sql,args).fetchall())</span>
+<span>join = </span><span class="s2">"SELECT e.id FROM users u JOIN ev e ON e.uid_int=u.id WHERE u.city=? ORDER BY e.id"</span>
+<span>expected = [(r[</span><span class="mi">0</span><span>],) </span><span class="k">for</span><span> r </span><span class="k">in</span><span> data </span><span class="k">if</span><span> r[</span><span class="mi">2</span><span>] </span><span class="k">in</span><span> (</span><span class="mi">7</span><span>,</span><span class="mi">9</span><span>)]</span>
+<span class="k">for</span><span> indexed </span><span class="k">in</span><span> [</span><span class="k">False</span><span>,</span><span class="k">True</span><span>]:</span>
+<span class="k">    if</span><span> indexed:</span>
+<span>        db.execute(</span><span class="s2">"CREATE INDEX ix_ev_uid ON ev(uid_int)"</span><span>)</span>
+<span>        db.execute(</span><span class="s2">"ANALYZE"</span><span>)</span>
+<span>    actual = db.execute(join,(</span><span class="s2">"A"</span><span>,)).fetchall()</span>
+<span class="k">    assert</span><span> actual == expected</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"join index"</span><span>, indexed, </span><span class="s2">"rows"</span><span>, </span><span class="nb">len</span><span>(actual), db.execute(</span><span class="s2">"EXPLAIN QUERY PLAN "</span><span>+join,(</span><span class="s2">"A"</span><span>,)).fetchall())</span>
+<span>db.close()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本轮 SQLite 3.53.1 核查的结果数依次为 120、600、60；连接两种状态均返回同一 120 行。计划只作为该版本/分布/索引/统计信息的观察，不断言未来必须出现某段文本，也没有据此发布固定倍速。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">条件</th><th scope="col">为何有这条机会 / 限制</th></tr></thead>
+  <tbody><tr><th scope="row">IN 的两个离散键</th><td>可能做多次索引等值访问；列表很大或命中占比高时也可能选扫描，不能写“IN 必走索引”</td></tr><tr><th scope="row">LIKE 'u00%'</th><td>存在固定前缀，可变成有序范围候选；还须符合 SQLite 的 TEXT 亲和性、内置 LIKE、collation/大小写设置与绑定准备接口等条件</td></tr><tr><th scope="row">LIKE '%007'</th><td>没有可用的起始前缀，这种范围优化不适用；仍可能扫描覆盖索引，扫描索引不等于缩小成选择性 SEARCH</td></tr><tr><th scope="row">JOIN 键是否有索引</th><td>外层候选、连接键匹配数与内层定位成本一起改变工作量；不是“表越少越快”</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>按此例数据手算：</strong>外层 city='A' 留 2/100 个用户，每个键对应 60 条事件，共 120 个匹配。若用外层用户逐个扫内层，就是约 2×6000 次候选检查；有连接键访问时可定位两个匹配段。实际优化器还可能反转内外层，改成扫 6000 个事件再查用户；这份访问次数手算不是声明实际计划一定做了其中哪条路径。连接语义还受一对多、过滤位置与外连接保留行影响，改写后要继续断言结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>物理索引结构与复合键顺序见 AI 全栈 06 的可选深入，本页只解释查询路径。依据：SQLite 优化器与 LIKE 条件、EXPLAIN QUERY PLAN。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>OR 分支能否索引化，会影响候选访问路径。原夹具的一侧无索引时，该顶层 OR 选择全扫；整条查询若还有可索引的 AND 条件，仍可能先筛行。别把旧计划和毫秒数当成所有查询的保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-5 把前面的内容整理成一条慢查询的排查顺序。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. OR 的三种命运各是什么？实测差多少？为什么说「别背『OR 要改 UNION』」？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. user_id LIKE 'u00123%' 没有前导通配，为什么历史实测仍为 SCAN？若把默认 LIKE 换成 BINARY 范围，加入 U00123a 后结果还相同吗？应该先核什么、再核什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 原 SQLite 夹具：① 两侧可索引化 → MULTI-INDEX OR，各走索引再合并，0.0066 ms；② 手工改 UNION → 0.0179 ms，反而更慢（多了去重的 TEMP B-TREE）；③ amount 一侧无索引，该顶层 OR 选择 SCAN，15.7034 ms，比①慢约 2400 倍。这些是旧环境记录，不是固定性能关系；其他可索引的 AND 条件仍可能先筛行。改写可能更慢，先核结果，再看目标环境的计划和耗时。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 原 SQLite 实验的默认 LIKE 对 ASCII 大小写不敏感，与普通 BINARY 索引的模式不匹配；原连接打开 PRAGMA case_sensitive_like=ON 后，历史计划从 SCAN 变为 SEARCH，10.3474 ms → 0.0033 ms，约 3100 倍。这些数字仍是旧环境记录，不是本轮基准。范围条件虽不受 LIKE 开关影响，语义却不保证相同：默认 LIKE 在新增两行反例中返回大小写两行，BINARY 范围只返回小写一行。历史“永远有效”仅在原全小写固定数据、BINARY 边界匹配的等价前提下阅读；先断言结果相等，再查目标版本/设置下的计划和耗时。原 NOCASE 受控例保留 LIKE 与匹配索引，不要求靠改开关解决。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-3</span>
+          <span class="chapter-card-title">sargability：六种把索引废掉的写法</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-5.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-5</span>
+          <span class="chapter-card-title">一条查询慢了，按什么顺序查</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1029 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06b-2 · 排序列会撞值时游标怎么写？不能跳页，以及游标令牌 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="06b-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06b-2 · 排序列会撞值时游标怎么写？不能跳页，以及游标令牌</span>
+  <span class="prevnext"><a href="06b-1.html" aria-label="上一页">←</a>
+  <a href="06b-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 06b-2</p>
+  <h1 id="page-title">06b-2 · 排序列会撞值时游标怎么写？不能跳页，以及游标令牌</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>排序列有重复值时，游标必须复合：(updated_at, id) &lt; (?, ?)，与 ORDER BY 完全对齐，用唯一列兜底，否则会整段漏行。keyset 换来稳定续页，代价是不能跳到第 N 页。游标交给前端时编码成令牌；Base64 不是加密，服务端要校验字段、范围和查询作用域。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出单列游标在 updated_at 大量撞车时为什么会漏数据；写出复合游标的 WHERE 和 ORDER BY；说出 Base64 编码和签名各能保证什么、不能保证什么。</p>
+  <p class="prereq"><strong>先修：</strong>06b-1；06 关系数据库（索引要带上排序列）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 排序列有重复值时，游标必须是复合的</a><a href="#s2">2. keyset 的代价：不能跳页</a><a href="#s3">3. 游标要不要编码，翻页途中那条记录被删了怎么办</a><a href="#s4">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>只用 updated_at 当游标。同为 100、但还没读的行会被 updated_at &lt; 100 整段跳过（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 排序列有重复值时，游标必须是复合的</h2>
+  <p>唯一还不够，排序值也要稳定。复合 (updated_at, id) 可以打破并列，但 updated_at 在两次请求之间变化时，记录仍可能跨过游标而漏读或重复。普通会话列表要说明这种实时变化；要求完整一致的导出，应固定数据库快照或物化待遍历结果。只签名或编码游标并不能建立快照。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上面用 seq 当游标很干净，因为它在一个会话里唯一。但会话列表按 updated_at 排序，updated_at 会大量撞车（批量导入、脚本回填时一秒能写几百条）。这时候单列游标会漏掉同一秒里游标之后的那些行：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE conversations (id INTEGER PRIMARY KEY, updated_at INTEGER)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO conversations VALUES (?,?)"</span><span>,       </span><span class="c1"># ⭐ 前 4 条故意撞在同一秒 100</span>
+<span>               [(</span><span class="mi">1</span><span>,</span><span class="mi">100</span><span>),(</span><span class="mi">2</span><span>,</span><span class="mi">100</span><span>),(</span><span class="mi">3</span><span>,</span><span class="mi">100</span><span>),(</span><span class="mi">4</span><span>,</span><span class="mi">100</span><span>),(</span><span class="mi">5</span><span>,</span><span class="mi">99</span><span>),(</span><span class="mi">6</span><span>,</span><span class="mi">98</span><span>),(</span><span class="mi">7</span><span>,</span><span class="mi">97</span><span>)])</span>
+
+<span>first = db.execute(</span><span class="s2">"SELECT id, updated_at FROM conversations "</span>
+<span class="s2">                   "ORDER BY updated_at DESC, id DESC LIMIT 2"</span><span>).fetchall()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"第1页:"</span><span>, first)                                  </span><span class="c1"># [(4,100),(3,100)]</span>
+<span>ts, i = first[-</span><span class="mi">1</span><span>][</span><span class="mi">1</span><span>], first[-</span><span class="mi">1</span><span>][</span><span class="mi">0</span><span>]                       </span><span class="c1"># 游标停在 (updated_at=100, id=3)</span>
+
+<span>bad = db.execute(</span><span class="s2">"SELECT id FROM conversations WHERE updated_at &#x3C; ? "</span><span class="c1">   # ⚠️ 只用 updated_at</span>
+<span class="s2">                 "ORDER BY updated_at DESC, id DESC LIMIT 2"</span><span>, (ts,)).fetchall()</span>
+<span>ok  = db.execute(</span><span class="s2">"SELECT id FROM conversations WHERE (updated_at, id) &#x3C; (?, ?) "</span><span class="c1">  # ⭐ 复合游标</span>
+<span class="s2">                 "ORDER BY updated_at DESC, id DESC LIMIT 2"</span><span>, (ts, i)).fetchall()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"单列游标 → 第2页:"</span><span>, [r[</span><span class="mi">0</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> bad])          </span><span class="c1"># [5, 6]  ⚠️ id=2,1 被整段跳过！</span>
+<span class="nb">print</span><span>(</span><span class="s2">"复合游标 → 第2页:"</span><span>, [r[</span><span class="mi">0</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> ok])           </span><span class="c1"># [2, 1]  ✅ 一条不漏</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>实测：</strong>updated_at &lt; 100 把还没读的 id=2、id=1（它们的 updated_at 也是 100）整段跳过，直接蹦到 99 那条去了。正确写法是复合游标 (updated_at, id) &lt; (?, ?)——行值比较，和 ORDER BY updated_at DESC, id DESC 一一对应。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据：</strong>游标里的列，必须和 ORDER BY 的列一字不差地对齐，而且末尾要有一个唯一列（通常是主键）兜底。排序几个列，游标就带几个列。少一个，撞值那一刻就漏数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>这套查询要快，得靠索引。复合游标 (updated_at, id) &lt; ... 没有索引时会 SCAN 并临时排序；建了 (updated_at DESC, id DESC) 后才会走覆盖索引。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>索引怎么建、为什么要带上 ORDER BY 的列，是 06-2 第 1 节的事；这里直接使用这个结论。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. keyset 的代价：不能跳页</h2>
+  <p>游标只知道「上一页的末尾」，所以它只能一页一页往下翻，给不了「直接跳到第 500 页」，也给不了「共 1234 页」这种页码条。但这对 AI 产品几乎不是损失：历史对话、消息流、任务列表全是「无限下滑」交互，没人会去点第 500 页。真需要跳页的（后台管理表格、报表）另说，那种场景数据量通常也没大到 OFFSET 会疼。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>把深分页、读写分离、分库分表分开看：</strong>单库深分页先复用前面的匹配索引与稳定复合游标；读写分离只改变请求路由，不减少一条查询自身的扫描量，权威读与副本新鲜度仍按上一章的读写路由约定处理。分片后，先按已知分片键和路由元数据缩小目标；跨片仍须按同一全局稳定、唯一的顺序合并，续页的全局边界、所需跨片一致性/快照及拓扑变化后的处理也要约定，不能直接在各片套相同的OFFSET。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>只看固定两片、无并发变更的算术反例：</strong>按全局唯一数字键升序，A=[1,4,7]、B=[2,3,8]，全局OFFSET 2 LIMIT 2应得[3,4]；各片先做同样截取，只剩A=[7]、B=[8]，再合并取两条得到[7,8]，已经漏过正确页。这只是列表计算，不是MySQL集群测试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>跨片聚合/连接也不能由一条单库keyset自动解决；评估时记录目标片扇出、各片扫描/返回量、网络传输与合并代价，以及一致性目标。具体路由与合并能力依中间件；MySQL 8.4的LIMIT/排序说明与Vitess的路由说明、24.0 VSchema例仅作各自机制参考，不能当成所有分片产品的通用实现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 游标要不要编码，翻页途中那条记录被删了怎么办</h2>
+  <p>游标要发给前端、下次再带回来。两种做法：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">做法</th><th scope="col">好在哪</th><th scope="col">坏在哪</th></tr></thead>
+  <tbody><tr><th scope="row">直接暴露 ?after_id=8231</th><td>简单、能读、好调试</td><td>把内部字段（自增 id、时间戳）漏给了前端；换了排序字段，URL 契约就得改</td></tr><tr><th scope="row">编码成不透明串 ?cursor=eyJ1Ijou...</th><td>前端只当它是「黑盒令牌」，服务端想换排序键、加字段都不动契约</td><td>多一层编解码；调试时得解一下才看得懂</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>客户端只需要保存并回传令牌。下面演示把边界值编码成 Base64 字符串，再检查类型和范围。这个往返示例没有签名。需要验证完整性时，可以用服务端保存的随机令牌，或校验自包含令牌的签名。签名只能帮助验证内容的完整性，读取权限仍须按当前请求检查。可读编码和签名都不能为字段提供保密性。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> base64</span>
+<span class="k">import</span><span> json</span>
+
+
+<span class="k">def</span><span class="nf"> encode</span><span>(updated_at, last_id):</span>
+<span>    raw = json.dumps({</span><span class="s2">"u"</span><span>: updated_at, </span><span class="s2">"i"</span><span>: last_id}, separators=(</span><span class="s2">","</span><span>, </span><span class="s2">":"</span><span>)).encode()</span>
+<span class="k">    return</span><span> base64.urlsafe_b64encode(raw).rstrip(</span><span class="k">b</span><span class="s2">"="</span><span>).decode()</span>
+
+
+<span class="k">def</span><span class="nf"> decode</span><span>(cursor):</span>
+<span class="k">    if</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(cursor, </span><span class="nb">str</span><span>) </span><span class="k">or</span><span class="k"> not</span><span class="mi"> 1</span><span> &#x3C;= </span><span class="nb">len</span><span>(cursor) &#x3C;= </span><span class="mi">256</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"游标格式错误"</span><span>)</span>
+<span>    pad = </span><span class="s2">"="</span><span> * (-</span><span class="nb">len</span><span>(cursor) % </span><span class="mi">4</span><span>)</span>
+<span class="k">    try</span><span>:</span>
+<span>        payload = json.loads(base64.b64decode(cursor + pad, altchars=</span><span class="k">b</span><span class="s2">"-_"</span><span>, validate=</span><span class="k">True</span><span>))</span>
+<span class="k">    except</span><span class="nb"> ValueError</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"游标格式错误"</span><span>) </span><span class="k">from</span><span class="k"> None</span>
+<span class="k">    if</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(payload, </span><span class="nb">dict</span><span>) </span><span class="k">or</span><span> payload.keys() != {</span><span class="s2">"u"</span><span>, </span><span class="s2">"i"</span><span>}:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"游标字段错误"</span><span>)</span>
+<span>    timestamp, last_id = payload[</span><span class="s2">"u"</span><span>], payload[</span><span class="s2">"i"</span><span>]</span>
+<span>    max_integer = </span><span class="mi">2</span><span>**</span><span class="mi">63</span><span> - </span><span class="mi">1</span><span class="c1">  # 演示表使用有符号 64 位整数</span>
+<span class="k">    if</span><span> (</span><span class="nb">type</span><span>(timestamp) </span><span class="k">is</span><span class="k"> not</span><span class="nb"> int</span><span class="k"> or</span><span class="nb"> type</span><span>(last_id) </span><span class="k">is</span><span class="k"> not</span><span class="nb"> int</span>
+<span class="k">            or</span><span class="k"> not</span><span class="mi"> 0</span><span> &#x3C;= timestamp &#x3C;= max_integer </span><span class="k">or</span><span class="k"> not</span><span class="mi"> 1</span><span> &#x3C;= last_id &#x3C;= max_integer):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"游标字段错误"</span><span>)</span>
+<span class="k">    return</span><span> timestamp, last_id</span>
+
+
+<span>cursor = encode(</span><span class="mi">1754870400</span><span>, </span><span class="mi">8231</span><span>)</span>
+<span class="k">assert</span><span> decode(cursor) == (</span><span class="mi">1754870400</span><span>, </span><span class="mi">8231</span><span>)</span>
+<span class="nb">print</span><span>(decode(cursor))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>输出 (1754870400, 8231)。服务端要限制令牌大小，校验字段名、类型、范围，以及筛选、排序和用户范围是否仍匹配。令牌中不放敏感信息。06b-4 第 1 节会用服务端保存的令牌走完两次请求。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>翻页途中那条游标记录被删了怎么办——06b-1 第 4 节已经答过：不影响。游标存的是「值」（updated_at=100, id=3），查的是「比这个值小的」，id=3 那条在不在都无所谓。这正是 keyset 比「查 id 之后的行」这种朴素写法更稳的地方。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>排序列会撞值时，游标必须复合：(updated_at, id) &lt; (?, ?)，并与 ORDER BY 完全对齐、以唯一列兜底，否则会漏行。Base64 编码后的游标字段仍然可读。验证令牌范围与有效期，每次按当前身份核对访问权限。排序字段必须走白名单映射；ORDER BY 的列名不能用 ? 参数化，直接拼接就是注入面。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>08-认证会话与多租户.html｜为什么：GET /conversations 每页都要从已验证身份重新取得允许访问的范围，再据此过滤。服务端还要核对令牌与这次范围是否匹配。第 08 章区分身份认证与租户、对象授权。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>06b-3 讲排序参数为什么只能走白名单，以及总数要不要给。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 游标（keyset）分页在什么条件下能稳定续页？它比 OFFSET 换来的代价是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 排序列是 updated_at、而它大量撞车时，为什么单列游标会漏数据？正确的游标该怎么写？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. Base64 编码或签名能保护游标字段的保密性吗？服务端还要核对哪些条件？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 条件 seq &lt; 8 按稳定唯一的值继续。新插入较大的值不会把续页边界挪动，边界行删了也能继续查。删掉的旧行不再返回，新插入的较小值可能进入后续页。通常要按页续取，完整一致的导出另需快照。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. updated_at 撞车时，updated_at &lt; 100 会把「同样是 100、但还没读」的那些行整段跳过。正确写法是复合游标 (updated_at, id) &lt; (?, ?)——行值比较，和 ORDER BY updated_at DESC, id DESC 一一对应，末尾用唯一列（主键）兜底。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 不能。编码后仍可读，签名用于检查完整性。校验格式、范围、有效期及查询作用域，每次按当前身份重新授权。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06b-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06b-1</span>
+          <span class="chapter-card-title">OFFSET 分页为什么越翻越慢、还会重复漏项？换成游标</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06b-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06b-3</span>
+          <span class="chapter-card-title">排序参数为什么只能走白名单？总数要不要给</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

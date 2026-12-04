@@ -1,0 +1,1832 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03-3 · 还要不要用就地操作；ReLU(inplace=True) 什么时候安全；撞上了怎么定位、怎么改 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="03-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03-3 · 还要不要用就地操作；ReLU(inplace=True) 什么时候安全；撞上了怎么定位、怎么改</span>
+  <span class="prevnext"><a href="03-2.html" aria-label="上一页">←</a>
+  <a href="04-detach与no_grad.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 03-3</p>
+  <h1 id="page-title">03-3 · 还要不要用就地操作；ReLU(inplace=True) 什么时候安全；撞上了怎么定位、怎么改</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>就地操作还要用：inplace=True 省的是输出那一份内存，batch 256、宽 1024 的激活一份是 1.0 MB，但不省反向存下来的那一份；optimizer.step() 必须就地改参数，非就地更新会让参数变成非叶子，优化器手里那个一步都不动。ReLU(inplace=True) 接在 Linear、Conv2d 后面安全，接在 Sigmoid 后面会炸。撞上了先用 set_detect_anomaly 定位到前向的哪一行，再按优先级改：改成非就地、关掉 inplace、先 clone、包 no_grad；不能加 .data 或 retain_graph=True。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>算出 inplace=True 能省多少内存；说出 optimizer.step() 为什么必须就地；判断 ReLU(inplace=True) 接在某层后面是否安全；用 set_detect_anomaly 定位一次形态③，并按优先级选修法。</p>
+  <p class="prereq"><strong>先修：</strong>03-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 那还要不要用就地操作</a><a href="#s2">2. nn.ReLU(inplace=True) 什么时候安全</a><a href="#s3">3. 撞上了怎么定位、怎么改</a><a href="#s4">回顾与衔接</a><a href="#_11">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>加 .data 让报错消失，以为修好了。实测梯度从 0.10499362647533417 变成 0.0，这是把报错换成了静默的错误答案（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 那还要不要用就地操作</h2>
+  <p>要。而且你每一次训练迭代都在用，只是没意识到。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_5">它省的到底是什么</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+
+<span>x = torch.randn(</span><span class="mi">4</span><span>, </span><span class="mi">8</span><span>)</span>
+<span>out1 = nn.ReLU(inplace=</span><span class="k">False</span><span>)(x)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"inplace=False 输出和输入同一块内存吗:"</span><span>, out1.data_ptr() == x.data_ptr())</span>
+
+<span>x2 = torch.randn(</span><span class="mi">4</span><span>, </span><span class="mi">8</span><span>)</span>
+<span>out2 = nn.ReLU(inplace=</span><span class="k">True</span><span>)(x2)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"inplace=True  输出和输入同一块内存吗:"</span><span>, out2.data_ptr() == x2.data_ptr())</span>
+
+<span>one = torch.randn(</span><span class="mi">256</span><span>, </span><span class="mi">1024</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"一个 256x1024 的 float32 张量 ="</span><span>,</span>
+<span>      one.numel() * one.element_size() / </span><span class="mi">1024</span><span> / </span><span class="mi">1024</span><span>, </span><span class="s2">"MB"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">inplace=False 输出和输入同一块内存吗: False
+inplace=True  输出和输入同一块内存吗: True
+一个 256x1024 的 float32 张量 = 1.0 MB</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>省的是「输出那一份新分配的内存」。按上面这个尺寸算账：batch 256、宽度 1024 的激活值一份是 1.0 MB，一个 6 层的网络里每层一个 ReLU，inplace=True 就少分配 6 份、也就是 6 MB。这是按张量大小算出来的账，不是实测峰值 —— 真实峰值还受分配器复用影响。未实跑 —— 需要 GPU：显存上的实际峰值差异要用 torch.cuda.max_memory_allocated() 才能量，本机没有卡。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>它不省「反向存下来的那一份」。02 章第七节量的那 44.0 MB 是 grad_fn 存的东西，inplace=True 之后 ReLU 存的仍然是它的输出（只不过那块内存和输入共用）。所以别指望 inplace=True 解决 OOM —— 真正的大头在 AI 基础设施 09。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_6">训练循环里你已经在用的两处</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>w = torch.tensor([</span><span class="mi">1.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>(w * w).backward()</span>
+<span class="k">with</span><span> torch.no_grad():</span>
+<span>    w -= </span><span class="mi">0.1</span><span> * w.grad                 </span><span class="c1"># ⭐ 就地：w 还是原来那个叶子</span>
+<span class="nb">print</span><span>(</span><span class="s2">"就地更新后  :"</span><span>, w.tolist(), </span><span class="s2">" is_leaf ="</span><span>, w.is_leaf, </span><span class="s2">" grad_fn ="</span><span>, w.grad_fn)</span>
+
+<span>v = torch.tensor([</span><span class="mi">1.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>opt = torch.optim.SGD([v], lr=</span><span class="mi">0.1</span><span>)     </span><span class="c1"># 优化器记住的是「这个对象」</span>
+<span>(v * v).backward()</span>
+<span>v = v - </span><span class="mi">0.1</span><span> * v.grad                   </span><span class="c1"># ⚠️ 非就地：名字被重新绑到了新对象上</span>
+<span class="nb">print</span><span>(</span><span class="s2">"非就地更新后:"</span><span>, v.tolist(), </span><span class="s2">" is_leaf ="</span><span>, v.is_leaf,</span>
+<span class="s2">      " grad_fn ="</span><span>, </span><span class="nb">type</span><span>(v.grad_fn).__name__)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"优化器手里那个还是:"</span><span>, opt.param_groups[</span><span class="mi">0</span><span>][</span><span class="s2">"params"</span><span>][</span><span class="mi">0</span><span>].tolist())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">就地更新后  : [0.800000011920929]  is_leaf = True  grad_fn = None
+非就地更新后: [0.800000011920929]  is_leaf = False  grad_fn = SubBackward0
+优化器手里那个还是: [1.0]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两个数值都是 0.8，但后果天差地别：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">就地（w -= ...）</th><th scope="col">非就地（v = v - ...）</th></tr></thead>
+  <tbody><tr><th scope="row">还是叶子吗</th><td>是（grad_fn = None）</td><td>❌ 不是（grad_fn = SubBackward0）</td></tr><tr><th scope="row">下一轮 .grad</th><td>正常累加</td><td>它不是叶子了，拿不到 .grad（02 章第五节）</td></tr><tr><th scope="row">优化器看得到吗</th><td>看得到，它持有的就是这个对象</td><td>看不到 —— 实测优化器手里那个还是 [1.0]，一步都没更新</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这就是为什么 optimizer.step() 必须就地改参数：优化器在构造时记下的是那些张量对象，你要是换了个新对象，它手里那份就成了孤儿。另一处更常见的就地是 optimizer.zero_grad() / p.grad.zero_() —— 清零也是就地写。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. nn.ReLU(inplace=True) 什么时候安全</h2>
+  <p><strong>先说站内现状：</strong>inplace=True 这个写法在立项时全站 392 页 HTML 里命中 0 次（旧板块至今仍是 0） —— 也就是说你在站内任何一页抄到的代码都不带它。但它在外面的开源实现里（torchvision 的 ResNet 就是）遍地都是，所以你迟早会抄到。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+
+<span>torch.manual_seed(</span><span class="mi">0</span><span>)</span>
+<span>x = torch.randn(</span><span class="mi">2</span><span>, </span><span class="mi">4</span><span>, requires_grad=</span><span class="k">True</span><span>)</span>
+<span>ok = nn.Sequential(nn.Linear(</span><span class="mi">4</span><span>, </span><span class="mi">4</span><span>), nn.ReLU(inplace=</span><span class="k">True</span><span>), nn.Linear(</span><span class="mi">4</span><span>, </span><span class="mi">1</span><span>))</span>
+<span>ok(x).sum().backward()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"Linear 后面接 inplace ReLU：跑通，x.grad 形状 ="</span><span>, </span><span class="nb">tuple</span><span>(x.grad.shape))</span>
+
+<span>x2 = torch.tensor([</span><span class="mi">1.0</span><span>, -</span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>bad = nn.Sequential(nn.Sigmoid(), nn.ReLU(inplace=</span><span class="k">True</span><span>))</span>
+<span class="k">try</span><span>:</span>
+<span>    bad(x2).sum().backward()</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"Sigmoid 后面接 inplace ReLU ->"</span><span>, </span><span class="nb">str</span><span>(e)[:</span><span class="mi">96</span><span>])</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">Linear 后面接 inplace ReLU：跑通，x.grad 形状 = (2, 4)
+Sigmoid 后面接 inplace ReLU -&gt; one of the variables needed for gradient computation has been modified by an inplace operation:</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>判据还是 03-2 第 1 节那一条，只不过要看的是前一个算子：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">前一个是谁</th><th scope="col">它的反向要用自己的输出吗</th><th scope="col">ReLU(inplace=True)</th></tr></thead>
+  <tbody><tr><th scope="row">Linear / Conv2d</th><td>❌ 不要（要的是输入和权重，见 02 章第七节的账）</td><td>安全，这就是 ResNet 里能这么写的原因</td></tr><tr><th scope="row">BatchNorm</th><td>❌ 不要它的最终输出</td><td>一般安全</td></tr><tr><th scope="row">Sigmoid / Tanh / Exp</th><td>要</td><td>炸（实测）</td></tr><tr><th scope="row">另一个 ReLU</th><td>要</td><td>炸</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>还有一种情况报错抓不到：前一个算子的输出你自己还要用（03-2 第 2 节破法二那种）。典型是残差连接：out = x + f(x) 之后，x 还要参与别的分支时，一个就地激活会把 x 一起改掉 —— autograd 可能不报错，值已经错了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>给一条能直接执行的规矩：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>inplace=True 只在两种情况下用：① 你就是在复现一个明确写了它的开源实现；② 你确实 OOM 了、并且量过它有用。其余一律不写 —— 它省的那点内存不值得你花半天定位一个静默的数值错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 撞上了怎么定位、怎么改</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="set_detect_anomaly-forward">定位：set_detect_anomaly 会告诉你是 forward 的哪一行</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span class="k">with</span><span> torch.autograd.set_detect_anomaly(</span><span class="k">True</span><span>):</span>
+<span>    a = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>    b = torch.sigmoid(a)</span>
+<span>    b += </span><span class="mi">1</span>
+<span class="k">    try</span><span>:</span>
+<span>        b.sum().backward()</span>
+<span class="k">    except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">        print</span><span>(</span><span class="s2">"最终报错:"</span><span>, </span><span class="nb">str</span><span>(e)[:</span><span class="mi">70</span><span>])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测输出（前半段是打到 stderr 的 UserWarning，路径按你的机器变）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>UserWarning: Error detected in SigmoidBackward0. Traceback of forward call that caused the error:</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>File &quot; · \b12.py&quot;, line 5, in &lt;module&gt;</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>b = torch.sigmoid(a)</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>(Triggered internally at · \python_anomaly_mode.cpp:127.)</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>最终报错: one of the variables needed for gradient computation has been modified</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>它多给了一个东西：</strong>那个出问题的算子是在 forward 的哪一行造出来的（line 5, in &lt;module&gt;）。在几百行的模型里，这一句能省掉一小时。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两个使用注意：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">注意</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">只在调试时开</th><td>它让反向变慢（每个节点都要多记一份 forward 栈），别留在训练脚本里</td></tr><tr><th scope="row">报的名字和报错原文对不上</th><td>这里 warning 说 SigmoidBackward0，RuntimeError 说 output 0 of Sigmoid。是同一个东西，一个是反向节点的类名，一个是前向算子名</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_8">四条修法，按优先级</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">优先级</th><th scope="col">修法</th><th scope="col">什么时候用</th></tr></thead>
+  <tbody><tr><th scope="row">1</th><td>改成非就地：y += 1 → y = y + 1，y.mul_(2) → y = y * 2</td><td>默认选它。多分配一块内存换正确性，绝大多数情况这个代价可以忽略</td></tr><tr><th scope="row">2</th><td>inplace=True 改成 False</td><td>撞上的是激活层</td></tr><tr><th scope="row">3</th><td>.clone() 一份再改</td><td>你确实需要一个可改的副本（比如要留着原值）</td></tr><tr><th scope="row">4</th><td>包 with torch.no_grad():</td><td>只对形态①②有效（改叶子/改叶子的视图），03-2 第 3 节实测对形态③无效</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>不在这张表里的两个「修法」：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>❌ 加 .data —— 它只是让报错消失，03-2 第 2 节实测梯度从 0.10499362647533417 变成 0.0。这是把报错换成了静默的错误答案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>❌ 加 retain_graph=True —— 那治的是另一个病（图被释放），跟版本号对不上没关系。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_9">四种形态反查表</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  
+  <thead><tr><th scope="col">报错原文关键词</th><th scope="col">形态</th><th scope="col">谁被改了</th><th scope="col">报在哪一行</th><th scope="col">首选修法</th></tr></thead>
+  <tbody><tr><th scope="row">a leaf Variable that requires grad</th><td>①</td><td>叶子本身（参数、输入）</td><td>就是你写的那行</td><td>包 no_grad，或改非就地</td></tr><tr><th scope="row">a view of a leaf Variable that requires grad</th><td>②</td><td>叶子的视图（x[0]=、切片）</td><td>就是你写的那行</td><td>masked_fill / cat 拼，或包 no_grad</td></tr><tr><th scope="row">one of the variables needed ... output 0 of Sigmoid ... version 1; expected version 0</th><td>③</td><td>反向要用的中间结果</td><td>backward() 那行</td><td>改非就地；开 set_detect_anomaly 定位</td></tr><tr><th scope="row">没有报错</th><td>④</td><td>.data 改的 / 你自己还要用的张量</td><td>不报</td><td>删掉 .data；要留着用的先 .clone()</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>另外两条不属于「三种形态」但常撞上的：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">报错原文</th><th scope="col">什么时候</th></tr></thead>
+  <tbody><tr><th scope="row">Output 0 of Unbind is a view and is being modified inplace. This view is the output of a function that returns multiple views.</th><td>对 unbind / split / chunk 出来的视图就地改</td></tr><tr><th scope="row">unsupported operation: more than one element of the written-to tensor refers to a single memory location. Please clone() the tensor before performing the operation.</th><td>对 expand / broadcast_to 出来的张量就地改 —— 那里多个下标指向同一块内存，报错自己就把修法（clone()）写出来了</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>那还要不要用就地？要——optimizer.step() 和 zero_grad() 就是；非就地更新参数会让它变成非叶子，优化器手里那个一步都不会动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>05 · nn.Module 内部｜为什么：第 1 节说「优化器持有的是那些张量对象」—— 参数是怎么被找到并交给优化器的，在那一章</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 09 · 优化器与学习率｜为什么：第 1 节手写的那两行 SGD 更新对应那里的优化器公式；本章补的是「为什么那一步必须就地」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AI 基础设施 09 · 显存优化全家桶｜为什么：第 1 节说 inplace=True 省的只是激活值那一份、不解决 OOM；真正的省法（梯度检查点、offload）在那一章</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 04-detach与no_grad.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_11">✅ 检查点</h2>
+  <p>1. inplace=True 省的是什么、不省的是什么？为什么 Linear 后面接它安全、Sigmoid 后面接它会炸？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么 optimizer.step() 必须就地改参数？实测里非就地更新之后，优化器手里那个参数是多少？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. set_detect_anomaly 多给了什么信息？为什么不能留在训练脚本里？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 四条修法的优先级是什么？哪两个「修法」是绝对不能用的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 省的是输出那一份新分配的内存（实测 inplace=True 时输出和输入 data_ptr 相同、False 时不同；按 batch 256 × 宽 1024 算一份是 1.0 MB，6 层就是 6 MB）。不省反向存下来的那一份（02 章那 44.0 MB），所以别指望它解决 OOM。Linear/Conv2d 的反向要的是输入和权重、不要自己的输出，所以安全（ResNet 就这么写）；Sigmoid 的反向要它自己的输出，所以炸（实测）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 因为优化器在构造时记下的是那些张量对象。实测非就地更新之后：新的 v 变成了非叶子（grad_fn = SubBackward0）、拿不到 .grad，而优化器手里那个还是 [1.0]，一步都没更新。两种写法的数值都是 0.8，后果天差地别。另一处就地是 zero_grad() / p.grad.zero_()。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 它多给那个出问题的算子是在 forward 的哪一行造出来的（实测 warning 里指到 line 5, in &lt;module&gt; 的 b = torch.sigmoid(a)）。它让反向变慢（每个节点都多记一份 forward 栈），只在调试时开。另注意 warning 说 SigmoidBackward0、RuntimeError 说 output 0 of Sigmoid，是同一个东西。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 1 改成非就地（默认选它）→ 2 inplace=True 改 False → 3 .clone() 一份再改 → 4 包 no_grad（只对形态①②有效）。绝对不能用的两个：❌ 加 .data（把报错换成静默的错误答案，实测梯度变 0.0）、❌ 加 retain_graph=True（那治的是图被释放，跟版本号对不上没关系）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-2</span>
+          <span class="chapter-card-title">为什么 x * 2 不报错、sigmoid 报错；不报错的第四种；no_grad 和 detach 拦不住</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-detach与no_grad.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04</span>
+          <span class="chapter-card-title">detach / no_grad / requires_grad：三个都在断，断的不是一个东西</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1072 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>13-4 · 评分器也要校准；结果怎么报才能做决策 · 数据这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="数据这一关" data-progress-key="data-progress" data-progress-file="13-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">13-4 · 评分器也要校准；结果怎么报才能做决策</span>
+  <span class="prevnext"><a href="13-3.html" aria-label="上一页">←</a>
+  <a href="13-5.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">数据这一关 · 13-4</p>
+  <h1 id="page-title">13-4 · 评分器也要校准；结果怎么报才能做决策</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>把 LLM 评委当成一个二分类器，用人工双标数据分别量出灵敏度和特异度：两个评委一致率都约 0.90，一个把通过率压低 3.9pp、另一个抬高 2.7pp。知道 sens、spec 就能校正偏差，代价是方差放大。报告要带区间、成对差、评测集版本、评分器指标和污染探针结果。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出只报一致率为什么不够；用 sens 和 spec 校正一个评委报出的通过率；按最小字段清单改写一句「新模型涨了 2.5 个点」的报告。</p>
+  <p class="prereq"><strong>先修：</strong>13-3；《智能体工程》14 评测（三类评分器）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 评分器也要校准</a><a href="#s2">2. 结果怎么报：别拿单点数字比大小</a><a href="#s3">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>只报「评委和人工的一致率 90%」。一致率相同的两个评委，偏差方向可能相反（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 评分器也要校准</h2>
+  <p>智能体 14 讲了三类评分器的分工，以及那句「LLM 评委上线前必须先和人工对齐一次」。这一节讲&quot;对齐&quot;具体怎么做，以及不对齐会亏多少。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把评委当成一个二分类器，用一小份人工双标数据量出它的 sens（真通过的判成通过）和 spec（真不通过的判成不通过）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  
+  <thead><tr><th scope="col">评委</th><th scope="col">报出来的通过率（真值 0.700）</th><th scope="col">偏差</th><th scope="col">一致率</th><th scope="col">Cohen κ</th></tr></thead>
+  <tbody><tr><th scope="row">sens .95 / spec .95</th><td>0.6817</td><td>−1.8pp</td><td>0.951</td><td>0.885</td></tr><tr><th scope="row">sens .90 / spec .90</th><td>0.6613</td><td>−3.9pp</td><td>0.901</td><td>0.773</td></tr><tr><th scope="row">sens .95 / spec .80</th><td>0.7266</td><td>+2.7pp</td><td>0.906</td><td>0.770</td></tr><tr><th scope="row">sens .80 / spec .95</th><td>0.5771</td><td>−12.3pp </td><td>0.846</td><td>0.672</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>注意第 2、3 行：</strong>两个评委的一致率几乎一样（0.901 vs 0.906），但一个把通过率压低 3.9pp，另一个抬高 2.7pp —— 方向相反。只报&quot;评委和人工的一致率 90%&quot;是不够的，必须分开报 sens 和 spec，因为偏差的方向完全由它们的不对称决定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>更贵的一件事：</strong>有偏评委会系统性压缩模型之间的差距（两个模型真实差 5pp）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">评委</th><th scope="col">测出的差</th><th scope="col">只剩真差的</th></tr></thead>
+  <tbody><tr><th scope="row">完美</th><td>+4.7pp</td><td>94%</td></tr><tr><th scope="row">sens .95 / spec .95</th><td>+4.35pp</td><td>87%</td></tr><tr><th scope="row">sens .90 / spec .90</th><td>+3.85pp</td><td>77%</td></tr><tr><th scope="row">sens .80 / spec .90</th><td>+3.43pp</td><td>69%</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>和第 11 章那个&quot;评测集噪声让真实改进打折&quot;是同一个机制 —— 评分器不准，本质上就是给评测集加了一层噪声。后果一样：真实的改进会被判成&quot;没效果&quot;然后被放弃。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>好消息：</strong>只要你知道 sens 和 spec，偏差可以直接校正回来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+
+<span class="k">def</span><span class="nf"> calibrate_judge</span><span>(judge_pred, human_gold):</span>
+<span class="s2">    """拿一小份人工双标数据，量出评委的 sens / spec / kappa（都是 0/1 数组）"""</span>
+<span>    j, g = np.asarray(judge_pred, </span><span class="nb">int</span><span>), np.asarray(human_gold, </span><span class="nb">int</span><span>)</span>
+<span>    sens = </span><span class="nb">float</span><span>(j[g == </span><span class="mi">1</span><span>].mean())                 </span><span class="c1"># 真通过里，评委判通过的比例</span>
+<span>    spec = </span><span class="nb">float</span><span>(</span><span class="mi">1</span><span> - j[g == </span><span class="mi">0</span><span>].mean())             </span><span class="c1"># 真不通过里，评委判不通过的比例</span>
+<span>    po = </span><span class="nb">float</span><span>((j == g).mean())</span>
+<span>    pe = j.mean() * g.mean() + (</span><span class="mi">1</span><span> - j.mean()) * (</span><span class="mi">1</span><span> - g.mean())</span>
+<span class="c1">    # ⭐ 分辨力 = sens + spec − 1，它决定校正后误差棒被放大多少</span>
+<span class="k">    return</span><span> {</span><span class="s2">"sens"</span><span>: </span><span class="nb">round</span><span>(sens, </span><span class="mi">4</span><span>), </span><span class="s2">"spec"</span><span>: </span><span class="nb">round</span><span>(spec, </span><span class="mi">4</span><span>), </span><span class="s2">"一致率"</span><span>: </span><span class="nb">round</span><span>(po, </span><span class="mi">4</span><span>),</span>
+<span class="s2">            "kappa"</span><span>: </span><span class="nb">round</span><span>((po - pe) / (</span><span class="mi">1</span><span> - pe), </span><span class="mi">4</span><span>), </span><span class="s2">"分辨力"</span><span>: </span><span class="nb">round</span><span>(sens + spec - </span><span class="mi">1</span><span>, </span><span class="mi">4</span><span>)}</span>
+
+
+<span class="k">def</span><span class="nf"> correct_rate</span><span>(observed, sens, spec, n=</span><span class="k">None</span><span>):</span>
+<span class="s2">    """把评委报出来的通过率校正回真实通过率。</span>
+<span class="s2">    ⚠️ 校正会把置信区间放大 1/(sens+spec-1) 倍"""</span>
+<span>    power = sens + spec - </span><span class="mi">1</span>
+<span class="k">    assert</span><span> power > </span><span class="mi">0</span><span>, </span><span class="s2">"评委还不如抛硬币，校正没有意义"</span>
+<span>    out = {</span><span class="s2">"校正后"</span><span>: </span><span class="nb">round</span><span>(</span><span class="nb">float</span><span>(np.clip((observed - (</span><span class="mi">1</span><span> - spec)) / power, </span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>)), </span><span class="mi">4</span><span>),</span>
+<span class="s2">           "放大倍数"</span><span>: </span><span class="nb">round</span><span>(</span><span class="mi">1</span><span> / power, </span><span class="mi">2</span><span>)}</span>
+<span class="k">    if</span><span> n:</span>
+<span>        se = np.sqrt(observed * (</span><span class="mi">1</span><span> - observed) / n) / power</span>
+<span>        out[</span><span class="s2">"校正后95%CI半宽"</span><span>] = </span><span class="nb">round</span><span>(</span><span class="nb">float</span><span>(</span><span class="mi">1.96</span><span> * se), </span><span class="mi">4</span><span>)</span>
+<span class="k">    return</span><span> out</span>
+
+
+<span class="c1"># 实跑：sens=.90 spec=.90 的评委，真值 0.70 时报 0.6607 → 校正回 0.7009（误差 +0.0009）</span>
+<span class="c1">#      sens=.95 spec=.80 的评委，真值 0.70 时报 0.7254 → 校正回 0.7005（误差 +0.0005）</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>校正不是免费的：</strong>它按 1/(sens+spec−1) 放大方差。n = 300 时实跑：分辨力 0.90 → CI 从 ±5.28pp 变 ±5.87pp（1.11 倍）；0.70 → ±7.54pp（1.43 倍）；0.50 → ±10.56pp（2.00 倍）。红线：sens + spec − 1 低于 0.6 就别校正了 —— 换评委、改 rubric，或交给人工。而量出 sens/spec 只要 150–300 条人工双标（每一边至少 60 条），这是所有评测投入里回报最高的一笔。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 结果怎么报：别拿单点数字比大小</h2>
+  <p>前面五节的所有工作，最后都落在一句报告怎么写上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>算一算</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>❌ 「新模型 82.4%，旧模型 79.9%，涨了 2.5 个点」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>✅ 「新模型 82.4% [80.1, 84.6]，旧模型 79.9% [77.5, 82.2]；</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>成对 bootstrap 的差 = +2.5pp [+0.9, +4.1]，两模型一致率 0.93；</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>评测集 v3.2（n=1000，分层：头部 400 / 腰部 400 / 长尾 200），</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>评分器 sens .93 / spec .91（对齐样本 220 条，κ=0.81），</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>污染探针：</strong>跨集重复 0，13-gram 命中 0，改写测试差 +0.4pp」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上面两句话的区别，不是&quot;严谨&quot;，是&quot;能不能做决策&quot;：第一句里，你不知道 2.5 个点是不是噪声；第二句告诉你 CI 下界是 +0.9pp，所以&quot;确实有提升&quot;这个结论成立，但&quot;提升有 2.5 个点&quot;这个说法不成立（它可能只有 0.9）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>评测报告的最小字段清单（少一个就退回）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">字段</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">n（以及独立单位数）+ 95% CI</th><td>没有 n 和区间的百分比不能比大小</td></tr><tr><th scope="row">成对差的 CI + 一致率</th><td>比两个各自的 CI 有用得多（能省 3–10 倍样本）</td></tr><tr><th scope="row">评测集版本号 + 生效日期</th><td>换过评测集的两个数字不能直接比</td></tr><tr><th scope="row">分层分数（至少 3 层）</th><td>总体持平但某层塌了，是最常见的形状</td></tr><tr><th scope="row">评分器的 sens/spec/κ</th><td>决定这个数字要不要校正、能不能信</td></tr><tr><th scope="row">污染探针的三个数字</th><td>都为 0 才有资格看分数</td></tr><tr><th scope="row">这套评测集被用来选择过多少次</th><td>13-5 第 1 节的过拟合程度</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p><strong>评分器：</strong>只报一致率不够，必须分开报灵敏度和特异度——有偏评委会系统性压缩模型间的差距，真提升被判成没效果然后被放弃。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>智能体工程教程 14 · 评测 Evals｜为什么：评分器那一侧：三类评分器、评产出不评路径、pass@k vs pass^k、读转录、基础设施噪声。13-4 第 1 节的&quot;校准&quot;，就是它那句&quot;LLM 评委上线前必须先和人工对齐&quot;的具体做法</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 11 章 · 标签噪声｜为什么：</strong>评测集的标签也会错；那一章实测了 10% 评测噪声如何把 3000 条的尺子变成 1250 条</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>扩散模型 09 · 怎么评估｜为什么：</strong>「尺子本身也会坏」在图像生成上的样子：FID 只用了均值和协方差，那一章实测同一个分布、真值该是 0，n=100 却算出 21.4；而高斯 vs 每维只取 ±1 这两个天差地别的分布，FID 几乎没区别</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>13-5 讲评测集什么时候该换，并复盘一次涨了 6.9 个点的「重大突破」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 评委的一致率一样、sens/spec 不同会怎样？有偏评委对&quot;模型间差距&quot;做了什么？校正公式是什么、代价是什么、红线在哪？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 一致率 0.901 和 0.906 几乎一样的两个评委，一个把通过率压低 3.9pp，另一个抬高 2.7pp，方向相反 —— 只报一致率不够，必须分开报 sens 和 spec。有偏评委系统性压缩模型间的差距：真差 5pp，sens/spec 各 .90 的评委只测出 3.85pp（77%），.80/.90 只剩 69% —— 和第 11 章&quot;评测噪声让真实改进打折&quot;是同一个机制，真改进会被判成没效果然后被放弃。校正公式：真实 = (观测 − (1−spec)) / (sens + spec − 1)，实跑校正后误差 &lt; 0.1pp。代价是按 1/(sens+spec−1) 放大方差：分辨力 0.90 → CI 放大 1.11 倍，0.70 → 1.43 倍，0.50 → 2.00 倍。红线：sens + spec − 1 低于 0.6 就别校正了，换评委、改 rubric 或交给人工。量 sens/spec 只要 150–300 条人工双标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="13-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">13-3</span>
+          <span class="chapter-card-title">污染：你的评测集可能已经被看过了</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="13-5.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">13-5</span>
+          <span class="chapter-card-title">评测集什么时候该换？一次涨了 6.9 个点的「重大突破」</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

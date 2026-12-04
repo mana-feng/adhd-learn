@@ -1,0 +1,775 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>22-选读 · 从文件路径走到 token 切片；文件读写与元数据的取舍 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="22-选读.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">22-选读 · 从文件路径走到 token 切片；文件读写与元数据的取舍</span>
+  <span class="prevnext"><a href="22-4.html" aria-label="上一页">←</a>
+  <a href="15-推理和训练是两回事.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 22-选读</p>
+  <h1 id="page-title">22-选读 · 从文件路径走到 token 切片；文件读写与元数据的取舍</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>文件系统用路径和元数据组织数据，mmap 把文件的一段映射到虚拟地址，首次访问可能触发缺页；一个 uint16 token 切片对应一段确定的字节范围。读、查元数据、写各有卡点：预读、复用打开的文件、合批写和加并发都有代价。</p>
+  
+  
+  <p class="prereq"><strong>先修：</strong>22-3。这一页是选读，不读不影响 22-4。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 2 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 从文件路径走到 token 切片</a><a href="#s2">2. 文件性能的读、元数据与写取舍</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="s1">1. 从文件路径走到 token 切片</h2>
+  <p>1. 文件系统做什么：用目录/文件名组织数据，记录大小、权限等元数据，管理文件内容的存放与访问，并按相应语义处理持久化。Linux VFS 把路径查找及文件操作接到具体文件系统；路径/元数据命中缓存与否会改变成本，不是每次切片都要重新打开文件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. mmap 做什么：把文件的一段关联到进程虚拟地址范围，之后用普通内存访问读取。在 Linux 常规文件映射中，首次访问可能建立页映射或触发缺页取数；数据已在页缓存中时可不必再读设备。映射整个大文件不等于立刻把它全部读进 RAM，也不保证随机访问快。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 切片手算：假设原始 token 文件从字节 0 开始，每个元素是写入/读取端一致的 uint16、字节序也一致。tokens[100:104] 对应 4 个元素、8 字节，字节范围为 200–207。只有相关内容可用后才能读出值；这个下标例不能证明没有 I/O。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 使用边界：原代码 mode=&quot;r&quot; 只读已有文件；dtype、字节序、offset 和形状须与生成端一致。uint16 只能表示 0–65535，较大 token ID 要换匹配格式。映射期间避免其他进程截断/替换正在使用的数据；越过文件末尾等访问可失败，Linux 某些情况会触发 SIGBUS。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 写模式不能混用：NumPy 的 r+ 可写已有文件，w+ 会创建/覆盖，c 的更改不保存到文件。flush 不是多写者同步协议，也不能单凭调用它就声称已满足断电持久化要求；本章训练读取优先使用版本固定的只读数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>小文件优化先测形状：</strong>固定样本/字节数、worker 数、存储和训练配置，对比小文件随机读与分片顺序读；分别记录路径/打开耗时、读取尾延迟、解码时间、供给吞吐和训练等待。冷缓存与暖缓存分开标注，不能拿缓存命中对比设备冷读。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>若元数据耗时突出，可打包/复用已打开文件；若读取请求太碎，可增大顺序块和合理预取；若解码占满 CPU，先处理解码。worker/预取并发要逐步调整，过高也可能争抢存储、网络和内存。这些是定位候选，没有固定最优 worker 数或保证提速。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>Linux VFS、页缓存与内存概念、Linux mmap 的映射/错误边界、NumPy memmap 模式与布局。以上仅机制说明和下标手算，未运行存储或规模训练实验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 文件性能的读、元数据与写取舍</h2>
+  <p>读得快，还要看分片怎样生成：读、查元数据和写入可能卡在不同环节。预读、复用打开的文件、合批写与增加并发都有代价；写侧比较还要保持相同的持久化承诺。生成训练分片时可选读下面的对照，主线也可继续看原有格式。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 读侧：顺序消费分片时，合并零碎读、合理预读可减少等待。随机跳读或只用少量内容时，过度预读会多读无用数据、挤占缓存/带宽；不应只把预读窗口调大。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 元数据侧：反复 path/open/stat 或海量小文件成为瓶颈时，可打包、复用已打开文件。句柄/元数据缓存占资源，打包也可能增加随机定位、解包成本；目录命名操作、空间分配/extent 布局须按具体 FS/设备验证，不在此展开实现算法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 写侧：预处理生成分片时，缓冲和合批可摊薄调用/小写开销；批次更大也会增加等待、占用内存，并可能扩大尚未确认持久化的数据窗口。可重算的临时数据与已承诺可恢复的产物，应采用各自的完成标准。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 并发与队列：适度并发能重叠 I/O；超过 CPU、内存、句柄、设备或网络服务能力后，排队与 p95 可能变差。逐步设并发/队列上限并测量，不能把 worker 越多或队列越深当通用优化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>写快返回，可能只到了缓冲：Linux 缓冲写会产生脏页，由后台回写；脏数据积压时，写进程也可能参与回写或等待。因此只看短时 write 吞吐，会把延后支付的 I/O 成本藏起来；未经约定同步确认的数据还存在崩溃窗口。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先定 durability，再定 sync 频率：每条、每批或每个分片同步，会改变延迟及可丢失窗口；不能把关闭 fsync/flush 当无代价提速。Linux fsync(fd) 同步文件数据/元数据并等待设备报告完成，须检查错误；新建/重命名后的目录项持久化还要核对目录同步。它不自动提供多文件事务或所有故障模型下的保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>映射写也要分清调用：</strong>文件 MAP_SHARED 的更改可回写，MAP_PRIVATE 的私有修改不写回原文件；msync(MS_SYNC) 请求映射范围回写并等待，不是多写者同步协议。库的 flush、文件同步与目录同步不能只凭名字互换；原来的只读 memmap 路径保持不变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对比计划，尚未执行：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 固定样本与有效字节数、内核/FS/挂载和设备条件，格式额外字节另记；冷/暖缓存分组。每次只改访问形状、打包、批次或并发之一，标明统计区间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 记录元数据操作数/秒，path/open、读、写及 sync 各自的 p95、有效吞吐、CPU 与 I/O 等待、队列和内存。写侧计时须包含约定同步与待完成工作，区分提交速率和已确认持久化速率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 先写明同步策略、可接受丢失窗口、错误处理与确认规则，再在隔离副本验证同步失败/进程崩溃后的样本数、校验和及目录可见性。进程崩溃不等于断电测试；两者不能互相代签，也不在真实训练数据上试故障。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>自测：</strong>B 批 write 已返回但约定的 sync 尚未成功，可以仅凭它返回快就把 B 计为已承诺持久化吗？不可以，性能比较与故障检查都须沿同一完成标准。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据版本：</strong>Linux 6.12 文档集的 VFS 路径查找与回写、readahead、脏页/后台回写边界；Linux man-pages 6.19 的 fsync、mmap、msync。以上为机制与验证计划，未运行本机文件系统、故障或训练实验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="22-4.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">22-4</span>
+          <span class="chapter-card-title">序列打包、存储层次与恢复训练的数据游标</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="15-推理和训练是两回事.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15</span>
+          <span class="chapter-card-title">推理和训练是两回事</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

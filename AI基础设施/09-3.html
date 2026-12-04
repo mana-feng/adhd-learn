@@ -1,0 +1,1502 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-3 · 七件武器（下）：CPU Offload、PEFT、梯度累积与组合顺序 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="09-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-3 · 七件武器（下）：CPU Offload、PEFT、梯度累积与组合顺序</span>
+  <span class="prevnext"><a href="09-2.html" aria-label="上一页">←</a>
+  <a href="09-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 09-3</p>
+  <h1 id="page-title">09-3 · 七件武器（下）：CPU Offload、PEFT、梯度累积与组合顺序</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>CPU Offload 用主机内存和传输换设备显存；PEFT 让大部分参数不需要梯度和优化器状态，是最容易被忽略的解法；减小 micro batch 加梯度累积只降激活，完整等长窗口的全局 batch 是 B_micro × K × W。组合优化时一次只改一项，每一步重画峰值。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 CPU Offload 省了什么、新增了哪些资源和验证项；说出 LoRA 为什么常被忽略；算出完整累积窗口的全局 batch，说出尾窗口和 DDP 同步边界怎么处理；说出为什么组合时要一次只改一项。</p>
+  <p class="prereq"><strong>先修：</strong>09-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. ⑤ CPU Offload</a><a href="#s2">2. ⑥ 参数高效微调（PEFT）</a><a href="#s3">3. ⑦ 减小 batch + 梯度累积</a><a href="#s4">4. 组合顺序：一次只改一项，重新画峰值</a><a href="#s5">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>梯度累积只记得「损失除以步数」。尾窗口要按真实样本数归一化，DDP 的中间微步可以不同步，最后一步要同步（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. ⑤ CPU Offload</h2>
+  <p>关键信息</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把状态、参数或激活移到 CPU/NVMe，需要时再搬回设备</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>省的是被卸载项的设备常驻显存；会新增主机内存占用和传输缓冲</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>代价取决于 PCIe/NVLink、NUMA、分块、预取与计算重叠，不能用固定“慢 40 倍”代替测量</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只有传输能被计算遮住或容量比延迟更重要时，才可能划算</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>验证：</strong>同时记录峰值显存、主机内存、step time、传输量与吞吐</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. ⑥ 参数高效微调（PEFT）</h2>
+  <p>结果对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果你只是微调而不是预训练，这是最省的路：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>LoRA：</strong>冻结原权重，只训练低秩增量 A·B</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>可训练参数量由 rank 与目标层决定</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只为可训练增量保存梯度与状态</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>QLoRA：</strong>base 模型用 4-bit 量化 + LoRA</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>容量是否足够取决于量化口径、序列、batch、优化器与实现</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>这是显存问题最容易被忽略的解法：</strong>很多人在硬啃全量微调的显存，而任务本身用 LoRA 就够了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. ⑦ 减小 batch + 梯度累积</h2>
+  <p>先把“等效 batch”说完整。一个完整累积窗口中，如果每个进程、每个微步的样本数都相同：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>B_global = B_micro × K × W</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>B_micro 是每个进程每个微步的样本数，K 是累积步数，W 是进程数（world_size）。例如 B_micro=2、K=4、W=3，完整窗口处理 2 × 4 × 3 = 24 个样本。最后不足 K 步的尾窗口不能丢掉；若各进程对应微步仍等长，它实际处理的是 W × Σ b_j 个样本，必须按这个窗口的真实样本数归一化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一个窗口怎样走</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每个微步计算逐样本损失之和，并累计真实样本数</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>DDP 中间微步：</strong>前向与反向都放进 no_sync() → 暂不做梯度通信</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 K 步或最后一个尾步 → 退出 no_sync，让该步触发同步</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>按本窗口真实样本数归一化 → optimizer.step()</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>各进程样本数不相等时，默认 DDP 等权平均不等于全局逐样本平均</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>最容易犯的两个错误是：</strong>每个微步都固定除以 K，导致尾窗口梯度偏小；或者只在整除 K 时更新，直接漏掉最后几个微步。下面的骨架用逐样本损失之和累积梯度，再按窗口真实样本数归一化。它假设 loader 有有限长度，并且 DDP 各进程在每个窗口得到相同的本地样本数；若不能保证，需要汇总全局样本数并做相应权重缩放，而不能照搬默认等权平均。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 🧩 骨架：per_sample_loss(...) 必须返回每个样本各自的损失</span>
+<span class="k">from</span><span> contextlib </span><span class="k">import</span><span> nullcontext</span>
+
+<span>accum_steps = </span><span class="mi">32</span>
+<span>local_samples = </span><span class="mi">0</span>
+<span>total_micro_steps = </span><span class="nb">len</span><span>(loader)</span>
+<span>opt.zero_grad(set_to_none=</span><span class="k">True</span><span>)</span>
+
+<span class="k">for</span><span> i, batch </span><span class="k">in</span><span class="nb"> enumerate</span><span>(loader):</span>
+<span>    batch_size = batch[</span><span class="s2">"input_ids"</span><span>].shape[</span><span class="mi">0</span><span>]</span>
+<span>    is_boundary = (</span>
+<span>        (i + </span><span class="mi">1</span><span>) % accum_steps == </span><span class="mi">0</span>
+<span class="k">        or</span><span> i + </span><span class="mi">1</span><span> == total_micro_steps  </span><span class="c1"># 尾窗口也必须更新</span>
+<span>    )</span>
+<span>    sync_context = (</span>
+<span>        nullcontext()</span>
+<span class="k">        if</span><span> is_boundary </span><span class="k">or</span><span class="k"> not</span><span class="nb"> hasattr</span><span>(model, </span><span class="s2">"no_sync"</span><span>)</span>
+<span class="k">        else</span><span> model.no_sync()</span>
+<span>    )</span>
+
+<span class="k">    with</span><span> sync_context:  </span><span class="c1"># DDP 要把前向和反向都放在 no_sync 内</span>
+<span>        output = model(batch)</span>
+<span>        loss_sum = per_sample_loss(output, batch[</span><span class="s2">"labels"</span><span>]).sum()</span>
+<span>        loss_sum.backward()</span>
+
+<span>    local_samples += batch_size</span>
+<span class="k">    if</span><span> is_boundary:</span>
+<span class="c1">        # DDP 默认在边界步平均各进程梯度；这里要求各进程 local_samples 相同</span>
+<span class="k">        for</span><span> parameter </span><span class="k">in</span><span> model.parameters():</span>
+<span class="k">            if</span><span> parameter.grad </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span>:</span>
+<span>                parameter.grad.div_(local_samples)</span>
+<span>        opt.step()</span>
+<span>        opt.zero_grad(set_to_none=</span><span class="k">True</span><span>)</span>
+<span>        local_samples = </span><span class="mi">0</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 组合顺序：一次只改一项，重新画峰值</h2>
+  <p>从可比较基线到组合方案</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li>① 固定模型、输入形状、micro-batch、随机种子与测量阶段，记录峰值、step time、吞吐和任务指标
+      </li><li>② 单独评估目标硬件支持的注意力内核与混合精度；先确认真的启用，再查数值质量
+      </li><li class="xm-list-lead"><strong>③ 重画账本：</strong>M_act 主导才加检查点/序列策略；M_opt/M_grad/M_param 主导才比较 PEFT、低精度状态或分片
+      </li><li>④ 容量仍不足时再评估 Offload，同时测主机内存与传输是否压住计算
+      </li><li>⑤ 每加一项都复测；不要一次打开四个开关后只看“终于不 OOM”
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么要重画？这些手段会互相改变峰值：FlashAttention 可能移除注意力中间矩阵，检查点会增加重算，分片会新增聚合/通信缓冲，Offload 又会新增传输缓冲。旧账本不能直接代表组合后的新峰值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>失败边界：</strong>“不再 OOM”只证明容量暂时够，不证明吞吐、收敛或任务质量可接受。验收至少比较：峰值设备显存、主机内存、每步时间/TTFT、吞吐、损失或任务指标；推理还要固定上下文长度与并发。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p><strong>注意：</strong>CPU Offload用主机容量换设备容量，会增加主机内存和传输；减小 micro batch可能降低利用率并提高通信占比。两者都不是固定的“最后手段”，而是账本和实测约束下的选择。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>梯度累积别只记“除以步数”：</strong>完整等长窗口才有 B_global = B_micro × K × W；尾窗口按真实样本数归一化并照常更新。DDP 中间微步可用 no_sync()，第 K 步或最后一个尾步必须同步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《Kaggle竞赛方法论》02 训练策略与正则化 显存优化综合策略｜这里的位置：同一张武器表的竞赛版（单卡视角）；本章补的是&quot;为什么&quot;和多卡那几件</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《Kaggle竞赛方法论》05 预训练模型详解 LoRA / Adapter / P-Tuning｜这里的位置：第 ⑥ 件武器 PEFT 的展开 —— 怎么选、rank 设多少在那边</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-4 是一棵决策树、显存碎片的排查和一张速查表。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 为什么说 LoRA 是&quot;最容易被忽略的解法&quot;？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 完整累积窗口的全局 batch 怎样计算？尾窗口与 DDP 同步边界怎样处理？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 为什么组合优化时要一次只改一项，并在每一步重画账本？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. CPU Offload 省了什么，又新增了哪些资源与验证项？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 因为很多人在硬啃全量微调的显存，而任务本身可能只需要参数高效微调。LoRA 只为所选目标层的低秩增量保存可训练梯度与状态；比例由 rank、目标层和实现决定，能力也不等同于全量微调。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 仅在各进程、各微步样本数相同且窗口完整时，B_global = B_micro × K × W。不足 K 步的尾窗口也要更新，并按实际样本数而不是固定 K 归一化。DDP 的中间微步可将前向与反向放入 no_sync()，但第 K 步和最后一个尾步必须退出它以触发同步；若各进程样本数不等，还要汇总全局计数并修正权重，默认等权平均并不等于全局逐样本平均。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 因为一个手段会改变另一个手段面对的峰值与代价：检查点增加重算，分片新增聚合/通信缓冲，Offload 新增传输缓冲。一次只改一项，才能知道哪项带来容量、速度或质量变化；每步都要重新记录账本和指标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. Offload 减少被移出设备的参数、状态或激活常驻量，却增加主机内存、传输缓冲与通信。要同时记录设备峰值、主机峰值、传输量、step time 和吞吐，确认传输是否被计算遮住。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-2</span>
+          <span class="chapter-card-title">七件武器（上）：梯度检查点、ZeRO、低精度、换优化器</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-4</span>
+          <span class="chapter-card-title">决策树、显存碎片与一张速查表</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

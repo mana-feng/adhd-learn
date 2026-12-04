@@ -1,0 +1,1178 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02-1 · 先让模型收敛：Warmup、梯度截断与累加、学习率调度；Multi-Dropout 与对抗训练 · Kaggle竞赛方法论</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="Kaggle竞赛方法论" data-progress-key="kaggle-progress" data-progress-file="02-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02-1 · 先让模型收敛：Warmup、梯度截断与累加、学习率调度；Multi-Dropout 与对抗训练</span>
+  <span class="prevnext"><a href="02_训练策略与正则化.html" aria-label="上一页">←</a>
+  <a href="02-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">Kaggle竞赛方法论 · 02-1</p>
+  <h1 id="page-title">02-1 · 先让模型收敛：Warmup、梯度截断与累加、学习率调度；Multi-Dropout 与对抗训练</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>先让模型能正常收敛：Warmup 让学习率从 0 缓慢爬升，比例建议为总训练步数的 10%，或大约 1 个 epoch；FP16 训练时梯度容易变得很大，梯度截断阈值建议设为 1；显存只够 Batch Size 1 时，梯度累加可以模拟更大的 batch，并要配合梯度截断。学习率调度常用 Warmup + Cosine，微调时还可以分层设学习率。Multi-Sample Dropout 和对抗训练（FGM、PGD）是收敛之后再加的正则。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>为一次微调设好 Warmup 比例、梯度截断阈值和梯度累加步数；在几种学习率调度器之间选择；说出 Multi-Sample Dropout 的做法和超参；说出 FGM 和 PGD 的区别。</p>
+  <p class="prereq"><strong>先修：</strong>ML 基础 09 优化器与学习率。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 8 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. Warmup 机制</a><a href="#s2">2. 梯度截断（Gradient Clipping）</a><a href="#s3">3. 梯度累加（Gradient Accumulation）</a><a href="#s4">4. 学习率调度器（Scheduler）</a><a href="#s5">5. Multi-Dropout / Multi-Sample Dropout</a><a href="#s6">6. 对抗训练（FGM / PGD / AWP）</a><a href="#s7">回顾与衔接</a><a href="#ckpt">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把梯度截断和梯度累加当成一回事。截断管梯度太大、数值不稳；累加管显存不够、要模拟大 batch（第 2、3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="mg-visual kg-control-map wb-fig" aria-label="按控制对象并列定位原工具箱"><ul><li><strong>学习率这一条线</strong><br><a href="#warmup">Warmup</a> / <a href="#scheduler">Scheduler</a></li><li><strong>梯度这一条线</strong><br><a href="#gradient-clipping">裁剪</a> / <a href="#gradient-accumulation">累积</a></li><li><strong>随机性与一致性约束</strong><br><a href="#multi-dropout-multi-sample-dropout">Multi-Dropout</a> / <a href="#r-drop">R-Drop</a></li></ul><figcaption>按控制对象并列查阅，不是必需叠加顺序或已测收益。具体条件、参数和边界仍看原条目。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. Warmup 机制</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="11">1.1 基本原理</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">问题背景</th><td>大模型训练极易发生Loss爆炸（训飞），即第一轮还有Evaluation结果，第二轮第三轮直接变成零</td></tr><tr><th scope="row">实现方式</th><td>设置0.1到0.2的比率，让学习率从0缓慢爬升，给予底层参数缓冲的时间</td></tr><tr><th scope="row">核心目的</th><td>实现前后层同步优化，防止训飞</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="12">1.2 深度原理</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">学习率曲线</th><td>Warmup使学习率先从零升高到一个预定最大值，然后再下降</td></tr><tr><th scope="row">深层网络问题</th><td>BERT Base有12层，梯度回传是从后向前的过程</td></tr><tr><th scope="row">梯度消失现象</th><td>如果一开始学习率设得较大，靠近输出端的权重更新得特别好特别快，但前面靠近输入的层因梯度消失没有更新好</td></tr><tr><th scope="row">训飞本质</th><td>模型后端在&quot;不稳定的基础&quot;上进行更新，就像盖房子没有建立好地基</td></tr><tr><th scope="row">Warmup的作用</th><td>用较小学习率让后端权重更新慢一点，等待前端权重也逐步更新，实现&quot;参数同化&quot;过程</td></tr><tr><th scope="row">Warmup比例</th><td>建议设置为总训练步数的0.1（10%），或大约1个Epoch</td></tr><tr><th scope="row">Scheduler Step</th><td>每训练完一步后学习率进行相应变化，Warmup体现在Scheduler中</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 梯度截断（Gradient Clipping）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">FP16训练场景</th><td>开启FP16半精度训练时，梯度会变得特别大，不进行截断模型特别容易训飞</td></tr><tr><th scope="row">FP32全精度场景</th><td>全精度训练时梯度大概每个Batch在0.8~0.9左右，加不加作用不大</td></tr><tr><th scope="row">阈值设置</th><td>建议设置为1，不需要设太大</td></tr><tr><th scope="row">额外收益</th><td>加上梯度截断能提高模型泛化能力，在验证集和Leaderboard上都有一定提升</td></tr><tr><th scope="row">与梯度累加配合</th><td>使用梯度累加时必须配合梯度截断，防止累加梯度爆炸</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 梯度累加（Gradient Accumulation）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">问题背景</th><td>大型模型极大，普通显卡往往只能把Batch Size设为1</td></tr><tr><th scope="row">导致后果</th><td>Batch Size为1会导致梯度更新方向剧烈震荡、难以收敛</td></tr><tr><th scope="row">解决方案</th><td>通过开启&quot;梯度累加&quot;（比如设为4），可以在低显存下模拟出Batch Size为4的平滑稳定训练效果</td></tr><tr><th scope="row">配套措施</th><td>配合梯度截断来防止累加的梯度爆炸</td></tr><tr><th scope="row">最终效果</th><td>保障模型精度</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 学习率调度器（Scheduler）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="41">4.1 调度策略对比</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">策略</th><th scope="col">曲线特征</th><th scope="col">适用场景</th><th scope="col">参数</th></tr></thead>
+  <tbody><tr><th scope="row">线性递减</th><td>线性下降</td><td>通用</td><td>-</td></tr><tr><th scope="row">Cosine退火</th><td>平滑下降到最低</td><td>竞赛常用，比线性递减更优</td><td>T_max, eta_min</td></tr><tr><th scope="row">Cosine退火+重启</th><td>周期性下降重启</td><td>跳出局部最优</td><td>T_0, T_mult</td></tr><tr><th scope="row">OneCycleLR</th><td>先升后降</td><td>快速收敛</td><td>max_lr, pct_start</td></tr><tr><th scope="row">WarmUp + Cosine</th><td>先升后降</td><td>大模型训练必备</td><td>warmup_epochs</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="42">4.2 分层学习率与逐层衰减</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">分层学习率</th><td>未经过预训练的层（如随机初始化的分类器或被替换的Embedding）应设置较高的学习率（如10^-4级别），而预训练主体应设置较低的学习率（如10^-5级别）</td></tr><tr><th scope="row">逐层衰减</th><td>可更细粒度地逐层衰减学习率，如第12层最高，越浅层越低</td></tr><tr><th scope="row">适用场景</th><td>微调大型预训练模型时，不同层需要不同的学习率以平衡新旧知识</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. Multi-Dropout / Multi-Sample Dropout</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="51">5.1 核心原理</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">传统Dropout局限</th><td>一次前向传播只产生一个输出，一对一关系</td></tr><tr><th scope="row">核心思想</th><td>将Dropout视为数据扩充手段，在池化结果之后、分类层之前进行多次Dropout采样</td></tr><tr><th scope="row">实现方式</th><td>在BERT等模型提取出特征后，外接多个具有不同丢弃率的Dropout层</td></tr><tr><th scope="row">实现流程</th><td>同一个样本经过多次随机Dropout生成多个版本的向量表征，分别通过分类层得到多个Logits，最后求和或取平均</td></tr><tr><th scope="row">计算开销</th><td>网络主体已跑完，仅在最后全连接层做多次计算，额外开销相对整个网络较小</td></tr><tr><th scope="row">核心作用</th><td>能起到类似对比学习的作用，促进参数同化</td></tr><tr><th scope="row">收敛优势</th><td>相同训练时间内，Validation Set错误率曲线最终会降至传统Dropout下方，收敛更快</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="52">5.2 超参细节</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">更高的Dropout容忍度</th><td>由于该机制本质是内部集成了多个子网络的输出，模型可以承受比常规更大的Dropout Rate。常规设为0.1，应用此方法时提高到0.3甚至0.4反而能达到更优的泛化效果</td></tr><tr><th scope="row">采样次数</th><td>通常设置为4或8次即可（再高收益边际递减）</td></tr><tr><th scope="row">融合方式</th><td>得到多个Logits后，可以直接求和（Sum）进入Softmax，不一定非要取平均（Average）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">6. 对抗训练（FGM / PGD / AWP）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="61-fgm">6.1 FGM</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">实现方式</th><td>在模型梯度下降的相反方向上，人为对Word Embedding（词嵌入层）施加扰动噪声</td></tr><tr><th scope="row">核心目的</th><td>迫使模型在带有恶意干扰的情况下依然能做出正确预测</td></tr><tr><th scope="row">本质作用</th><td>作为一种正则化手段来抵抗过拟合和提高抗干扰能力</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="62-pgd">6.2 PGD（投影梯度下降）</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">与FGM区别</th><td>相比FGM的单步直接扰动，PGD采用&quot;多步走并限制在球内&quot;策略</td></tr><tr><th scope="row">投影操作</th><td>每走一小步（步长为alpha），如果扰动超出设定的半径epsilon球面，就强行将其&quot;投影&quot;拉回到球面上</td></tr><tr><th scope="row">优势</th><td>生成质量更高的对抗样本</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="63">6.3 对抗训练进阶设定</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">攻击目标层扩展</th><td>不仅攻击word_embeddings，还可配置同时攻击BERT的头几层（如第0层、第1层）的参数</td></tr><tr><th scope="row">对抗执行比例（Attack Ratio）</th><td>对抗训练会导致训练耗时翻倍，可设置执行比例（如0.5），即只有50%的迭代步数进行对抗扰动更新，剩下50%使用干净样本常规更新，兼顾速度与鲁棒性</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s7">回顾与衔接</h2>
+  <p>梯度截断控制异常梯度，梯度累积改变一次更新汇集的数据量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML基础 09 优化器与学习率｜为什么：Warmup、余弦退火、Lookahead、SWA 都在改优化轨迹，先懂优化器再调它们</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>02-2 讲 SWA、对比学习、早停、EMA、知识蒸馏，以及训飞时怎么排查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="ckpt">✅ 检查点</h2>
+  <p>1. Warmup 为什么是深度学习赛的标配？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 梯度截断和梯度累加分别解决什么问题？别搞混。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 对抗训练（FGM/PGD/AWP）本质上在做什么？为什么它算正则化？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 因为训练初期参数是随机的、梯度方向不可靠，而 Adam 的二阶动量估计此时也还不准。大步走容易把模型直接带偏。先用极小的学习率试探几百步再升上去，训练稳定性明显改善。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 梯度截断解决的是梯度爆炸（梯度范数太大就按比例缩小）；梯度累加解决的是显存不够（攒 N 个小 batch 的梯度再更新一次，模拟大 batch）。一个管数值稳定，一个管硬件限制，完全无关。梯度累加最常见的 bug 是忘了把 loss 除以累加步数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 在输入或参数上加一个「最坏方向」的微小扰动，让模型在扰动下也能预测对。它算正则化是因为这等于要求模型在每个样本周围的一小片邻域内都稳定——也就是让决策边界远离训练样本，正是正则化的目标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02_训练策略与正则化.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          
+          <span class="chapter-card-title">训练策略与正则化</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="02-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-2</span>
+          <span class="chapter-card-title">SWA 与对比学习；早停与 EMA；知识蒸馏；训练稳定性与收敛排查</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

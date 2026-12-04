@@ -1,0 +1,1493 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>18-4 · 方法与格式怎么选、质量怎么评、KV Cache 量化 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="18-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">18-4 · 方法与格式怎么选、质量怎么评、KV Cache 量化</span>
+  <span class="prevnext"><a href="18-3.html" aria-label="上一页">←</a>
+  <a href="19-投机解码.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 18-4</p>
+  <h1 id="page-title">18-4 · 方法与格式怎么选、质量怎么评、KV Cache 量化</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>W4A16、W8A8 等格式各有收益和限制，速度取决于低精度或反量化内核，选型不能只看 GPU。能加载、能输出不代表质量合格，要按困惑度、下游能力、业务验收三层评测。权重量化减少和参数规模有关的存储，KV Cache 还随请求数和长度增长：7B 一个请求到 2,048 token 的 FP16 KV 就是 1 GiB。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 W4A16、INT8 W8A8、FP8 W8A8 有什么不同；按三层检查一个量化模型的质量；分别算出权重和 KV 占多少空间，说出为什么不能只看「7B」算并发。</p>
+  <p class="prereq"><strong>先修：</strong>18-3；16 KV-Cache。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 权重量化方法与格式</a><a href="#s2">2. 量化类型对比</a><a href="#s3">3. 质量评估：这一步不能省</a><a href="#s4">4. 别忘了 KV Cache 量化</a><a href="#s5">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>没有报错就认为量化成功。不兼容的格式或算子可能走慢路径，质量也可能在某些任务和人群上悄悄变差（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 权重量化方法与格式</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">名称</th><th scope="col">是什么</th><th scope="col">需要核对什么</th></tr></thead>
+  <tbody><tr><th scope="row">GPTQ</th><td>用层输入的二阶近似信息重建量化权重</td><td>校准数据、分组、位宽及推理内核</td></tr><tr><th scope="row">AWQ</th><td>激活感知的权重量化方法，常见 4bit 配置</td><td>当前模型、实现、格式与质量</td></tr><tr><th scope="row">GGUF / llama.cpp</th><td>GGUF 是文件格式，llama.cpp 是执行工具，不是同一种量化算法</td><td>文件实际采用的量化类型、混合位宽和目标后端</td></tr><tr><th scope="row">bitsandbytes NF4</th><td>非均匀的 4bit 数值格式，见 QLoRA</td><td>NF4 不等于均匀 INT4；冻结基座与可训练适配器的 dtype 要分别看</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 量化类型对比</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">类型</th><th scope="col">权重 / 激活</th><th scope="col">潜在收益与限制</th></tr></thead>
+  <tbody><tr><th scope="row">W8A16</th><td>8bit 权重、16bit 激活</td><td>纯权重字节数约为 16bit 的一半；速度仍取决于低精度或反量化内核</td></tr><tr><th scope="row">W4A16</th><td>4bit 权重、16bit 激活</td><td>纯权重字节数约为四分之一，另有 scale 等开销；不等于完整服务显存减为四分之一</td></tr><tr><th scope="row">INT8 W8A8</th><td>权重与激活均为 INT8</td><td>可利用支持的整数矩阵算子，但还要处理尺度、离群值和质量</td></tr><tr><th scope="row">FP8 W8A8</th><td>权重与激活使用 FP8 格式</td><td>原生支持的设备可利用对应算子；精度、格式、粒度及引擎版本仍需匹配</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>W/A 说明位宽，不完整指定格式；W8A16 的“8”可能是不同整数或浮点方案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>H100 可以把 FP8 纳入候选；A100 也有多种 INT8/INT4 等路径；CPU 可考虑 llama.cpp 支持的格式。先用 <a href="https://docs.vllm.ai/en/latest/features/quantization/" target="_blank" rel="noopener">vLLM 量化兼容表</a>核对版本、设备和格式，再记录实际启用的算子路径。例如同是 W4A16，若一个组合走低精度内核、另一个先反量化再执行，显存占用与延迟需要分别测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>下面只示范参数的区别：</strong>三个选项互斥，一次调用只加载一个模型。需要已安装 vLLM、匹配设备，以及你有权使用且格式匹配的模型路径。定义函数不会下载模型；调用才会加载。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">from</span><span> vllm </span><span class="k">import</span><span> LLM</span>
+
+<span class="k">def</span><span class="nf"> load_one_quantized_model</span><span>(model_path, mode):</span>
+<span class="c1">    # 🧩 配置骨架：model_path 和硬件/版本兼容性由调用者确认</span>
+<span class="k">    if</span><span> mode == </span><span class="s2">"awq"</span><span>:       </span><span class="c1"># model_path 须指向匹配的 AWQ 检查点</span>
+<span class="k">        return</span><span> LLM(model=model_path, quantization=</span><span class="s2">"awq"</span><span>)</span>
+<span class="k">    if</span><span> mode == </span><span class="s2">"fp8"</span><span>:       </span><span class="c1"># 核对当前版本支持的 FP8 在线量化路径</span>
+<span class="k">        return</span><span> LLM(model=model_path, quantization=</span><span class="s2">"fp8"</span><span>)</span>
+<span class="k">    if</span><span> mode == </span><span class="s2">"fp8_kv"</span><span>:    </span><span class="c1"># 只指定缓存格式，不等于把权重也量化</span>
+<span class="k">        return</span><span> LLM(model=model_path, kv_cache_dtype=</span><span class="s2">"fp8"</span><span>)</span>
+<span class="k">    raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"mode 必须是 awq、fp8 或 fp8_kv"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>代码中的 FP8 参数和缓存参数不能互相替代；缓存 scale 及 attention 后端另需核对。不要只凭模型名称包含“AWQ”就假定与当前引擎兼容，还要查实际格式和版本支持。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 质量评估：这一步不能省</h2>
+  <p>能加载、能输出，不代表量化后的质量合格。不兼容的格式或算子也可能直接报错；“没有报错”只排除了部分实现故障。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>按三层检查，并保留相同提示模板、分词、解码参数与评测口径：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 困惑度（PPL）：对同一数据和分词口径检查语言建模损失，不代替任务效果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 下游能力：如数学、代码、问答，用与实际用途相关的基准及分组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 业务验收：关注关键人群、失败类型、输出约束，并同时测时延、吞吐和显存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>损伤可能因任务而异，但没有“闲聊总不变、数学与代码必然先坏”的排序。PPL 只涨 0.1 也没有统一的通过含义。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 🧩 评测骨架：模型对象、evaluate 函数和独立测试集由调用者提供</span>
+<span class="k">def</span><span class="nf"> compare_quality</span><span>(base, quant, evaluate, my_business_testset):</span>
+<span>    results = {}</span>
+<span class="k">    for</span><span> name, model </span><span class="k">in</span><span> [(</span><span class="s2">"fp16"</span><span>, base), (</span><span class="s2">"awq"</span><span>, quant)]:</span>
+<span>        results[name] = evaluate(model, my_business_testset)</span>
+<span class="nb">        print</span><span>(name, results[name])</span>
+<span class="k">    return</span><span> results</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里的名字使用 FP16/AWQ 对照，使用其他方案时同步改标签。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>200 条评测、人工看 20 条可以是一次初步排查，不是验收门槛。样本量应服务于要检测的差异、风险分组及不确定性。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 别忘了 KV Cache 量化</h2>
+  <p>权重量化主要减少与参数规模有关的存储；KV Cache 还随着活动请求数、各请求缓存长度、层数与 KV 头数增长。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>不是每个高并发服务都由 KV 占大头，也不是权重与缓存必须一起量化。先量出哪一部分占用较大，再分别评估。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>算一次单请求的缓存大小。假设普通多头注意力，各层尺寸一致，不共享前缀：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>M</mi><mrow><mi mathvariant="normal">K</mi><mi mathvariant="normal">V</mi></mrow></msub><mo>=</mo><mn>2</mn><mi>L</mi><msub><mi>H</mi><mrow><mi mathvariant="normal">K</mi><mi mathvariant="normal">V</mi></mrow></msub><mi>d</mi><mi>S</mi><mi>b</mi></mrow><annotation encoding="application/x-tex">M_{\mathrm{KV}}=2LH_{\mathrm{KV}}dSb</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">M</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.109em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight" style="margin-right:0.01389em;">KV</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8444em;vertical-align:-0.15em;"></span><span class="mord">2</span><span class="mord mathnormal">L</span><span class="mord"><span class="mord mathnormal" style="margin-right:0.08125em;">H</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.0813em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight" style="margin-right:0.01389em;">KV</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord mathnormal">d</span><span class="mord mathnormal" style="margin-right:0.05764em;">S</span><span class="mord mathnormal">b</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>M 是这一个请求的 KV 元素字节数；开头的 2 表示 K 和 V。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>L=32 层，H_KV=32 个 KV 头，每头 d=128 维。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>S=2048 个已缓存 token；FP16 每元素 b=2 字节。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>先数元素：</strong>2×32×32×128×2048=536,870,912 个。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>再乘每元素 2 字节：</strong>共 1,073,741,824 字节，即 1 GiB，约 1.074 GB。FP8 的元素存储理想减半，尚未计尺度与缓存管理开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">理想容量示意</th><th scope="col">权重</th><th scope="col">单请求 KV</th><th scope="col">按总容量 80×10⁹ 字节计算的上限</th></tr></thead>
+  <tbody><tr><th scope="row">7B FP16 权重 + FP16 KV</th><td>14 GB</td><td>1.073741824 GB</td><td>floor((80−14)/1.073741824)=61</td></tr><tr><th scope="row">7B INT4 权重 + FP8 KV</th><td>3.5 GB</td><td>0.536870912 GB</td><td>floor((80−3.5)/0.536870912)=142</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是忽略其他占用的容量上界，不是可承诺的并发数。使用未舍入的字节数计算，本例为 61 与 142，约 2.33 倍；不能直接拿它安排线上容量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实际要留出运行工作区、激活、内存管理和调度余量，并满足延迟目标。使用 GQA/MQA 时，KV 头数不同，不能只看到“7B”就套用同一缓存大小。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>FP8 KV 的尺度与支持的 attention 后端需要匹配；是否同时降低 attention 计算精度也与后端有关。见 vLLM 的缓存量化说明。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>权重与 KV 分开算，容量上界不等于可用并发。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 16 章｜这里的位置：</strong>KV 的架构、长度和并发账</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>大模型导论 06｜这里的位置：</strong>从部署目标比较优化方案</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>模型上线之后 17｜这里的位置：</strong>量化配置也是新版本，应保留可追溯的评测</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一章：</strong><a href="19-投机解码.html">19 · 投机解码</a>。模型压缩另可选读<a href="18b-知识蒸馏.html">知识蒸馏</a>和<a href="18c-剪枝与稀疏化.html">剪枝与稀疏化</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. W4A16、INT8 W8A8、FP8 W8A8 有什么不同？选型只看 GPU 够吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么没有报错也要评测？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 如何核对不同任务和人群的质量？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 权重与 KV 分别怎样占空间？为何不能只看“7B”算并发？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 位宽不等于完整格式；还要看算子、模型、版本、任务、质量与实际负载。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 加载成功和文本通顺不证明任务能力没变；实现故障也可能报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 固定评测口径，检查独立样本、关键分组与不确定性，不采用通用“200 条就够”门槛。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 权重依赖参数与格式；KV 依赖层数、KV 头数、缓存长度和活动请求等。本例忽略其他占用的上限是 61/142，不是部署承诺。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="18-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">18-3</span>
+          <span class="chapter-card-title">PTQ 与 QAT；校准到底在校什么</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="19-投机解码.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">19</span>
+          <span class="chapter-card-title">投机解码</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-4 · 工业落地的四个真实问题；向量检索不只用于召回 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="10-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-4 · 工业落地的四个真实问题；向量检索不只用于召回</span>
+  <span class="prevnext"><a href="10-3.html" aria-label="上一页">←</a>
+  <a href="11-重排与多样性.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 10-4</p>
+  <h1 id="page-title">10-4 · 工业落地的四个真实问题；向量检索不只用于召回</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>向量更新频率来自时效要求，不是固定日历，用户塔和物品塔的版本、归一化和 metric 必须兼容。带条件检索时，精确参照也要来自合法集合，后过滤可能返回不足 k 个。一亿个 64 维向量：原始 float32 占 25.6 GB，HNSW 底层边槽另约 25.6 GB，PQ 编码本体 0.8 GB，加 64 位 ID 至少 1.6 GB。多路召回先取候选并集，再统一粗排。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>为用户向量和物品向量各选一种刷新方式，说出同为 64 维为什么不能直接混用；比较四种过滤方案的边界；分项列出一亿向量的内存账；说出多路召回怎样合并。</p>
+  <p class="prereq"><strong>先修：</strong>10-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 向量多久更新？先看哪些输入会变化</a><a href="#s2">2. 带条件检索：把合法集合放进评估定义</a><a href="#s3">3. 内存怎么算：编码、ID 与图分别列账</a><a href="#s4">4. 多路召回怎么合并：先候选并集，再统一评判</a><a href="#s5">5. 向量检索不只用于召回</a><a href="#s6">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把 0.8 GB 当成整个 IVF-PQ 部署的内存。它只是编码本体，还要加 ID、码本、倒排和工作区（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 向量多久更新？先看哪些输入会变化</h2>
+  <p>更新频率来自时效要求，不是固定日历。“物品天级全量重建 + 分钟级增量”是一种部署例子；新品可按需加入，量化训练或模型换版则可能需要重建评估。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用户向量可以每请求计算、按事件刷新、缓存或预计算。若用户塔依赖最新行为，缓存会有时效损失；若只查静态 user-ID embedding，就不必每请求重新跑模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>无论多久刷新，用户塔与物品塔的模型/特征版本、归一化、metric 和索引向量必须兼容。同为 64 维不代表同一个语义坐标系。更换编码器也可能使旧量化训练分布失效。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 带条件检索：把合法集合放进评估定义</h2>
+  <p>例如只推近 30 天、类目为数码的物品。精确参照也必须来自这个集合，不能用全库 top-k 来评判过滤后的返回。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>过滤顺序不同，漏项和返回数量也不同</caption>
+  <thead><tr><th scope="col">方案</th><th scope="col">怎么做</th><th scope="col">边界</th></tr></thead>
+  <tbody><tr><th scope="row">Pre-filter</th><td>先限定合法子集，再检索</td><td>可用精确或受过滤约束的 ANN，不等于只能暴力；小子集精确扫描可能合适。</td></tr><tr><th scope="row">Post-filter</th><td>先取一批候选，例如 top-1000，再过滤</td><td>可能不足 k，甚至为空；多取些候选是缓解，不是补齐或 Recall 保证。</td></tr><tr><th scope="row">分区索引</th><td>按类目或其他低基数条件维护分区</td><td>条件组合多时分区会膨胀；还要处理跨区查询与更新。</td></tr><tr><th scope="row">原生过滤</th><td>数据库/索引把过滤条件纳入执行计划</td><td>可能先过滤或迭代过滤，不统一等于“图遍历时带条件”。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>小反例：</strong>若先取 Top-2 再过滤，且全库前两项都不是数码，后过滤便为空，即使第 3、4 项都是合法物品。过滤顺序会改变实际候选覆盖，不能只比较未过滤索引的 Recall。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 内存怎么算：编码、ID 与图分别列账</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>一亿个 64 维向量，十进制 GB；不是进程峰值内存</caption>
+  <thead><tr><th scope="col">部分</th><th scope="col">计算</th><th scope="col">约占用</th></tr></thead>
+  <tbody><tr><th scope="row">原始 float32 向量</th><td>1 亿 × 64 × 4 字节</td><td>25.6 GB</td></tr><tr><th scope="row">HNSW 底层边槽示例</th><td>M=32、容量约 2M、32 位邻居编号：1 亿 × 64 × 4 字节</td><td>另约 25.6 GB；与向量合计约 51.2 GB，尚未计上层/元数据</td></tr><tr><th scope="row">PQ 编码本体</th><td>M=8、nbits=8：1 亿 × 8 字节</td><td>0.8 GB，编码负载相对 256 字节压缩 32 倍</td></tr><tr><th scope="row">IVF-PQ 编码 + 64 位 ID</th><td>1 亿 × (8 + 8) 字节</td><td>至少 1.6 GB，另有码本、倒排管理和可能的预计算表</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>0.8 GB 不能写成完整 IVF-PQ 部署占用。输入数组、建库工作区、查询工作区和业务元数据也需要内存。原先“约 50 GB”的 HNSW 估算可以理解为上述 M=32 示例的数量级，不是每个实现的固定值。Faiss 索引的逐项存储组成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 多路召回怎么合并：先候选并集，再统一评判</h2>
+  <p>假设 20 路召回各返回一批，不同路的分数不一定可直接比较。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>配额：</strong>每路取 top-200，不直接比较分数；合并去重后最多 4000 个，也可能更少。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>分数处理：</strong>可校准或规范化再融合，但简单缩放不自动保证不同路的分数含义一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>统一粗排：</strong>对候选并集重新打分；它仍不能找回所有路都没有召回的物品。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 向量检索不只用于召回</h2>
+  <p><strong>相似物品：</strong>在“相关推荐”位置寻找语义或行为向量近邻。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>去重：</strong>检索相似内容候选，再按业务规则核验；近邻本身不是重复的证明。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>冷启动：</strong>用新物品内容 embedding 找相似旧物品，将其统计作为参考特征；不把旧物品标签无条件复制成新物品事实。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>RAG / 搜索：</strong>可以复用向量索引环节；文本切分、混合召回、权限过滤、重排与生成仍有自己的设计，不是完整技术栈毫无区别。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">回顾与衔接</h2>
+  <p>过滤条件、向量更新与多路分数尺度都可能改变实际返回结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>智能体 11｜为什么：</strong>把向量检索作为 RAG 的一个组件，继续看文本、过滤与生成如何接起来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 11 · 重排与多样性</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 用户和物品向量一定按固定频率更新吗？同为 64 维就能混用吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 不一定。可按请求、事件、缓存或批次刷新，取决于输入变化和时效预算。模型/特征、归一化、metric 与索引版本要兼容；维度相同不代表语义坐标一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-3</span>
+          <span class="chapter-card-title">怎么评估：先固定「什么算对」</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="11-重排与多样性.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11</span>
+          <span class="chapter-card-title">重排与多样性</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

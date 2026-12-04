@@ -1,0 +1,3536 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07 · 窗口函数：不塌行的聚合 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="07-窗口函数.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">07 · 窗口函数：不塌行的聚合</span>
+  <span class="prevnext"><a href="06-CTE与递归查询.html" aria-label="上一页">←</a>
+  <a href="08-窗口帧.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 07</p>
+  <h1 id="page-title">07 · 窗口函数：不塌行的聚合</h1>
+  <p class="question">想加一列排名，为什么 GROUP BY 却把原行压没了？</p>
+  
+  
+  <p class="dek">区分分区、顺序和保留行数，再核并列排名及窗口结果的过滤位置。</p><p class="dek">GROUP BY 把十行压成一行；窗口函数让十行还是十行，但每一行都多知道一件关于自己那一组的事</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 11 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#_1">一句话</a><a href="#_2">一、这一章的地基，站内一块都没有</a><a href="#over-partition-by-order-by">二、三件套：OVER / PARTITION BY / ORDER BY</a><a href="#group-by">三、和 GROUP BY 的根本差别：塌不塌行</a><a href="#_3">四、排名三兄弟：区别全在并列上</a><a href="#lag-lead">↔️ 五、LAG / LEAD：和上一行、下一行比</a><a href="#where">六、窗口函数不能写在 WHERE 里</a><a href="#_4">七、你其实已经在用「帧」了</a><a href="#_5">这一章连到哪里</a><a href="#_6">✅ 检查点</a><a href="#_7">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="_1">一句话</h2>
+  <p>OVER (…) 是「给这一行开一扇窗，看看窗里那些行」——算完之后行还在。所有需要「这一行 vs 它所在的组」的问题（排第几、比上一次涨了多少、占本组多少），都是这一个语法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">一、这一章的地基，站内一块都没有</h2>
+  <p>这是本板块最硬的一条立项理由，值得先说清楚。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>全站 15 个板块、392 页正文里，窗口函数 / PARTITION BY / ROW_NUMBER / RANK() / DENSE_RANK / LAG( / LEAD( —— 命中数全部是 0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>唯一一处 OVER ( 出现在 模型上线之后 · 04 训练推理一致性：那里把「训练侧 Spark SQL 写的 AVG(price) OVER (last 7 days)」和「线上 Java 服务写的 sum/count 最近7天」 并排放着，用来说明两套实现看起来一样、其实对不齐。那是一段有意写成示意的对照伪代码，不是一条可跑的查询 —— 它要表达的东西也不需要可跑。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>结论不是「站内写错了」，而是「站内从来没有真正讲过窗口函数」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>而至少三处的正题都在等它：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">站内哪里</th><th scope="col">它要什么</th></tr></thead>
+  <tbody><tr><th scope="row">推荐算法 07 特征工程</th><td>「统计特征要同时喂 ctr_1h / ctr_1d / ctr_7d / ctr_30d 多个时间窗口」—— 只给结论不给算法</td></tr><tr><th scope="row">数据这一关 14 数据泄漏的七种来源</th><td>「最隐蔽的一种时间穿越：SQL 对每一行样本用的都是同一个固定窗口，正确写法必须让窗口跟着样本时间走」</td></tr><tr><th scope="row">数据这一关 18 特征存储</th><td>point-in-time：「对每一行训练样本，取该样本事件时间之前最后一次可见的特征值」</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这三条要的都是「每一行有自己的窗口」，那正是 OVER 的定义。本章讲窗口函数本身，窗口的边界怎么划（帧）整个让给下一章。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="over-partition-by-order-by">二、三件套：OVER / PARTITION BY / ORDER BY</h2>
+  <p>语法只有一个形状：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span>函数(参数) </span><span class="k">OVER</span><span> ( </span><span class="k">PARTITION</span><span class="k"> BY</span><span> 分组列 </span><span class="k">ORDER BY</span><span> 排序列 )</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三个部件各管一件事，都可以省略：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">部件</th><th scope="col">管什么</th><th scope="col">省略了会怎样</th></tr></thead>
+  <tbody><tr><th scope="row">OVER (…)</th><td>声明「这是个窗口函数」</td><td>没有它 SUM(x) 就是普通聚合，会塌行</td></tr><tr><th scope="row">PARTITION BY</th><td>把行分成若干组，每组各开各的窗</td><td>整张表算一组</td></tr><tr><th scope="row">ORDER BY</th><td>组内的顺序</td><td>排名类函数会失去意义；聚合类函数的默认帧会变，这是下一章的正题</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>窗口里的 ORDER BY 和查询末尾的 ORDER BY 是两个东西：前者决定「窗里怎么排」，后者决定「结果怎么给你」。两者可以完全不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="group-by">三、和 GROUP BY 的根本差别：塌不塌行</h2>
+  <p>同一张表、同一个 AVG，两种写法：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE runs (model TEXT, dt TEXT, auc REAL)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO runs VALUES (?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-01"</span><span>, </span><span class="mi">0.812</span><span>), (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-08"</span><span>, </span><span class="mi">0.831</span><span>),</span>
+<span>    (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-15"</span><span>, </span><span class="mi">0.826</span><span>), (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-22"</span><span>, </span><span class="mi">0.831</span><span>),</span>
+<span>    (</span><span class="s2">"recall_v1"</span><span>, </span><span class="s2">"2026-03-01"</span><span>, </span><span class="mi">0.774</span><span>), (</span><span class="s2">"recall_v1"</span><span>, </span><span class="s2">"2026-03-08"</span><span>, </span><span class="mi">0.769</span><span>),</span>
+<span>    (</span><span class="s2">"recall_v1"</span><span>, </span><span class="s2">"2026-03-15"</span><span>, </span><span class="mi">0.802</span><span>),</span>
+<span>])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"原表行数 :"</span><span>, db.execute(</span><span class="s2">"SELECT COUNT(*) FROM runs"</span><span>).fetchone()[</span><span class="mi">0</span><span>])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n-- GROUP BY：七行塌成两行 --"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">    SELECT model, COUNT(*) AS n, ROUND(AVG(auc), 4) AS avg_auc</span>
+<span class="s2">    FROM runs GROUP BY model ORDER BY model"""</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"   "</span><span>, r)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n-- 窗口函数：七行还是七行，每行多知道自己组里的情况 --"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">    SELECT model, dt, auc,</span>
+<span class="s2">           COUNT(*)             OVER (PARTITION BY model)      AS n,</span>
+<span class="s2">           ROUND(AVG(auc)       OVER (PARTITION BY model), 4)   AS avg_auc,</span>
+<span class="s2">           ROUND(auc - AVG(auc) OVER (PARTITION BY model), 4)   AS diff</span>
+<span class="s2">    FROM runs ORDER BY model, dt"""</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"   "</span><span>, r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">原表行数 : 7
+
+-- GROUP BY：七行塌成两行 --
+    (&#39;rank_v3&#39;, 4, 0.825)
+    (&#39;recall_v1&#39;, 3, 0.7817)
+
+-- 窗口函数：七行还是七行，每行多知道自己组里的情况 --
+    (&#39;rank_v3&#39;, &#39;2026-03-01&#39;, 0.812, 4, 0.825, -0.013)
+    (&#39;rank_v3&#39;, &#39;2026-03-08&#39;, 0.831, 4, 0.825, 0.006)
+    (&#39;rank_v3&#39;, &#39;2026-03-15&#39;, 0.826, 4, 0.825, 0.001)
+    (&#39;rank_v3&#39;, &#39;2026-03-22&#39;, 0.831, 4, 0.825, 0.006)
+    (&#39;recall_v1&#39;, &#39;2026-03-01&#39;, 0.774, 3, 0.7817, -0.0077)
+    (&#39;recall_v1&#39;, &#39;2026-03-08&#39;, 0.769, 3, 0.7817, -0.0127)
+    (&#39;recall_v1&#39;, &#39;2026-03-15&#39;, 0.802, 3, 0.7817, 0.0203)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>注意最后那一列 diff：</strong>它同时用到了「这一行的 auc」和「这一组的均值」。GROUP BY 写不出这一列 —— 聚合完之后，明细行已经不存在了，你没有 auc 可以减。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">GROUP BY</th><th scope="col">窗口函数</th></tr></thead>
+  <tbody><tr><th scope="row">输出行数</th><td>每组一行（7 → 2）</td><td>和输入一样（7 → 7）</td></tr><tr><th scope="row">还能看到明细吗</th><td>❌ 没了</td><td>✅ 在</td></tr><tr><th scope="row">典型问题</th><td>「每个模型平均多少」</td><td>「这一次比本模型平均高多少 / 排第几 / 占多少」</td></tr><tr><th scope="row">想要两者</th><td>要么 GROUP BY 之后再连回明细表，要么……</td><td>一句 OVER (PARTITION BY …)</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据一句话：</strong>问题里出现「这一行 vs 它那一组」，就是窗口函数。出现「每组一行的汇总」，就是 GROUP BY（那是 03 章）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">四、排名三兄弟：区别全在并列上</h2>
+  <p>不并列的时候三个函数结果完全一样，所以必须拿有并列值的数据来看：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE runs (model TEXT, dt TEXT, auc REAL)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO runs VALUES (?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-01"</span><span>, </span><span class="mi">0.812</span><span>), (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-08"</span><span>, </span><span class="mi">0.831</span><span>),</span>
+<span>    (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-15"</span><span>, </span><span class="mi">0.826</span><span>), (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-22"</span><span>, </span><span class="mi">0.831</span><span>),  </span><span class="c1"># ⭐ 0.831 出现两次</span>
+<span>])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"dt          auc     ROW_NUMBER  RANK  DENSE_RANK"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">    SELECT dt, auc,</span>
+<span class="s2">           ROW_NUMBER() OVER (ORDER BY auc DESC) AS rn,</span>
+<span class="s2">           RANK()       OVER (ORDER BY auc DESC) AS rk,</span>
+<span class="s2">           DENSE_RANK() OVER (ORDER BY auc DESC) AS dk</span>
+<span class="s2">    FROM runs ORDER BY rn"""</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{r[</span><span class="mi">0</span><span>]}</span><span>  {r[</span><span class="mi">1</span><span>]</span><span class="k">:.3f</span><span>}</span><span>      {r[</span><span class="mi">2</span><span>]}</span><span>          {r[</span><span class="mi">3</span><span>]}</span><span>     {r[</span><span class="mi">4</span><span>]}</span><span class="s2">"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n三者各自的最大值 :"</span><span>, db.execute(</span><span class="s2">"""</span>
+<span class="s2">    SELECT MAX(rn), MAX(rk), MAX(dk) FROM (</span>
+<span class="s2">      SELECT ROW_NUMBER() OVER (ORDER BY auc DESC) rn,</span>
+<span class="s2">             RANK()       OVER (ORDER BY auc DESC) rk,</span>
+<span class="s2">             DENSE_RANK() OVER (ORDER BY auc DESC) dk</span>
+<span class="s2">      FROM runs)"""</span><span>).fetchone())</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n⭐ 加一个唯一的决胜列，结果就定死了："</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">    SELECT dt, ROW_NUMBER() OVER (ORDER BY auc DESC, dt DESC) rn FROM runs ORDER BY rn"""</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"   "</span><span>, r)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测输出：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>并列时，三个排名函数给出的序号不同</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  <caption>同一组 AUC 的三种排名结果</caption>
+  <thead><tr><th scope="col">日期</th><th scope="col">AUC</th><th scope="col">ROW_NUMBER</th><th scope="col">RANK</th><th scope="col">DENSE_RANK</th></tr></thead>
+  <tbody><tr><th scope="row">2026-03-08</th><td>0.831</td><td>1</td><td>1</td><td>1</td></tr><tr><th scope="row">2026-03-22</th><td>0.831</td><td>2</td><td>1</td><td>1</td></tr><tr><th scope="row">2026-03-15</th><td>0.826</td><td>3</td><td>3</td><td>2</td></tr><tr><th scope="row">2026-03-01</th><td>0.812</td><td>4</td><td>4</td><td>3</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>加一个唯一的决胜列后，顺序才被固定：2026-03-22、03-08、03-15、03-01。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  
+  <thead><tr><th scope="col">函数</th><th scope="col">并列时</th><th scope="col">之后</th><th scope="col">最大值</th><th scope="col">什么时候用</th></tr></thead>
+  <tbody><tr><th scope="row">ROW_NUMBER()</th><td>强行分先后（1, 2）</td><td>正常 +1</td><td>4</td><td>去重、每组取一条：它保证「每组恰好一个 1」</td></tr><tr><th scope="row">RANK()</th><td>同名次（1, 1）</td><td>跳号（下一个是 3）</td><td>4</td><td>「并列第一有两个」这种真实名次；跳号是特性不是 bug</td></tr><tr><th scope="row">DENSE_RANK()</th><td>同名次（1, 1）</td><td>不跳号（下一个是 2）</td><td>3</td><td>「一共有几档」—— 它的最大值等于不同取值的个数</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>ROW_NUMBER() 在并列时把谁排前面，SQL 语义不做承诺。上面 ORDER BY auc DESC 里，两条 0.831 谁拿 1 号是数据库自己定的 —— 本机连跑两次都给了 03-08，但这只是本机这一版的行为，不是保证。解法和 05 章的复合游标是同一件事：排序列末尾补一个唯一列当决胜。加上 , dt DESC 之后，1 号变成 03-22 并且永远是它。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这个坑最贵的形态是「每组取最新一条」的去重：用 ROW_NUMBER() … ORDER BY updated_at DESC 取 rn = 1，如果 updated_at 撞车（AI全栈 06b 实证过：批量导入、脚本回填一秒能写几百条），你每次跑同一条 SQL 可能拿到不同的那一条 —— 而且它不报错，两次结果都&quot;看起来对&quot;。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="lag-lead">↔️ 五、LAG / LEAD：和上一行、下一行比</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE runs (model TEXT, dt TEXT, auc REAL)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO runs VALUES (?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-01"</span><span>, </span><span class="mi">0.812</span><span>), (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-08"</span><span>, </span><span class="mi">0.831</span><span>),</span>
+<span>    (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-15"</span><span>, </span><span class="mi">0.826</span><span>), (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-22"</span><span>, </span><span class="mi">0.831</span><span>),</span>
+<span>    (</span><span class="s2">"recall_v1"</span><span>, </span><span class="s2">"2026-03-01"</span><span>, </span><span class="mi">0.774</span><span>), (</span><span class="s2">"recall_v1"</span><span>, </span><span class="s2">"2026-03-08"</span><span>, </span><span class="mi">0.769</span><span>),</span>
+<span>    (</span><span class="s2">"recall_v1"</span><span>, </span><span class="s2">"2026-03-15"</span><span>, </span><span class="mi">0.802</span><span>),</span>
+<span>])</span>
+
+<span>q = </span><span class="s2">"""</span>
+<span class="s2">SELECT model, dt, auc,</span>
+<span class="s2">       LAG(auc)  OVER (PARTITION BY model ORDER BY dt) AS prev_auc,</span>
+<span class="s2">       ROUND(auc - LAG(auc) OVER (PARTITION BY model ORDER BY dt), 4) AS delta</span>
+<span class="s2">FROM runs ORDER BY model, dt</span>
+<span class="s2">"""</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(q):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n⭐ 只看比上一次掉了的那几次重训："</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="k">f</span><span class="s2">"WITH x AS (</span><span>{q}</span><span class="s2">) SELECT model, dt, delta FROM x WHERE delta &#x3C; 0"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n每个 model 第一行的 prev_auc :"</span><span>,</span>
+<span>      db.execute(</span><span class="k">f</span><span class="s2">"SELECT COUNT(*) FROM (</span><span>{q}</span><span class="s2">) WHERE prev_auc IS NULL"</span><span>).fetchone()[</span><span class="mi">0</span><span>], </span><span class="s2">"个 NULL"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\nLAG 的第三个参数可以给默认值（第一行不再是 NULL）："</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">    SELECT model, dt, LAG(auc, 1, auc) OVER (PARTITION BY model ORDER BY dt) AS prev_or_self</span>
+<span class="s2">    FROM runs ORDER BY model, dt LIMIT 3"""</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">(&#39;rank_v3&#39;, &#39;2026-03-01&#39;, 0.812, None, None)
+   (&#39;rank_v3&#39;, &#39;2026-03-08&#39;, 0.831, 0.812, 0.019)
+   (&#39;rank_v3&#39;, &#39;2026-03-15&#39;, 0.826, 0.831, -0.005)
+   (&#39;rank_v3&#39;, &#39;2026-03-22&#39;, 0.831, 0.826, 0.005)
+   (&#39;recall_v1&#39;, &#39;2026-03-01&#39;, 0.774, None, None)
+   (&#39;recall_v1&#39;, &#39;2026-03-08&#39;, 0.769, 0.774, -0.005)
+   (&#39;recall_v1&#39;, &#39;2026-03-15&#39;, 0.802, 0.769, 0.033)
+
+⭐ 只看比上一次掉了的那几次重训：
+   (&#39;rank_v3&#39;, &#39;2026-03-15&#39;, -0.005)
+   (&#39;recall_v1&#39;, &#39;2026-03-08&#39;, -0.005)
+
+每个 model 第一行的 prev_auc : 2 个 NULL
+
+LAG 的第三个参数可以给默认值（第一行不再是 NULL）：
+   (&#39;rank_v3&#39;, &#39;2026-03-01&#39;, 0.812)
+   (&#39;rank_v3&#39;, &#39;2026-03-08&#39;, 0.812)
+   (&#39;rank_v3&#39;, &#39;2026-03-15&#39;, 0.831)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  <caption>模型内部按日期比较</caption>
+  <thead><tr><th scope="col">model</th><th scope="col">日期</th><th scope="col">auc</th><th scope="col">prev_auc</th><th scope="col">变化</th></tr></thead>
+  <tbody><tr><th scope="row">rank_v3</th><td>2026-03-01</td><td>0.812</td><td>NULL</td><td>NULL</td></tr><tr><th scope="row">rank_v3</th><td>2026-03-08</td><td>0.831</td><td>0.812</td><td>0.019</td></tr><tr><th scope="row">rank_v3</th><td>2026-03-15</td><td>0.826</td><td>0.831</td><td>-0.005</td></tr><tr><th scope="row">rank_v3</th><td>2026-03-22</td><td>0.831</td><td>0.826</td><td>0.005</td></tr><tr><th scope="row">recall_v1</th><td>2026-03-01</td><td>0.774</td><td>NULL</td><td>NULL</td></tr><tr><th scope="row">recall_v1</th><td>2026-03-08</td><td>0.769</td><td>0.774</td><td>-0.005</td></tr><tr><th scope="row">recall_v1</th><td>2026-03-15</td><td>0.802</td><td>0.769</td><td>0.033</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只看比上一次掉了的那几次重训：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>只保留下降的记录</caption>
+  <thead><tr><th scope="col">model</th><th scope="col">日期</th><th scope="col">下降量</th></tr></thead>
+  <tbody><tr><th scope="row">rank_v3</th><td>2026-03-15</td><td>-0.005</td></tr><tr><th scope="row">recall_v1</th><td>2026-03-08</td><td>-0.005</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每个 model 第一行的 prev_auc : 2 个 NULL</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>LAG 的第三个参数可以给默认值（第一行不再是 NULL）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>第一行的默认值示例</caption>
+  <thead><tr><th scope="col">model</th><th scope="col">日期</th><th scope="col">带默认值的 prev_auc</th></tr></thead>
+  <tbody><tr><th scope="row">rank_v3</th><td>2026-03-01</td><td>0.812</td></tr><tr><th scope="row">rank_v3</th><td>2026-03-08</td><td>0.812</td></tr><tr><th scope="row">rank_v3</th><td>2026-03-15</td><td>0.831</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三件事：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. LAG(x) 取的是「同一个分区里、按窗口 ORDER BY 排在前一行」的 x。换成 LEAD 就是后一行。每个分区各自从头开始 —— 所以 recall_v1 的第一行不会去拿 rank_v3 的最后一行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 每个分区的第一行必然是 NULL（实测 2 个）。于是 WHERE delta &lt; 0 会把这两行静默丢掉 —— NULL &lt; 0 的结果不是「假」，是「不知道」，而 WHERE 只放行「真」（这是 04 章的正题）。这次丢掉是对的（第一次重训没有&quot;上一次&quot;可比），但你必须是知道了才让它丢。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. LAG(auc, 1, auc) 的第三个参数是取不到时的默认值。上面拿「自己」当默认值，于是第一行的环比是 0 而不是 NULL。这不总是更好：把&quot;没有上一次&quot;伪装成&quot;没有变化&quot;，在做告警时是危险的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="where">六、窗口函数不能写在 WHERE 里</h2>
+  <p>这是初学窗口函数百分之百会撞的一堵墙，而它的解释就是 01 章那张求值顺序图：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>结果对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>FROM → WHERE → GROUP BY → HAVING → ⭐ 窗口函数 → SELECT → ORDER BY → LIMIT</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>窗口函数是在 WHERE / GROUP BY / HAVING 全部做完之后才求值的。WHERE 执行的那一刻，ROW_NUMBER() 还不存在，所以它引用不了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE runs (model TEXT, dt TEXT, auc REAL)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO runs VALUES (?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-01"</span><span>, </span><span class="mi">0.812</span><span>), (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-08"</span><span>, </span><span class="mi">0.831</span><span>),</span>
+<span>    (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-15"</span><span>, </span><span class="mi">0.826</span><span>), (</span><span class="s2">"rank_v3"</span><span>, </span><span class="s2">"2026-03-22"</span><span>, </span><span class="mi">0.831</span><span>),</span>
+<span>    (</span><span class="s2">"recall_v1"</span><span>, </span><span class="s2">"2026-03-01"</span><span>, </span><span class="mi">0.774</span><span>), (</span><span class="s2">"recall_v1"</span><span>, </span><span class="s2">"2026-03-08"</span><span>, </span><span class="mi">0.769</span><span>),</span>
+<span>    (</span><span class="s2">"recall_v1"</span><span>, </span><span class="s2">"2026-03-15"</span><span>, </span><span class="mi">0.802</span><span>),</span>
+<span>])</span>
+
+<span class="k">try</span><span>:</span>
+<span>    db.execute(</span><span class="s2">"""SELECT model, dt FROM runs</span>
+<span class="s2">                  WHERE ROW_NUMBER() OVER (PARTITION BY model ORDER BY dt DESC) &#x3C;= 2"""</span><span>).fetchall()</span>
+<span class="k">except</span><span class="nb"> Exception</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"❌ 写在 WHERE 里 :"</span><span>, </span><span class="nb">type</span><span>(e).__name__, </span><span class="s2">"|"</span><span>, e)</span>
+
+<span class="k">try</span><span>:</span>
+<span>    db.execute(</span><span class="s2">"""SELECT model, dt,</span>
+<span class="s2">                         ROW_NUMBER() OVER (PARTITION BY model ORDER BY dt DESC) AS rn</span>
+<span class="s2">                  FROM runs WHERE rn &#x3C;= 2"""</span><span>).fetchall()</span>
+<span class="k">except</span><span class="nb"> Exception</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"❌ 用别名过滤   :"</span><span>, </span><span class="nb">type</span><span>(e).__name__, </span><span class="s2">"|"</span><span>, e)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n✅ 先开窗再筛 —— 每个 model 最近 2 次："</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">    WITH ranked AS (</span>
+<span class="s2">      SELECT model, dt, auc,</span>
+<span class="s2">             ROW_NUMBER() OVER (PARTITION BY model ORDER BY dt DESC) AS rn</span>
+<span class="s2">      FROM runs</span>
+<span class="s2">    )</span>
+<span class="s2">    SELECT model, dt, auc FROM ranked WHERE rn &#x3C;= 2 ORDER BY model, dt DESC"""</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n⭐ 聚合结果之上再开窗（每个 model 的均值，和它离总体的距离）："</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">    SELECT model,</span>
+<span class="s2">           ROUND(AVG(auc), 4) AS m,</span>
+<span class="s2">           ROUND(AVG(auc) - AVG(AVG(auc)) OVER (), 4) AS vs_all</span>
+<span class="s2">    FROM runs GROUP BY model"""</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">❌ 写在 WHERE 里 : OperationalError | misuse of window function ROW_NUMBER()
+❌ 用别名过滤   : OperationalError | misuse of aliased window function rn
+
+✅ 先开窗再筛 —— 每个 model 最近 2 次：
+   (&#39;rank_v3&#39;, &#39;2026-03-22&#39;, 0.831)
+   (&#39;rank_v3&#39;, &#39;2026-03-15&#39;, 0.826)
+   (&#39;recall_v1&#39;, &#39;2026-03-15&#39;, 0.802)
+   (&#39;recall_v1&#39;, &#39;2026-03-08&#39;, 0.769)
+
+⭐ 聚合结果之上再开窗（每个 model 的均值，和它离总体的距离）：
+   (&#39;rank_v3&#39;, 0.825, 0.0217)
+   (&#39;recall_v1&#39;, 0.7817, -0.0217)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>✅ 先开窗再筛 —— 每个 model 最近 2 次：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>('rank_v3', '2026-03-22', 0.831)</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>('rank_v3', '2026-03-15', 0.826)</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>('recall_v1', '2026-03-15', 0.802)</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>('recall_v1', '2026-03-08', 0.769)</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>聚合结果之上再开窗（每个 model 的均值，和它离总体的距离）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>('rank_v3', 0.825, 0.0217)</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>('recall_v1', 0.7817, -0.0217)</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>「组内 Top-N」的标准写法就是这个形状：CTE 里开窗，CTE 外面筛 rn &lt;= N。06 章那个 WITH 在这里不是为了好看，是唯一的办法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>顺带一个真会咬人的推论：WHERE 里的过滤会改变窗口看到的行集。「先过滤再排名」和「先排名再过滤」是两个不同的问题，而它们的写法差别只是那句 WHERE 写在 CTE 里面还是外面：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">想要</th><th scope="col">写法</th></tr></thead>
+  <tbody><tr><th scope="row">只在 3 月的记录里排名次</th><td>WHERE 写在 CTE 里面（排名之前就把别的月份剔掉）</td></tr><tr><th scope="row">在全部记录里排名次，只是最后显示 3 月的</th><td>WHERE 写在 CTE 外面（名次是全量算出来的）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这两条查出来的 rn 完全不同，而两条都不报错。拿错了，看板上的「第几名」就是错的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>最后那段 AVG(AVG(auc)) OVER () 不是笔误：里层的 AVG 是 GROUP BY 的聚合，外层的 AVG(...) OVER () 是在聚合结果之上再开窗。它能成立，正是因为窗口函数排在 GROUP BY 之后。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">可选小例：先汇总科目，再求每班总分前三名</h3>
+  <p>先声明题目没给的口径。这里手设同一考次的 class_scores(class_id, student_id, subject_id, score)，本次只统计科目1、2；同一班级/学生/科目一行，用非空复合主键拒绝重复记录。多考次应另加考次键，不能混着求和。NULL 表示成绩待补，不是0；两科齐全且都非NULL才入榜，其余列待补，不用部分成绩排名。相同分数出现在不同科目仍分别相加，不能用 SUM(DISTINCT score)去重。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本例取每班最多3人。合格学生不足3人就返回现有合格者；同分按学生ID升序决定先后，这是教学约定，不是原题给定。下面夹具在本轮 SQLite 3.50.4 实际执行；窗口语法要求SQLite≥3.25.0。查询也按MySQL8窗口语法核对，未运行MySQL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span class="k">CREATE</span><span class="k"> TABLE</span><span class="nf"> class_scores</span><span> (</span>
+<span>    class_id </span><span class="k">INTEGER</span><span class="k"> NOT NULL</span><span>,</span>
+<span>    student_id </span><span class="k">INTEGER</span><span class="k"> NOT NULL</span><span>,</span>
+<span>    subject_id </span><span class="k">INTEGER</span><span class="k"> NOT NULL</span><span>,</span>
+<span>    score </span><span class="k">INTEGER</span><span>,</span>
+<span class="k">    PRIMARY KEY</span><span> (class_id, student_id, subject_id)</span>
+<span>);</span>
+<span class="c1">-- One exam; subjects 1 and 2. NULL is an unknown grade, not zero.</span>
+<span class="k">INSERT INTO</span><span> class_scores </span><span class="k">VALUES</span>
+<span>(</span><span class="mi">1</span><span>,</span><span class="mi">101</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">50</span><span>),(</span><span class="mi">1</span><span>,</span><span class="mi">101</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">50</span><span>),</span>
+<span>(</span><span class="mi">1</span><span>,</span><span class="mi">102</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">45</span><span>),(</span><span class="mi">1</span><span>,</span><span class="mi">102</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">45</span><span>),</span>
+<span>(</span><span class="mi">1</span><span>,</span><span class="mi">103</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">40</span><span>),(</span><span class="mi">1</span><span>,</span><span class="mi">103</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">40</span><span>),</span>
+<span>(</span><span class="mi">1</span><span>,</span><span class="mi">104</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">40</span><span>),(</span><span class="mi">1</span><span>,</span><span class="mi">104</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">40</span><span>),</span>
+<span>(</span><span class="mi">1</span><span>,</span><span class="mi">105</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">35</span><span>),(</span><span class="mi">1</span><span>,</span><span class="mi">105</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">35</span><span>),</span>
+<span>(</span><span class="mi">1</span><span>,</span><span class="mi">106</span><span>,</span><span class="mi">1</span><span>,</span><span class="k">NULL</span><span>),(</span><span class="mi">1</span><span>,</span><span class="mi">106</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">50</span><span>),</span>
+<span>(</span><span class="mi">1</span><span>,</span><span class="mi">107</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">100</span><span>),</span>
+<span>(</span><span class="mi">2</span><span>,</span><span class="mi">201</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">50</span><span>),(</span><span class="mi">2</span><span>,</span><span class="mi">201</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">50</span><span>),</span>
+<span>(</span><span class="mi">2</span><span>,</span><span class="mi">202</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">50</span><span>),(</span><span class="mi">2</span><span>,</span><span class="mi">202</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">50</span><span>),</span>
+<span>(</span><span class="mi">2</span><span>,</span><span class="mi">203</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">45</span><span>),(</span><span class="mi">2</span><span>,</span><span class="mi">203</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">45</span><span>),</span>
+<span>(</span><span class="mi">2</span><span>,</span><span class="mi">204</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">40</span><span>),(</span><span class="mi">2</span><span>,</span><span class="mi">204</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">40</span><span>),</span>
+<span>(</span><span class="mi">2</span><span>,</span><span class="mi">205</span><span>,</span><span class="mi">1</span><span>,</span><span class="mi">40</span><span>),(</span><span class="mi">2</span><span>,</span><span class="mi">205</span><span>,</span><span class="mi">2</span><span>,</span><span class="mi">40</span><span>);</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先 SUM，再分班排名，最后外层筛。totals把一名学生的两科压成一个总分；HAVING检查两科齐全/已知。ranked再按班级分区，按总分降序、学生ID升序编号；WHERE rn &lt;= 3放在外层，避免在科目行上提前排名或直接在同层WHERE引用窗口结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span class="k">WITH</span><span> totals </span><span class="k">AS</span><span> (</span>
+<span class="k">    SELECT</span><span> class_id, student_id, SUM(score) </span><span class="k">AS</span><span> total_score</span>
+<span class="k">    FROM</span><span> class_scores</span>
+<span class="k">    WHERE</span><span> subject_id </span><span class="k">IN</span><span> (</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>)</span>
+<span class="k">    GROUP BY</span><span> class_id, student_id</span>
+<span class="k">    HAVING</span><span> COUNT(*) = </span><span class="mi">2</span><span class="k"> AND</span><span> COUNT(score) = </span><span class="mi">2</span>
+<span>), ranked </span><span class="k">AS</span><span> (</span>
+<span class="k">    SELECT</span><span> class_id, student_id, total_score,</span>
+<span>           ROW_NUMBER() </span><span class="k">OVER</span><span> (</span>
+<span class="k">               PARTITION</span><span class="k"> BY</span><span> class_id</span>
+<span class="k">               ORDER BY</span><span> total_score </span><span class="k">DESC</span><span>, student_id </span><span class="k">ASC</span>
+<span>           ) </span><span class="k">AS</span><span> rn</span>
+<span class="k">    FROM</span><span> totals</span>
+<span>)</span>
+<span class="k">SELECT</span><span> class_id, student_id, total_score, rn</span>
+<span class="k">FROM</span><span> ranked</span>
+<span class="k">WHERE</span><span> rn &#x3C;= </span><span class="mi">3</span>
+<span class="k">ORDER BY</span><span> class_id, rn, student_id;</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这份夹具的实际SQLite结果（6人；106有NULL、107缺科，均待补未入榜）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>class_id student_id total_score rn</span>
+<span>1 101 100 1</span>
+<span>1 102 90 2</span>
+<span>1 103 80 3</span>
+<span>2 201 100 1</span>
+<span>2 202 100 2</span>
+<span>2 203 90 3</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>“前三”有三种不同答案。本例 ROW_NUMBER &lt;= 3 取班1的101/102/103、班2的201/202/203。若要竞赛名次≤3，应改用 RANK() OVER (PARTITION BY class_id ORDER BY total_score DESC)：班1第三名80分并列，103和104都保留；班2两人并列第一、203第三，共返回7人。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>若要前三种不同总分，用相同分区/总分排序的 DENSE_RANK 再筛≤3：班1取101—104，班2取201—205，共9人。RANK/DENSE_RANK的窗口排序不要加学生ID，否则同分会被拆开；仅在最终输出排序加ID来稳定展示。这三种口径都已在本夹具核算；真实题目应先确认并列、缺考/NULL和重复录入政策。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>定义核对：</strong>SQLite窗口函数、MySQL8.4排名函数。这是小夹具正确性证据，不是MySQL运行或性能结论。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">七、你其实已经在用「帧」了</h2>
+  <p>上面所有例子一句帧子句都没写，但它们全都有帧 —— 数据库替你用了默认的那个。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>排名类（ROW_NUMBER / RANK / DENSE_RANK）和 LAG / LEAD 不受帧影响，所以本章一路无事；</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>但只要你写下 SUM(x) OVER (ORDER BY dt) 这种「聚合 + 窗口内 ORDER BY」的组合，默认帧就开始起作用了 —— 而它在排序列有并列值时的行为，和几乎所有人的直觉相反。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一章专讲这件事：</strong>ROWS 与 RANGE 的差别、BETWEEN … PRECEDING AND CURRENT ROW 怎么写、以及那个默认帧到底默认成了什么。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">这一章连到哪里</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">相关的地方</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">08-窗口帧.html</th><td>下一章，本章刻意欠着的那一半：所有例子都没写帧，但帧一直在起作用。数据有缺口时「最近 3 行」和「最近 3 天」会给出不同的数</td></tr><tr><th scope="row">03-聚合与分组.html</th><td>塌行的那一半。判据：「每组一行的汇总」用 GROUP BY，「这一行 vs 它那一组」用窗口函数</td></tr><tr><th scope="row">01-一条查询是怎么跑的.html</th><td>「窗口函数为什么不能写在 WHERE 里」的完整解释就是那张求值顺序图 —— 它排在 WHERE/GROUP BY/HAVING 之后</td></tr><tr><th scope="row">06-CTE与递归查询.html</th><td>组内 Top-N 必须「CTE 里开窗、CTE 外筛选」，这里 CTE 不是为了好看，是唯一的办法</td></tr><tr><th scope="row">04-NULL与三值逻辑.html</th><td>LAG 在每个分区第一行给 NULL，于是 WHERE delta &lt; 0 会静默丢掉那些行 —— 丢得对，但你得知道它在丢</td></tr><tr><th scope="row">AI全栈 06b 列表接口与分页</th><td>那一章实证了「排序列大量撞车是常态」（批量导入一秒几百条）。ROW_NUMBER() 取每组第一条时，这正是让结果不稳定的原因</td></tr><tr><th scope="row">推荐算法 07 特征工程</th><td>它要求「统计特征同时喂 ctr_1h / 1d / 7d / 30d」却不给算法 —— 算法就是本章加下一章的帧</td></tr><tr><th scope="row">模型上线之后 04 训练推理一致性</th><td>那里用一段对照伪代码说明「同一个特征两套实现会对不齐」；本章补上训练侧那一半到底该怎么写</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 窗口函数和 GROUP BY 最根本的差别是什么？实测那张表 7 行，两种写法各输出几行？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. diff = auc - AVG(auc) OVER (PARTITION BY model) 这一列，为什么 GROUP BY 写不出来？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. OVER 三个部件各管什么？窗口里的 ORDER BY 和查询末尾的 ORDER BY 是一回事吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 四行数据里 0.831 出现两次，ROW_NUMBER / RANK / DENSE_RANK 分别给出哪四个数？三者的最大值各是多少？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 什么时候该用 ROW_NUMBER，什么时候该用 DENSE_RANK？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. ROW_NUMBER() 遇到并列时把谁排前面？怎么让它确定下来？这和游标分页里的哪个做法是同一件事？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7. LAG 在每个分区的第一行返回什么？实测有几个？WHERE delta &lt; 0 会怎么处理这些行、为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8. 为什么 WHERE ROW_NUMBER() OVER (…) &lt;= 2 会报错？报错原文是什么？正确写法是什么形状？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>9. 同一句 WHERE，写在 CTE 里面和外面，算出来的 rn 为什么不同？哪种情况该写在里面？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>10. AVG(AVG(auc)) OVER () 为什么不是笔误？它能成立靠的是什么顺序？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 塌不塌行。GROUP BY 每组输出一行（7 行 → 2 行），窗口函数输出行数和输入一样（7 行 → 7 行），只是每行多几列关于自己那一组的信息。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 因为它同时需要「这一行的 auc」和「这一组的均值」。GROUP BY 聚合完之后明细行已经不存在了，没有 auc 可以拿来相减。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. OVER (…) 声明这是窗口函数（没它 SUM 就会塌行）；PARTITION BY 分组，每组各开各的窗（省略则整表一组）；窗口内 ORDER BY 定组内顺序。不是一回事：前者决定「窗里怎么排」，后者决定「结果怎么给你」，两者可以完全不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. ROW_NUMBER → 1, 2, 3, 4；RANK → 1, 1, 3, 4（并列后跳号）；DENSE_RANK → 1, 1, 2, 3（不跳号）。最大值分别是 4 / 4 / 3。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 去重、每组取一条用 ROW_NUMBER（它保证每组恰好一个 1）；「一共有几档」用 DENSE_RANK（它的最大值等于不同取值的个数）；「并列第一有两个」这种真实名次用 RANK。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. SQL 语义不做承诺，谁在前由数据库决定（本机两次都给了 03-08，但那只是本机这一版的行为）。解法是在排序列末尾补一个唯一列当决胜：加 , dt DESC 之后 1 号永远是 03-22。这和 05 章/AI全栈 06b的复合游标末尾要带唯一列是同一件事。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7. 返回 NULL，实测 2 个（两个分区各一个）。WHERE delta &lt; 0 会把它们静默丢掉，因为 NULL &lt; 0 的结果是「不知道」而不是「假」，而 WHERE 只放行「真」。这次丢掉是对的（第一次重训没有&quot;上一次&quot;），但必须是知道了才让它丢。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8. 因为窗口函数排在 FROM → WHERE → GROUP BY → HAVING 之后求值 —— WHERE 执行时它还不存在。实测报错：misuse of window function ROW_NUMBER()；换成用别名过滤是 misuse of aliased window function rn。正确形状：CTE 里开窗，CTE 外面 WHERE rn &lt;= N。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>9. 因为 WHERE 在窗口函数之前执行，写在 CTE 里面等于先把行剔掉再排名，窗口看到的行集不同。「只在 3 月的记录里排名次」→ 写在里面；「在全量里排名次、只显示 3 月」→ 写在外面。两条都不报错，拿错了看板上的名次就是错的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>10. 里层 AVG(auc) 是 GROUP BY 的聚合，外层 AVG(…) OVER () 是在聚合结果之上再开窗。它能成立靠的正是窗口函数排在 GROUP BY 之后这个顺序。实测两组均值 0.825 / 0.7817，离总体各 +0.0217 / −0.0217。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">本节回顾</h2>
+  <p>走神救援</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>GROUP BY 把十行压成一行；窗口函数让十行还是十行，但每行都多知道一件关于自己那一组的事。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据：</strong>问题里出现「这一行 vs 它那一组」就是窗口函数，出现「每组一行的汇总」就是 GROUP BY。像「这次的 auc 比本模型平均高多少」这一列，GROUP BY 根本写不出来——聚合完明细行就没了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>窗口里的 ORDER BY 和查询末尾的 ORDER BY 是两个东西。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>排名三兄弟的区别全在并列上：</strong>ROW_NUMBER 不并列、RANK 并列且跳号（是特性不是 bug）、DENSE_RANK 并列不跳号。去重和「每组取一条」只能用 ROW_NUMBER，因为只有它保证每组恰好一个 1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>并列时 ROW_NUMBER 把谁排前面，SQL 不做承诺——解法是排序列末尾补一个唯一列当决胜，和游标分页的复合游标是同一件事。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>↔ LAG / LEAD 每个分区各自从头开始，每个分区第一行必然是 NULL，于是 WHERE delta &lt; 0 会静默丢掉它们（NULL &lt; 0 是「不知道」不是「假」）。而 LAG 的第三个参数（取不到时的默认值）把「没有上一次」伪装成「没有变化」，做告警时是危险的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>窗口函数不能写在 WHERE 里——因为按执行顺序，WHERE 跑的时候它还不存在。所以「组内 Top-N」的标准写法是 CTE 里开窗、CTE 外面筛，这里 CTE 不是为了好看，是唯一的办法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>推论会咬人：</strong>同一句 WHERE 写在 CTE 里面还是外面，算出来的名次完全不同——里面是「先剔掉再排名」，外面是「全量排名只显示一部分」，两条都不报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 08-窗口帧.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06-CTE与递归查询.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06</span>
+          <span class="chapter-card-title">CTE 与递归：把「这份数据的全部上游」查出来</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="08-窗口帧.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">08</span>
+          <span class="chapter-card-title">窗口帧：ROWS 数行，RANGE 数值</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

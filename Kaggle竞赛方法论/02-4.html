@@ -1,0 +1,1029 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02-4 · 梯度中心化、WS、LayerScale；半监督训练；竞赛损失函数；Mixup 的正则化视角 · Kaggle竞赛方法论</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="Kaggle竞赛方法论" data-progress-key="kaggle-progress" data-progress-file="02-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02-4 · 梯度中心化、WS、LayerScale；半监督训练；竞赛损失函数；Mixup 的正则化视角</span>
+  <span class="prevnext"><a href="02-3.html" aria-label="上一页">←</a>
+  <a href="02-案例-1.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">Kaggle竞赛方法论 · 02-4</p>
+  <h1 id="page-title">02-4 · 梯度中心化、WS、LayerScale；半监督训练；竞赛损失函数；Mixup 的正则化视角</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>梯度中心化、Weight Standardization 和 LayerScale 都是几乎不加开销的稳定手段：梯度中心化让梯度均值为零，WS 在小 batch 下比 BatchNorm 稳定，LayerScale 让深层 ViT 的残差分支一开始几乎不起作用。有大量无标签数据时，可以用 Mean Teacher、VAT、FixMatch 或 TSA 做半监督训练。损失函数可以按任务换：多标签用 ASL，噪声标签用 Bi-Tempered，指标是 AUC 时用 AUC Loss，长尾分类用 LDAM。Mixup 和 CutMix 也是强正则化手段。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出梯度中心化、WS 和 LayerScale 各解决什么；在四种半监督方法里按数据情况选择；按任务选择 ASL、Bi-Tempered、AUC Loss 或 LDAM；说出 Mixup 为什么也算正则化。</p>
+  <p class="prereq"><strong>先修：</strong>02-3；01-2（伪标签）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 8 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 梯度中心化（Gradient Centralization）</a><a href="#s2">2. Weight Standardization</a><a href="#s3">3. LayerScale</a><a href="#s4">4. 半监督训练方法</a><a href="#s5">5. 竞赛常用损失函数补充</a><a href="#s6">6. Mixup/CutMix 的正则化视角</a><a href="#s7">回顾与衔接</a><a href="#ckpt">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 FixMatch 的伪标签来自强增强。高置信伪标签来自弱增强的预测，强增强只用来做一致性约束（第 4 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 梯度中心化（Gradient Centralization）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>对梯度按特征维度做中心化（减均值），约束梯度均值为零</td></tr><tr><th scope="row">公式</th><td>grad = grad - grad.mean(dim=0)</td></tr><tr><th scope="row">优势</th><td>加速收敛 + 提升泛化 + 几乎零额外计算开销</td></tr><tr><th scope="row">实现位置</th><td>在optimizer.step()之前对梯度做中心化处理</td></tr><tr><th scope="row">适用场景</th><td>通用，一行代码即可集成，适合作为默认训练流程的一部分</td></tr><tr><th scope="row">竞赛价值</th><td>几乎无成本的正则化手段，适合快速实验</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. Weight Standardization</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>对卷积层权重做标准化（减均值除标准差），替代对输入统计量的依赖</td></tr><tr><th scope="row">与BatchNorm区别</th><td>BatchNorm依赖batch统计量，小BS时不稳定；WS只依赖权重自身，不受BS影响</td></tr><tr><th scope="row">公式</th><td>W_hat = (W - mean(W)) / sqrt(var(W) + eps)</td></tr><tr><th scope="row">适用场景</th><td>小Batch Size场景（如BS=1~4的大模型微调），WS+GN组合可替代BN</td></tr><tr><th scope="row">竞赛价值</th><td>显存受限只能用小BS时，WS比BN更稳定</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. LayerScale</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>在Transformer残差分支中加可学习的逐通道缩放因子，初始化为极小值(如1e-4)</td></tr><tr><th scope="row">公式</th><td>x = x + LayerScale * Attention(x)，LayerScale初始化接近0</td></tr><tr><th scope="row">作用</th><td>训练初期残差分支贡献极小，等效于恒等映射，训练稳定；随训练推进缩放因子逐步增大</td></tr><tr><th scope="row">适用场景</th><td>深层ViT（&gt;12层）训练稳定的关键，DeiT III等模型标配</td></tr><tr><th scope="row">竞赛价值</th><td>使用深层ViT/Swin时必加，否则深层模型训练不稳定</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 半监督训练方法</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="mean-teacher">Mean Teacher</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>维护一个EMA版本的模型作为Teacher，Student向Teacher的预测对齐</td></tr><tr><th scope="row">Teacher更新</th><td>teacher_params = alpha * teacher_params + (1-alpha) * student_params，alpha通常0.999</td></tr><tr><th scope="row">一致性损失</th><td>L_consistency = MSE(student_output, teacher_output)</td></tr><tr><th scope="row">优势</th><td>Teacher参数更平滑，提供更稳定的伪标签</td></tr><tr><th scope="row">适用场景</th><td>时序/CV半监督竞赛，有大量无标签数据时</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="vatvirtual-adversarial-training">VAT（Virtual Adversarial Training）</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>在对抗训练基础上扩展到无标签数据，对无标签样本施加最小扰动能改变输出的方向</td></tr><tr><th scope="row">与FGM区别</th><td>FGM只用于有标签数据；VAT可用于无标签数据，不依赖标签计算对抗方向</td></tr><tr><th scope="row">局部平滑性</th><td>VAT鼓励模型在输入空间局部邻域内输出平滑，提升泛化</td></tr><tr><th scope="row">适用场景</th><td>半监督+NLP，有大量无标签文本时</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="fixmatch">FixMatch</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>强增强+弱增强结合：弱增强高置信预测作为伪标签，强增强做一致性约束</td></tr><tr><th scope="row">流程</th><td>(1) 对无标签样本做弱增强，模型预测取高置信(&gt;0.95)的作为伪标签；(2) 对同一样本做强增强，约束其预测与弱增强伪标签一致</td></tr><tr><th scope="row">关键参数</th><td>置信度阈值通常0.95，弱增强(翻转/平移)，强增强(RandAugment/CutMix)</td></tr><tr><th scope="row">适用场景</th><td>CV半监督SOTA，图像分类+大量无标签数据</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="tsatraining-signal-annealing">TSA（Training Signal Annealing）</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>来自UDA，逐步释放训练信号，初期只用高置信样本，后期才用全部</td></tr><tr><th scope="row">阈值调度</th><td>随训练推进逐步提高阈值，低于阈值的样本才参与损失计算</td></tr><tr><th scope="row">作用</th><td>防止模型在训练初期被噪声标签误导</td></tr><tr><th scope="row">适用场景</th><td>小数据+大无标注语料的半监督场景</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 竞赛常用损失函数补充</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="aslasymmetric-loss">ASL（Asymmetric Loss）</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>对正负样本用不同gamma，比Focal Loss更适合多标签分类</td></tr><tr><th scope="row">非对称性</th><td>正样本gamma-（通常0），负样本gamma+（通常2~4），负样本被抑制更多</td></tr><tr><th scope="row">概率偏移</th><td>对负样本概率做偏移(概率人为降低)，进一步抑制易分负样本</td></tr><tr><th scope="row">适用场景</th><td>多标签分类竞赛，正样本稀疏时</td></tr><tr><th scope="row">与Focal Loss对比</th><td>Focal Loss对称处理正负样本；ASL专门针对多标签场景优化</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="bi-tempered-loss">Bi-Tempered Loss</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>用两个温度参数分别处理outlier和噪声标签，比Label Smoothing更鲁棒</td></tr><tr><th scope="row">t1(内温度)</th><td>控制对outlier的容忍度，t1 &gt; 1时对outlier更鲁棒</td></tr><tr><th scope="row">t2(外温度)</th><td>控制对噪声标签的容忍度，t2 &lt; 1时对噪声标签更鲁棒</td></tr><tr><th scope="row">适用场景</th><td>噪声标签场景，标注质量差的数据集</td></tr><tr><th scope="row">竞赛价值</th><td>比Label Smoothing更精细的噪声标签处理方案</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="auc-loss">AUC Loss</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>直接优化AUC指标的近似损失函数，替代交叉熵</td></tr><tr><th scope="row">实现方式</th><td>基于pairwise ranking loss，正样本得分应高于负样本得分</td></tr><tr><th scope="row">适用场景</th><td>评价指标为AUC时，直接优化目标指标</td></tr><tr><th scope="row">注意事项</th><td>训练开销比CE大（需采样正负对），通常先用CE预训练再切换AUC Loss微调</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="ldam-losslabel-distribution-aware-margin-loss">LDAM Loss（Label-Distribution-Aware Margin Loss）</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>给小类更大的分类边界(margin)，大类边界小，边界与类别频率的1/4次方成反比</td></tr><tr><th scope="row">公式</th><td>margin_i = C / n_i^(1/4)，n_i为类别i的样本数</td></tr><tr><th scope="row">与Focal Loss区别</th><td>Focal Loss通过调整损失权重；LDAM通过调整分类边界，本质不同</td></tr><tr><th scope="row">适用场景</th><td>长尾分类，类别频率差异极大时</td></tr><tr><th scope="row">竞赛价值</th><td>长尾分类竞赛中与Focal Loss互补，可组合使用</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">6. Mixup/CutMix 的正则化视角</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">数据增强视角</th><td>Mixup/CutMix通常被归类为数据增强方法（见01章），但它们本质也是强正则化手段</td></tr><tr><th scope="row">正则化机制</th><td>(1) 决策边界平滑化：混合样本迫使模型输出平滑过渡；(2) 隐式模型集成：每个混合样本等价于两个子网络的隐式平均；(3) 梯度噪声注入：混合比例lambda引入额外随机性</td></tr><tr><th scope="row">与Dropout对比</th><td>Dropout是神经元级正则化；Mixup是样本级正则化，两者可叠加</td></tr><tr><th scope="row">与Label Smoothing对比</th><td>Label Smoothing是标签级软化；Mixup是输入+标签同时软化，信息更丰富</td></tr><tr><th scope="row">竞赛建议</th><td>分类任务后期过拟合时，Mixup/CutMix + Label Smoothing + Dropout 三重正则化组合效果最佳</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s7">回顾与衔接</h2>
+  <p>每次只改一个主要因素，同时记录训练曲线和验证结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>ML基础 10 正则化全家桶｜为什么：</strong>Dropout / 权重衰减 / 早停 / Mixup 为什么能防过拟合</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本章的冠军方案实例见 02-案例-1；下一章 03 讲模型融合与后处理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="ckpt">✅ 检查点</h2>
+  <p>1. Mixup / CutMix 通常被归为数据增强，为什么也算正则化？它和 Label Smoothing 有什么区别？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 混合样本迫使模型的输出平滑过渡，每个混合样本相当于两个子网络的隐式平均，混合比例还引入了额外的随机性。Label Smoothing 只软化标签，Mixup 同时软化输入和标签。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-3</span>
+          <span class="chapter-card-title">显存优化；R-Drop、FreeLB、SAM、Lookahead；解冻、课程学习、Flooding、DropPath</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="02-案例-1.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-案例-1</span>
+          <span class="chapter-card-title">训练策略与正则化的冠军实例</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,937 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02-2 · GPU 的层次结构：谁在算、数据放哪；Tensor Core · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="02-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02-2 · GPU 的层次结构：谁在算、数据放哪；Tensor Core</span>
+  <span class="prevnext"><a href="02-1.html" aria-label="上一页">←</a>
+  <a href="02-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 02-2</p>
+  <h1 id="page-title">02-2 · GPU 的层次结构：谁在算、数据放哪；Tensor Core</h1>
+  <p class="question">GPU 收到一批计算后，谁来算，数据放在哪？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>一个线程块在一个 SM 上执行；共享内存按块分配，L2 和显存在全卡层面共用。Tensor Core 是 SM 内专门加速矩阵乘加的单元。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>分清哪些资源归线程、线程块、SM 或全卡，并手算一个矩阵乘加输出。</p>
+  <p class="prereq"><strong>先修：</strong><a href="02-1.html#s1">02-1 · CPU 与 GPU 的分工</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 谁来算，数据放哪</a><a href="#s2">2. 矩阵乘加怎么算</a><a href="#tensor-core-peak">3. 峰值不等于实速</a><a href="#s3">回顾与衔接</a><a href="#_5">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>共享内存的「共享」默认指同一个线程块，不是整张卡上的线程都能读写同一份。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 谁来算，数据放哪</h2>
+  <p><strong>结论：</strong>一组线程交给 GPU 上一个执行单元来跑。存数据时，先看是自己用、小组用，还是更大的范围共用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>谁来算？沿用上页的例子：给 100 个数各加 1。</strong></p>
+  <ul class="xm-structured-list"><li><strong>线程（thread）</strong>：最小单位，这里一个线程算一个数。
+      </li><li><strong>线程块（thread block）</strong>：一组线程，打包交给一个 SM。
+      </li><li><strong>SM（Streaming Multiprocessor，流多处理器）</strong>：接下整块的硬件单元。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>块号不是 SM 的编号，GPU 会按可用资源分派。同一个 SM 可以先跑一块再跑另一块，资源足够时也能同时处理多块。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>数据放哪？按使用范围对照</caption>
+  <thead><tr><th scope="col">范围</th><th scope="col">存储位置</th><th scope="col">用途</th></tr></thead>
+  <tbody><tr><th scope="row">一个线程</th><td>寄存器</td><td>暂存自己算到一半的值。</td></tr><tr><th scope="row">同一个线程块</th><td>共享内存</td><td>块内线程可交换或复用数据；同一 SM 上的两个块也各用各的。</td></tr><tr><th scope="row">一个 SM</th><td>L1 缓存</td><td>硬件为这个 SM 保留部分访问过的数据副本。</td></tr><tr><th scope="row">整张卡</th><td>L2 缓存、显存</td><td>显存可存输入和结果；L2 为多个 SM 缓存访问过的数据。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram wb-fig" id="relationship-aimd-02-1">
+<svg viewBox="0 0 720 420" role="img" aria-label="SM 内包括 CUDA Core、Tensor Core、寄存器、块级共享内存和 L1。L2 和显存由全卡多个 SM 共用。" style="display:block;height:auto;--wb-max-w:720px" class="wb-svg" data-wb-styled="1" data-wb-wide="1">
+<defs><pattern id="gpu-mem-hatch" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-2 2L2-2M0 8L8 0M6 10L10 6" fill="none" stroke="var(--wb-sub,#586878)" stroke-opacity=".42" stroke-width="1.2" /></pattern></defs>
+<path aria-hidden="true" d="M7 8 Q345.6 4 713 8 L712 412 Q396 416 7 412 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" /><g transform="translate(20 22)"><g font-family="system-ui, 'Microsoft YaHei', sans-serif">
+<path aria-hidden="true" d="M13 7 Q214.32 4.3 473 7 Q482 6.4 481.2 15 L480.9 188 Q481.4 196.5 473 196.4 Q252.56 198.3 13 196.1 Q4.5 196.5 4.8 188 L4.5 15 Q4.5 7.4 13 7 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-blue,#dbeafe)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><text x="19" y="41" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">一个 SM</text>
+<rect x="19" y="53" width="209" height="41" rx="5" fill="var(--wb-blue,#dbeafe)" stroke="none" />
+<rect x="239" y="53" width="229" height="41" rx="5" fill="var(--wb-green,#d1fae5)" stroke="none" />
+<text x="124" y="82" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">CUDA Core</text>
+<text x="354" y="82" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">Tensor Core</text>
+<path d="M19 114H468" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="514" y="26" width="146" height="151" rx="10" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-rule,#b8b3a6)" />
+<path aria-hidden="true" d="M513 16 Q568.24 13.3 641 16 Q650 15.4 649.2 24 L648.9 157 Q649.4 165.5 641 165.4 Q579.92 167.3 513 165.1 Q504.5 165.5 504.8 157 L504.5 24 Q504.5 16.4 513 16 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-blue,#dbeafe)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><text x="577" y="87" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">其他 SM</text>
+<path d="M243 198v24h334v-56" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path d="M243 221v19m-5-6 5 6 5-6" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path aria-hidden="true" d="M13 245 Q292.64 242.3 651 245 Q660 244.4 659.2 253 L658.9 284 Q659.4 292.5 651 292.4 Q345.12 294.3 13 292.1 Q4.5 292.5 4.8 284 L4.5 253 Q4.5 245.4 13 245 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-blue,#dbeafe)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><text x="19" y="278" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">L2 缓存</text>
+<text x="642" y="276" font-size="12.5" font-weight="450" text-anchor="end" fill="var(--wb-ink,#344453)">多个 SM 共用</text>
+<path d="M332 295v19m-5-6 5 6 5-6" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path aria-hidden="true" d="M13 318 Q292.64 315.3 651 318 Q660 317.4 659.2 326 L658.9 358 Q659.4 366.5 651 366.4 Q345.12 368.3 13 366.1 Q4.5 366.5 4.8 358 L4.5 326 Q4.5 318.4 13 318 Z" stroke="var(--wb-ink,#344453)" fill="var(--wb-green,#d1fae5)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round" /><text x="19" y="350" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">显存</text>
+<text x="642" y="350" font-size="12.5" font-weight="450" text-anchor="end" fill="var(--wb-ink,#344453)">HBM 或 GDDR</text>
+<text x="24" y="150" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">寄存器</text>
+<text x="24" y="179" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">线程私有</text>
+<text x="175" y="150" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">共享内存</text>
+<text x="175" y="179" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">块内共享</text>
+<text x="326" y="150" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">L1 缓存</text>
+<text x="326" y="179" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">服务本 SM</text>
+</g>
+</g></svg>
+<figcaption>先找 SM 的边界。线条表示资源之间的关系，不是每次读写必经的路线。依据：<a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-gpu-background/index.html" target="_blank" rel="noopener">NVIDIA GPU 架构背景指南</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>型号示例：</strong>指南中的 A100 有 108 个 SM 和 40 MB L2。这两个规格不能告诉你某个块会被派到哪一个 SM。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 矩阵乘加怎么算</h2>
+  <p>加 1 用普通算术；要给一批输入计算多项分数，常把许多乘加组织成矩阵。矩阵就是按行、列排好的数表。Tensor Core 是 SM 内用于加速小块矩阵乘加的硬件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>写作 <code>D = A × B + C</code>：<code>A</code>、<code>B</code> 是两张输入表；<code>A</code> 的列数等于 <code>B</code> 的行数；<code>C</code> 是要加到乘积上的表，形状与输出 <code>D</code> 相同。求 <code>D</code> 左上格，就取 <code>A</code> 的第一行、<code>B</code> 的第一列，把对应数相乘相加，再加上 <code>C</code> 左上格。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>教学输入：</strong>[2, 3] 配 [4, 5]，再加 1，得到 2 × 4 + 3 × 5 + 1 = 8 + 15 + 1 = 24。其他输出格换对应的行和列。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram wb-fig">
+<svg viewBox="0 0 720 262" role="img" aria-label="A 的第一行 2、3 与 B 的第一列 4、5 配对相乘，加 C 的 1；只展开 D 左上角的 24。" style="display:block;height:auto;--wb-max-w:720px" class="wb-svg" data-wb-styled="1" data-wb-wide="1">
+<defs><pattern id="gpu-mma-hatch" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-2 2L2-2M0 8L8 0M6 10L10 6" fill="none" stroke="var(--wb-sub,#586878)" stroke-opacity=".42" stroke-width="1.2" /></pattern></defs>
+<path aria-hidden="true" d="M7 8 Q345.6 4 713 8 L712 254 Q396 258 7 254 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" /><g transform="translate(20 22)"><g font-family="system-ui, 'Microsoft YaHei', sans-serif">
+<text x="67" y="29" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">A</text>
+<path d="M16 44h-9v105h9M117 44h9v105h-9" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="19" y="47" width="44" height="42" rx="6" fill="var(--wb-blue,#dbeafe)" stroke="none" />
+<text x="41" y="77" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-blue-ink,#1e4b7a)">2</text>
+<rect x="68" y="47" width="44" height="42" rx="6" fill="var(--wb-orange,#ffedd5)" stroke="none" />
+<text x="90" y="77" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-orange-ink,#944618)">3</text>
+<text x="41" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<text x="90" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<text x="151" y="105" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">×</text>
+<text x="238" y="29" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">B</text>
+<path d="M187 44h-9v105h9M288 44h9v105h-9" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="190" y="47" width="44" height="42" rx="6" fill="var(--wb-blue,#dbeafe)" stroke="none" />
+<text x="212" y="77" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-blue-ink,#1e4b7a)">4</text>
+<text x="261" y="77" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<rect x="190" y="95" width="44" height="42" rx="6" fill="var(--wb-orange,#ffedd5)" stroke="none" />
+<text x="212" y="125" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-orange-ink,#944618)">5</text>
+<text x="261" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<text x="324" y="105" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">+</text>
+<text x="412" y="29" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">C</text>
+<path d="M361 44h-9v105h9M462 44h9v105h-9" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="364" y="47" width="44" height="42" rx="6" fill="var(--wb-yellow,#fef3c7)" stroke="none" />
+<text x="386" y="77" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-sub,#586878)">1</text>
+<text x="435" y="77" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<text x="386" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<text x="435" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<text x="495" y="105" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">=</text>
+<text x="584" y="29" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">D</text>
+<path d="M533 44h-9v105h9M634 44h9v105h-9" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="536" y="47" width="44" height="42" rx="6" fill="var(--wb-green,#d1fae5)" stroke="none" />
+<text x="558" y="77" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-green-ink,#175c48)">24</text>
+<text x="607" y="77" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<text x="558" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<text x="607" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">·</text>
+<path d="M5 167H643" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path aria-hidden="true" d="M226 199 q97.02 -3 194 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="324" y="203" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">2 × 4 + 3 × 5 + 1 = 24</text>
+</g>
+</g></svg>
+<figcaption>同色格相乘，结果只填到高亮的输出格。「·」是不展开的其他格。依据：<a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-matrix-multiplication/index.html" target="_blank" rel="noopener">NVIDIA 矩阵乘法指南</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="tensor-core-peak">3. 峰值不等于实速</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>A100 80 GB 的非稀疏理论峰值</caption>
+  <thead><tr><th scope="col">运算路径</th><th scope="col">理论峰值</th></tr></thead>
+  <tbody><tr><th scope="row">FP32 普通算术</th><td>19.5 TFLOPS</td></tr><tr><th scope="row">TF32 Tensor Core</th><td>156 TFLOPS</td></tr><tr><th scope="row">BF16 / FP16 Tensor Core</th><td>312 TFLOPS</td></tr><tr><th scope="row">INT8 Tensor Core</th><td>624 TOPS（整数运算）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>TFLOPS 是每秒万亿次浮点运算。312 ÷ 19.5 = 16，比的是同一张卡上两种精度和运算路径的峰值，不是训练提速。实际能否走 Tensor Core 要看硬件、数据类型和所选内核；形状对齐常能提高效率，但不对齐未必禁用。依据：<a href="https://resources.nvidia.com/en-us-gpu-resources/nvidia-a100-datashee-1?xs=443994" target="_blank" rel="noopener">A100 规格</a>、<a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-matrix-multiplication/index.html#tensor-core-requirements" target="_blank" rel="noopener">Tensor Core 使用条件</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>看存储先问谁能用。<a href="02-3.html#s1">下一页</a>接着看线程块内部如何给 100 个数派工。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="xm-reading-links" role="group" aria-label="延伸阅读">
+  <span class="xm-reading-links-label" aria-hidden="true">延伸阅读</span>
+  <ul role="list"><li><a href="../AI基础设施/03-显存与带宽墙.html">03 · 沿存储层次算搬运成本</a></li><li><a href="../AI基础设施/06-混合精度.html#_3">06 · 混合精度为什么可能更快</a></li><li><a href="../AI基础设施/08-FlashAttention.html#_2">08 · FlashAttention 怎样复用片上存储</a></li></ul>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">✅ 检查点</h2>
+  <p>1. 两个块即使在同一个 SM 上，能共用一份普通块级共享内存吗？全卡共用哪一级缓存？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 一行改为 [1, 4]，对应列改为 [2, 3]，<code>C</code> 对应格是 2。输出是多少？规格表中 TF32 的峰值又是 FP32 普通路径的多少倍？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 间隔复习：为什么上一页整批吞吐更高，不表示每个请求等得更短？回看<a href="02-1.html#s2">延迟与吞吐</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 用一两句话总结 SM、块级共享内存和 Tensor Core 分别做什么。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 不共用；块各有一份。多个 SM 共用 L2。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 1 × 2 + 4 × 3 + 2 = 2 + 12 + 2 = 16。156 ÷ 19.5 = 8，是峰值比例，不是实测加速。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 吞吐数的是单位时间内交付的结果，单次延迟量的是请求等了多久。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. SM 执行线程块；块级共享内存供块内协作；Tensor Core 加速特定矩阵乘加。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-1</span>
+          <span class="chapter-card-title">CPU 和 GPU 各侧重什么？延迟与吞吐</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="02-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-3</span>
+          <span class="chapter-card-title">执行模型：线程块、warp 与分支发散</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

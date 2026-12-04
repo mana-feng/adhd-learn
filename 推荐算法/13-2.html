@@ -1,0 +1,1386 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>13-2 · 分级流量池与先验；探索与利用：多臂老虎机与 ε-greedy · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="13-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">13-2 · 分级流量池与先验；探索与利用：多臂老虎机与 ε-greedy</span>
+  <span class="prevnext"><a href="13-1.html" aria-label="上一页">←</a>
+  <a href="13-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 13-2</p>
+  <h1 id="page-title">13-2 · 分级流量池与先验；探索与利用：多臂老虎机与 ε-greedy</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>单次列表的名额和一个物品的累计曝光预算是两种口径，分级流量池管的是后者，例如按 500、5,000、50,000 次逐级扩量，「证据不足」和「已发现风险」走不同出口。作者或店铺的历史可以作为先验，跨场景信息要有条件地用。之后进入探索与利用：多臂老虎机每次只能选一台、只看到这一台的结果；ε-greedy 以 1 − ε 选最高分、以 ε 均匀随机，两候选、ε = 0.1 时最高分项被选中的概率是 0.9 + 0.1/2 = 0.95。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>分清单次名额和累计曝光预算，说出流量池每一级要先约定什么；说出作者先验在什么条件下可用；用确定性例子说明探索不必先亏、也不保证以后赚；算出 ε-greedy 下每个候选的选择概率。</p>
+  <p class="prereq"><strong>先修：</strong>13-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 把名额接到分级流量池</a><a href="#s2">2. 办法三：借用作者或店铺信息作为先验</a><a href="#s3">3. 办法四：有条件地使用跨场景信息</a><a href="#s4">4. 探索与利用：多臂老虎机，一次选一项</a><a href="#s5">5. 三个单次选择入口之一：ε-greedy</a><a href="#s6">回顾与衔接</a><a href="#s7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  <script type="application/json" class="lesson-glossary">{"b-cold-start":{"title":"冷启动","group":"推荐：可用信息","meaning":"新用户、新物品或新系统缺少足够的可用历史，难以直接沿用熟悉对象的估计。不等于完全无法判断：内容、上下文和可迁移信息仍可能有用。","role":"先确认缺的是谁的数据、已经有什么信息，再决定怎样开始，以及还需要收集什么证据。少数据不自动等于低质量。","example":"新品没有点击历史，但已训练的内容编码器仍可能产生表示。还要满足表示空间匹配、索引更新和资格筛选，才能进入候选。"},"a-explore-exploit":{"title":"探索与利用","group":"推荐：证据与机会分配","meaning":"利用是按已有信息选择当前估计较好的候选，不是已经知道谁真正最好。探索是为补充判断所需的证据分配机会，也可以重复尝试已有选项。","role":"在有限机会中权衡目标收益、证据缺口和试错成本。探索不必先亏，也不保证以后回本；只利用也不一定选错。","example":"同一个新视频可以被多次尝试：一次未点击不能说明它一定不好，还要结合先验、已有反馈与曝光环境判断。"},"loss":{"title":"损失（这里指探索的短期代价）","group":"本页用语：探索预算","meaning":"这里说的是试探可能带来的收益下降或体验成本，不是训练模型时优化的损失函数。先说明比较基准和单位，才能判断代价有多大。","role":"用可承受的代价和业务护栏约束探索预算；先比较同一条件下的收益与参考策略，不据此推断所有探索策略的长期表现。","example":"本页确定性例子中，B 每轮为 0.1 时，先试 B 再回 A，第 10 轮累计为 5.5；一直选 A 为 6。两者差 0.5，只对应这组规则与环境。"},"b-two-tower":{"title":"双塔","group":"推荐：分别编码与匹配","meaning":"用户查询与物品特征由两侧编码器分别变成向量，再用适配的匹配函数比较候选。内积是一种常见选择，不是唯一形式。","role":"物品侧输入和模型固定时，可预先计算表示并建立索引。能否服务新品，还取决于输入特征、编码器是否已训练，以及是否依赖新品专属的 ID 参数。","example":"ID-free 物品塔可以使用内容、类目等可用特征；仍要保证训练与服务处理一致、表示空间匹配、索引更新和资格筛选。得到向量不等于已经进入召回候选。"}}</script>
+  
+  
+<p><strong>最容易卡在哪：</strong>只算最高分项走「最高分分支」的概率。它也可能从随机分支被选中，两条路要加起来（第 5 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 把名额接到分级流量池</h2>
+  <p>单次列表名额与一个物品的累计曝光预算，是两种不同口径。流量池管理的是后者：先给小批机会，再按证据决定扩量、继续观察或退出。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia reading-diagram wb-fig" style="--diagram-width:1080px" >
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 1112 912" role="img" aria-labelledby="explore-pool-title explore-pool-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<title id="explore-pool-title">分级流量池：按事先约定的证据规则决定下一步</title><desc id="explore-pool-desc">示例从累计五百、五千到五万次曝光逐级审查。每一级都有继续扩量、证据不足与风险或质量问题三种分支。次数只是预算例子，不是充分性保证；任何一级都不因小样本点击率低就自动判死。</desc>
+<defs><marker id="05-cold-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="var(--wb-sub,#586878)" /></marker></defs>
+<path aria-hidden="true" d="M2 3 Q528 -2 1098 3 L1097 897 Q605 902 2 897 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="28" y="84" font-size="23" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">分级流量池：按事先约定的证据规则决定下一步</text>
+<text x="28" y="120" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">500 / 5,000 / 50,000 次是累计预算示例，不是通用晋级标准。</text>
+<rect x="28" y="155" width="1024" height="86" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="46" y="186" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">进入前先约定</text>
+<text x="46" y="216" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">候选资格、指标与护栏、观察窗口、扩量规则，以及重复查看结果的处理方式。</text>
+<rect x="28" y="285" width="360" height="112" rx="12" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="46" y="316" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">阶段 1：累计 500 次</text>
+<text x="46" y="346" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">先观察小批量反馈</text>
+<text x="46" y="373" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">到这里不代表证据已经足够</text>
+<path d="M388 341 H510" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#05-cold-arrow)" />
+<rect x="510" y="285" width="250" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="528" y="316" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">证据仍不足</text>
+<text x="528" y="346" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">在预算内继续收集</text>
+<text x="528" y="373" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">或暂缓，不仓促定输赢</text>
+<path d="M388 371 H450 V420 H910 V397" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#05-cold-arrow)" />
+<rect x="802" y="285" width="250" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="820" y="316" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">风险或质量问题</text>
+<text x="820" y="346" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">暂停、降级或退出</text>
+<text x="820" y="373" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">记录原因并允许复核</text>
+<path d="M208 397 V455" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#05-cold-arrow)" />
+<text x="226" y="432" font-size="16" fill="var(--wb-green-ink,#175c48)" font-weight="400" text-anchor="start">满足扩量规则</text>
+<rect x="28" y="455" width="360" height="112" rx="12" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="46" y="486" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">阶段 2：累计 5,000 次</text>
+<text x="46" y="516" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">在更大曝光范围复核</text>
+<text x="46" y="543" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">到这里不代表证据已经足够</text>
+<path d="M388 511 H510" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#05-cold-arrow)" />
+<rect x="510" y="455" width="250" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="528" y="486" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">证据仍不足</text>
+<text x="528" y="516" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">在预算内继续收集</text>
+<text x="528" y="543" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">或暂缓，不仓促定输赢</text>
+<path d="M388 541 H450 V590 H910 V567" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#05-cold-arrow)" />
+<rect x="802" y="455" width="250" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="820" y="486" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">风险或质量问题</text>
+<text x="820" y="516" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">暂停、降级或退出</text>
+<text x="820" y="543" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">记录原因并允许复核</text>
+<path d="M208 567 V625" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#05-cold-arrow)" />
+<text x="226" y="602" font-size="16" fill="var(--wb-green-ink,#175c48)" font-weight="400" text-anchor="start">满足扩量规则</text>
+<rect x="28" y="625" width="360" height="112" rx="12" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="46" y="656" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">阶段 3：累计 50,000 次</text>
+<text x="46" y="686" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">评估继续扩量的风险</text>
+<text x="46" y="713" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">到这里不代表证据已经足够</text>
+<path d="M388 681 H510" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#05-cold-arrow)" />
+<rect x="510" y="625" width="250" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="528" y="656" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">证据仍不足</text>
+<text x="528" y="686" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">在预算内继续收集</text>
+<text x="528" y="713" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">或暂缓，不仓促定输赢</text>
+<path d="M388 711 H450 V760 H910 V737" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#05-cold-arrow)" />
+<rect x="802" y="625" width="250" height="112" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="820" y="656" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">风险或质量问题</text>
+<text x="820" y="686" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">暂停、降级或退出</text>
+<text x="820" y="713" font-size="17" fill="var(--wb-sub,#586878)" font-weight="400" text-anchor="start">记录原因并允许复核</text>
+<path d="M208 737 V785" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#05-cold-arrow)" />
+<rect x="28" y="785" width="360" height="68" rx="12" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="46" y="816" font-size="19" fill="var(--wb-ink,#344453)" font-weight="700" text-anchor="start">满足规则后进入常规分配</text>
+<text x="436" y="816" font-size="18" fill="var(--wb-green-ink,#175c48)" font-weight="700" text-anchor="start">低分、数据不足、明确风险：三者不是同一回事。</text>
+</svg>
+
+<figcaption>看每一级的三条出口：下方是满足规则后扩量，右侧分别是证据不足、风险或质量问题。平滑估计能减小极端估计，但不会自动解决曝光偏差、重复检验或误杀；具体规则要匹配业务和采样方式。</figcaption></figure>
+
+
+
+
+
+
+
+<p>图中的 500、5,000、50,000 次是累计预算例子。进入前先约定点击率或完播率等指标、护栏、观察窗口与扩量规则；达到次数本身不能说明证据已经充分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>小样本可以借助平滑估计降低极端波动，但“证据不足”和“已经发现风险”应走不同出口。若边看结果边决定停止，还需要匹配这种查看方式的统计方法。时间一致置信序列研究处理的是这类持续查看的覆盖问题，不是给任何流量池提供自动晋级阈值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 办法三：借用作者或店铺信息作为先验</h2>
+  <p>先验是观察新品反馈前的初始判断。比如一位作者最近 10 条视频的平均完播率为 60%，可以考虑给新品一个较有依据的起点；这不是新品已经取得 60% 完播率的事实。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先检查这些视频是否可比、样本是否足够，以及新内容是否改变了题材。之后用新品自己的反馈更新，避免把作者历史永久变成优待或惩罚。后面的 TS 代码会演示如何把先验和真实观察次数分开保存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 办法四：有条件地使用跨场景信息</h2>
+  <p>用户在搜索中的明确需求，可能帮助推荐入口选择起点；其他业务的内容特征也可能迁移过来。需要检查身份关联、授权范围、场景差异和反馈口径：主动搜索与被动浏览表达的意图可能不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先用内容、兜底和明确名额解决“根本没机会出现”的问题。需要依据反馈连续决定下一次给谁，再进入 Bandit。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 探索与利用：多臂老虎机，一次选一项</h2>
+  <p>利用（exploit）是按当前信息选择更有把握的候选；探索（explore）是让尚不确定的候选得到有用反馈。两者服务于明确的目标，例如在一段时间内获得较高累计奖励，同时控制试错风险。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>把五个候选想成五台老虎机：</strong>你有 1,000 次机会，每次只能选一台，之后才看到它的奖励。这里的“臂”就是可选动作，不要求真的有老虎机。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>总选当前最高估计：</strong>执行简单，但如果起初误判，可能长期缺少纠正其他候选估计的机会。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>每台均分 200 次：</strong>获得较均匀的信息，也会持续把机会给当前较差的候选；这些尝试仍可能产生奖励，并非全部浪费。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>根据反馈调整：</strong>边观察边分配，考虑当前回报和信息价值。下面三种规则是理解这种选择的入口。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先看两个完全可算的环境。图中每次奖励是人为设定的固定数，因而一次尝试就能知道 B；真实点击通常没有这么确定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia reading-diagram wb-fig" data-fig="cold_start" style="--diagram-width:840px">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 872 712" role="img" aria-labelledby="cold-outcomes-title cold-outcomes-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+  <defs>
+    <marker id="a5__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="var(--wb-orange-ink,#944618)" /></marker>
+    <marker id="a5l__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="var(--wb-blue-ink,#1e4b7a)" /></marker>
+    <marker id="a5g__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="var(--wb-green-ink,#175c48)" /></marker>
+  </defs>
+  <title id="cold-outcomes-title">同一次试探，在不同环境里有不同收益</title>
+  <desc id="cold-outcomes-desc">两幅图使用相同坐标。人工确定性奖励中，已知A每轮为0.6，B未知但固定。始终选A的累计奖励第十轮为6。先试B再选较高者：若B为0.9，累计奖励从第一轮就领先，第十轮为9；若B为0.1，随后回到A，第十轮为5.5。例子不保证探索一定先亏，也不保证将来必然回本。</desc>
+  <path aria-hidden="true" d="M2 3 Q412.8 -2 858 3 L857 697 Q473 702 2 697 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="24" y="86" font-size="23" font-weight="700" fill="var(--wb-ink,#344453)">探索没有一条固定的“先亏后赚”曲线</text>
+  <text x="24" y="120" font-size="17" fill="var(--wb-sub,#586878)">人工确定性例子：下面是每次实际得到的奖励，不是点击概率。</text>
+  <rect x="24" y="150" width="792" height="80" rx="12" fill="var(--wb-yellow,#fef3c7)" />
+  <text x="42" y="180" font-size="17" fill="var(--wb-ink,#344453)">已知 A 每轮得 0.6；B 的奖励未知，但在本例中每轮固定。</text>
+  <text x="42" y="211" font-size="17" fill="var(--wb-ink,#344453)">同一试探策略：先选 B 一次，之后选已知奖励较高的一项。</text>
+  <text x="30" y="276" font-size="20" font-weight="700" fill="var(--wb-ink,#344453)">情形一：B 的奖励为 0.9</text>
+  <text x="450" y="276" font-size="20" font-weight="700" fill="var(--wb-ink,#344453)">情形二：B 的奖励为 0.1</text>
+  <text x="30" y="308" font-size="16" fill="var(--wb-sub,#586878)">试过后，继续选 B</text>
+  <text x="450" y="308" font-size="16" fill="var(--wb-sub,#586878)">试过后，回到 A</text>
+  <g fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1">
+    <path d="M70 330H365 M70 425H365 M485 330H780 M485 425H780" stroke-dasharray="4 5" />
+  </g>
+  <g fill="none" stroke="var(--wb-sub,#586878)" stroke-width="1.5">
+    <path d="M70 330V520H365 M485 330V520H780" />
+    <path d="M99.5 520V526 M217.5 520V526 M365 520V526 M514.5 520V526 M632.5 520V526 M780 520V526" />
+  </g>
+  <g font-size="15" fill="var(--wb-sub,#586878)">
+    <text x="58" y="335" text-anchor="end">10</text><text x="58" y="430" text-anchor="end">5</text><text x="58" y="525" text-anchor="end">0</text>
+    <text x="473" y="335" text-anchor="end">10</text><text x="473" y="430" text-anchor="end">5</text><text x="473" y="525" text-anchor="end">0</text>
+    <text x="70" y="547" text-anchor="middle">0</text><text x="99.5" y="547" text-anchor="middle">1</text><text x="217.5" y="547" text-anchor="middle">5</text><text x="365" y="547" text-anchor="middle">10 轮</text>
+    <text x="485" y="547" text-anchor="middle">0</text><text x="514.5" y="547" text-anchor="middle">1</text><text x="632.5" y="547" text-anchor="middle">5</text><text x="780" y="547" text-anchor="middle">10 轮</text>
+  </g>
+  <text x="72" y="352" font-size="15" fill="var(--wb-sub,#586878)">累计奖励</text>
+  <text x="487" y="352" font-size="15" fill="var(--wb-sub,#586878)">累计奖励</text>
+  <g fill="none" stroke-width="3.5" stroke-linecap="round">
+    <polyline data-series="always-a-high" points="70,520 365,406" stroke="var(--wb-blue-ink,#1e4b7a)" />
+    <polyline data-series="probe-high" points="70,520 99.5,502.9 365,349" stroke="var(--wb-orange-ink,#944618)" />
+    <polyline data-series="always-a-low" points="485,520 780,406" stroke="var(--wb-blue-ink,#1e4b7a)" />
+    <polyline data-series="probe-low" points="485,520 514.5,518.1 780,415.5" stroke="var(--wb-orange-ink,#944618)" />
+  </g>
+  <g font-size="17" font-weight="700">
+    <text x="378" y="354" fill="var(--wb-orange-ink,#944618)">9</text><text x="378" y="411" fill="var(--wb-blue-ink,#1e4b7a)">6</text>
+    <text x="792" y="397" fill="var(--wb-blue-ink,#1e4b7a)">6</text><text x="770" y="443" fill="var(--wb-orange-ink,#944618)" text-anchor="end">5.5</text>
+  </g>
+  <text x="30" y="585" font-size="17" font-weight="700" fill="var(--wb-ink,#344453)">第一轮就更好，并未先亏。</text>
+  <text x="450" y="585" font-size="17" font-weight="700" fill="var(--wb-ink,#344453)">第 10 轮仍少 0.5，没有回本。</text>
+  <path d="M40 627H78" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="3.5" />
+  <text x="90" y="633" font-size="17" fill="var(--wb-ink,#344453)">始终选 A</text>
+  <path d="M310 627H348" stroke="var(--wb-orange-ink,#944618)" stroke-width="3.5" />
+  <text x="360" y="633" font-size="17" fill="var(--wb-ink,#344453)">先试 B，再按观察到的奖励选择</text>
+</svg>
+
+<figcaption>比较两幅图：环境不同，同一次试探可能立即带来收益，也可能留下成本。图中每次奖励固定，才能试一次就知道 B 的值；真实点击有噪声，一次反馈不能估准点击率。探索应结合已有信息、剩余机会与安全约束评估，不套用固定的回本故事。</figcaption></figure>
+
+
+
+
+
+
+
+<p>同一试探规则在第 10 轮可能得到 9，也可能得到 5.5；始终选 A 则得到 6。探索既不必先亏，也没有固定的回本承诺。是否值得投入，要结合不确定性、剩余机会与代价。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 三个单次选择入口之一：ε-greedy</h2>
+  <p>接下来先研究“当前候选中选一个”。输入候选应先满足业务资格与安全约束。规则选择了谁，和用户随后是否点击，是两件事。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ε（epsilon）控制进入随机分支的概率。本例以 1−ε 选分数最高的一项，以 ε 从全部候选中均匀抽一项。最高分并列时固定取输入的第一项。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>若只有 a、b 两个候选，b 分数较高，ε=0.1，那么 b 既可能从最高分分支选中，也可能被随机抽中。它的完整选择概率是 0.9 + 0.1÷2 = 0.95，不是 0.9。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>代码入口 2：</strong>一次选择及完整选择概率。代码使用给定分数，不训练模型；branch记录这次实际走的路，selection_probability记录两条路合起来选中该项的概率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>先让候选、分数和随机数发生器对得上：</strong>重复候选、错位分数、NaN及越界epsilon会报错；局部Random不改全局随机状态。（代码第 8–25 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>最高分并列时固定第一项：</strong>明确并列规则，才能准确计算后面的选择概率。（代码第 27–27 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>这一次走哪条分支：</strong>以epsilon进入均匀随机分支，否则选最高分；branch记录这次实际走的分支。（代码第 28–31 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>选择概率要把两条路加起来：</strong>最高分项可能从两条路选中。两候选、epsilon=0.1时，它的概率是0.9+0.1/2=0.95。（代码第 32–35 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只比较规则，不把结果当提升：三个例子使用相同分数和各自seed=7的Random。输出的是候选、分支和选择概率，不是点击率或效果。（代码第 39–43 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> math</span>
+<span class="k">import</span><span> random</span>
+<span class="k">from</span><span> numbers </span><span class="k">import</span><span> Real</span>
+
+
+<span class="k">def</span><span class="nf"> epsilon_greedy</span><span>(candidates, model_scores, epsilon=</span><span class="mi">0.1</span><span>, rng=</span><span class="k">None</span><span>):</span>
+<span class="s2">    """只做一轮选择；输入分数已经算好。并列最高分取输入中的第一项。"""</span>
+<span class="k">    if</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(candidates, (</span><span class="nb">list</span><span>, </span><span class="nb">tuple</span><span>)) </span><span class="k">or</span><span class="k"> not</span><span> candidates:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"candidates 必须是非空列表或元组"</span><span>)</span>
+<span class="k">    if</span><span class="nb"> any</span><span>(</span><span class="k">not</span><span class="nb"> isinstance</span><span>(item, </span><span class="nb">str</span><span>) </span><span class="k">or</span><span class="k"> not</span><span> item </span><span class="k">for</span><span> item </span><span class="k">in</span><span> candidates):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"候选 id 必须是非空字符串"</span><span>)</span>
+<span class="k">    if</span><span class="nb"> len</span><span>(</span><span class="nb">set</span><span>(candidates)) != </span><span class="nb">len</span><span>(candidates):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"候选 id 不得重复"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(model_scores, (</span><span class="nb">list</span><span>, </span><span class="nb">tuple</span><span>)) </span><span class="k">or</span><span class="nb"> len</span><span>(model_scores) != </span><span class="nb">len</span><span>(candidates):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"model_scores 必须是一维列表，与候选一一对应"</span><span>)</span>
+<span class="k">    if</span><span class="nb"> any</span><span>(</span><span class="nb">isinstance</span><span>(score, </span><span class="nb">bool</span><span>) </span><span class="k">or</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(score, Real)</span>
+<span class="k">           or</span><span class="k"> not</span><span> math.isfinite(score) </span><span class="k">for</span><span> score </span><span class="k">in</span><span> model_scores):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"每个模型分数必须是有限数"</span><span>)</span>
+<span class="k">    if</span><span> (</span><span class="nb">isinstance</span><span>(epsilon, </span><span class="nb">bool</span><span>) </span><span class="k">or</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(epsilon, Real)</span>
+<span class="k">            or</span><span class="k"> not</span><span> math.isfinite(epsilon) </span><span class="k">or</span><span class="k"> not</span><span class="mi"> 0</span><span> &#x3C;= epsilon &#x3C;= </span><span class="mi">1</span><span>):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"epsilon 必须是 0 到 1 之间的有限数"</span><span>)</span>
+<span class="k">    if</span><span> rng </span><span class="k">is</span><span class="k"> None</span><span>:</span>
+<span>        rng = random.Random()</span>
+<span class="k">    if</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(rng, random.Random):</span>
+<span class="k">        raise</span><span class="nb"> TypeError</span><span>(</span><span class="s2">"rng 必须是 random.Random 实例"</span><span>)</span>
+
+<span>    greedy = </span><span class="nb">max</span><span>(</span><span class="nb">range</span><span>(</span><span class="nb">len</span><span>(candidates)), key=</span><span class="k">lambda</span><span> i: model_scores[i])</span>
+<span class="k">    if</span><span> rng.random() &#x3C; epsilon:</span>
+<span>        selected, branch = rng.randrange(</span><span class="nb">len</span><span>(candidates)), </span><span class="s2">"random"</span>
+<span class="k">    else</span><span>:</span>
+<span>        selected, branch = greedy, </span><span class="s2">"greedy"</span>
+<span class="c1">    # 即使走随机分支，也可能抽中贪婪项；这里返回整个策略的选择概率。</span>
+<span>    probability = epsilon / </span><span class="nb">len</span><span>(candidates) + (</span><span class="mi">1</span><span> - epsilon </span><span class="k">if</span><span> selected == greedy </span><span class="k">else</span><span class="mi"> 0</span><span>)</span>
+<span class="k">    return</span><span> {</span><span class="s2">"item_id"</span><span>: candidates[selected], </span><span class="s2">"branch"</span><span>: branch,</span>
+<span class="s2">            "selection_probability"</span><span>: </span><span class="nb">float</span><span>(probability), </span><span class="s2">"greedy_id"</span><span>: candidates[greedy]}</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    items, scores = [</span><span class="s2">"a"</span><span>, </span><span class="s2">"b"</span><span>], [</span><span class="mi">0.2</span><span>, </span><span class="mi">0.8</span><span>]</span>
+<span class="k">    for</span><span> epsilon </span><span class="k">in</span><span> (</span><span class="mi">0.0</span><span>, </span><span class="mi">0.1</span><span>, </span><span class="mi">1.0</span><span>):</span>
+<span>        result = epsilon_greedy(items, scores, epsilon, random.Random(</span><span class="mi">7</span><span>))</span>
+<span class="nb">        print</span><span>(</span><span class="k">f</span><span class="s2">"epsilon=</span><span>{epsilon</span><span class="k">:.1f</span><span>}</span><span class="s2">, selected=</span><span>{result[</span><span class="s2">'item_id'</span><span>]}</span><span class="s2">, "</span>
+<span class="k">              f</span><span class="s2">"branch=</span><span>{result[</span><span class="s2">'branch'</span><span>]}</span><span class="s2">, probability=</span><span>{result[</span><span class="s2">'selection_probability'</span><span>]</span><span class="k">:.3f</span><span>}</span><span class="s2">"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>实际运行：相同输入，各自使用 seed=7</caption>
+  <thead><tr><th scope="col">ε</th><th scope="col">选中项</th><th scope="col">本次分支</th><th scope="col">完整选择概率</th></tr></thead>
+  <tbody><tr><th scope="row">0.0</th><td>b</td><td>greedy</td><td>1.000</td></tr><tr><th scope="row">0.1</th><td>b</td><td>greedy</td><td>0.950</td></tr><tr><th scope="row">1.0</th><td>a</td><td>random</td><td>0.500</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三个示例各自重建 seed=7 的局部随机数发生器，只为复查同一输入下的规则。ε 越大，均匀尝试越多；它不区分哪些候选更值得了解。TS 教程 §2–3</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">回顾与衔接</h2>
+  <p>探索为未知候选收集反馈，利用把流量给当前更有把握的选择。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>13-3 讲另外两种单次选择规则：UCB 与 Thompson Sampling。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s7">✅ 检查点</h2>
+  <p>1. 新物品可能陷入怎样的低曝光循环？可以在哪些环节打断它？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. A 当前最优，另有 B，ε=0.2 且探索均匀抽两项。A 和 B 各有多大机会被选？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 缺数据可能被评分和召回策略转成低分与低曝光，继而更难取得反馈。可以检查内容表示与索引、初始估计、兜底和受约束的曝光分配，而不是把未知当成低质量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. A 有 0.8 的利用机会，再加 0.2÷2=0.1 的探索机会，共 0.9；B 只有 0.1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="13-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">13-1</span>
+          <span class="chapter-card-title">三种冷启动；新用户与新物品：内容起点与名额上限</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="13-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">13-3</span>
+          <span class="chapter-card-title">UCB 与 Thompson Sampling</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

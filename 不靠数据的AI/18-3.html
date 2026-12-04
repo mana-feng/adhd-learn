@@ -1,0 +1,1379 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>18-3 · 场景分析、立体视觉与 CNN 的对照 · 不靠数据的AI</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="不靠数据的AI" data-progress-key="gofai-progress" data-progress-file="18-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">18-3 · 场景分析、立体视觉与 CNN 的对照</span>
+  <span class="prevnext"><a href="18-2.html" aria-label="上一页">←</a>
+  <a href="18-选读.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">不靠数据的AI · 18-3</p>
+  <h1 id="page-title">18-3 · 场景分析、立体视觉与 CNN 的对照</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>场景分析把线条变成描述，给线条选标注是一个约束满足问题。双目立体视觉用 Z = f·b/d 估计深度：f = 800 像素、b = 12 cm 时，视差 10 对应 9.6 m，视差 4 对应 24 m，远处误差按 Z² 放大。CNN 第一层和经典边缘算子都是 3×3 滑窗乘加，区别是九个数由数据学出。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出线条标注为什么是 CSP；用视差公式算深度，说出远处误差为什么大；说出 CNN 第一层和经典边缘算子的相同与不同；判断一个任务该用学出来的方法还是几何算出来的方法。</p>
+  <p class="prereq"><strong>先修：</strong>18-2；13 CSP 是什么。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 场景分析：从线条到「这是个什么」</a><a href="#s2">2. 立体视觉：两只眼睛才有深度</a><a href="#s3">3. 和 CNN 的对照：本章最该记住的一条</a><a href="#s4">4. 被取代了什么，还活着什么</a><a href="#s5">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 CNN 推翻了经典视觉。它把「设计特征」换成了「学特征」，卷积机制和立体几何今天仍在用（第 3、4 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 场景分析：从线条到「这是个什么」</h2>
+  <p>图像处理输出的还是图，场景分析要把它变成描述。因为场景到图像是多对一，这一步必须往里加信息：相机在哪、光源在哪、可能有哪些物体。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对直棱物体拿直线段拟合边缘，对曲面物体拟合圆锥曲线，然后解释每条线代表什么。在「只有平面、任一点最多三个面相交」的三面体世界里，答案只有三种标注：→ 遮挡、+ 凸边（blade）、− 凹边（fold）。线条汇合处的结点按形状分 V、W、Y、T 四类，而经典的 Huffman–Clowes 标注表算出来：208 种组合里只有 18 种物理上可实现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>于是「看懂一张线画」变成一个纯粹的约束满足问题：给每条线选标注，使两端结点都落在合法表里。这里没有一个数是从数据里学的，全是几何本身给的硬约束。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>模型驱动视觉再进一步：</strong>工业场景里你事先就知道有什么 —— 传送带上来的就是那个零件，图纸你有。那就拿几何模型去拟合：把立方体投影到图上，调尺寸位置朝向（欧拉角）直到和边缘图对上；复杂形状用广义圆柱搭，每个 9 个参数。它做的不是识别，是配准 —— 只回答「已知是它，现在多大、在哪、朝哪」。这个分工今天几乎没变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 立体视觉：两只眼睛才有深度</h2>
+  <p class="xm-labeled-paragraph"><strong>单图测距很难（例外：</strong>已知物体在地面上、又已知相机高度）。通用办法是两个镜头，间距 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>b</mi></mrow><annotation encoding="application/x-tex">b</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">b</span></span></span></span> 叫基线。同一个点在左右两幅图里位置不同，这个差叫视差 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi></mrow><annotation encoding="application/x-tex">d</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">d</span></span></span></span>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 732 362" role="img" aria-label="双目立体视觉几何示意：场景点P在上方，左右两个相机中心相距基线b，各自的像平面在焦距f处，P在左像平面偏右xL、在右像平面偏左xR，视差d等于xL减xR，深度Z等于焦距乘基线除以视差" class="wb-svg" data-wb-styled="1" style="--wb-max-w:700px" data-wb-wide="1"><path aria-hidden="true" d="M2 3 Q345.6 -2 718 3 L717 347 Q396 352 2 347 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text class="dia-t" x="350" y="22" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">双目几何：视差越大，说明离得越近</text><circle cx="350" cy="60" r="5" fill="var(--wb-orange-ink,#944618)" /><text class="dia-t" x="364" y="64" font-size="12" text-anchor="start" fill="var(--wb-ink,#344453)" font-weight="600">P · 场景里的一个点</text><line x1="350" y1="60" x2="230" y2="250" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.6" /><line x1="350" y1="60" x2="470" y2="250" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.6" /><line x1="350" y1="66" x2="350" y2="250" stroke="var(--wb-sub,#586878)" stroke-width="1.2" stroke-dasharray="4 4" /><text class="dia-t" x="358" y="228" font-size="12" text-anchor="start" fill="var(--wb-sub,#586878)">深度 Z</text><line x1="170" y1="200" x2="290" y2="200" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" /><line x1="410" y1="200" x2="530" y2="200" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" /><text class="dia-t" x="170" y="176" font-size="11.5" text-anchor="start" fill="var(--wb-sub,#586878)">左像平面</text><text class="dia-t" x="530" y="176" font-size="11.5" text-anchor="end" fill="var(--wb-sub,#586878)">右像平面</text><line x1="230" y1="200" x2="262" y2="200" stroke="var(--wb-pink-ink,#8f2d56)" stroke-width="4" /><line x1="438" y1="200" x2="470" y2="200" stroke="var(--wb-pink-ink,#8f2d56)" stroke-width="4" /><text class="dia-t" x="246" y="193" font-size="11.5" text-anchor="middle" fill="var(--wb-pink-ink,#8f2d56)" font-weight="700">xL</text><text class="dia-t" x="454" y="193" font-size="11.5" text-anchor="middle" fill="var(--wb-pink-ink,#8f2d56)" font-weight="700">xR</text><line x1="230" y1="196" x2="230" y2="254" stroke="var(--wb-sub,#586878)" stroke-width="1" stroke-dasharray="3 3" /><line x1="470" y1="196" x2="470" y2="254" stroke="var(--wb-sub,#586878)" stroke-width="1" stroke-dasharray="3 3" /><circle cx="230" cy="250" r="4.5" fill="var(--wb-ink,#344453)" /><circle cx="470" cy="250" r="4.5" fill="var(--wb-ink,#344453)" /><text class="dia-t" x="230" y="272" font-size="12" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">左相机</text><text class="dia-t" x="470" y="272" font-size="12" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">右相机</text><line x1="152" y1="200" x2="152" y2="250" stroke="var(--wb-sub,#586878)" stroke-width="1.2" /><text class="dia-t" x="144" y="228" font-size="11.5" text-anchor="end" fill="var(--wb-sub,#586878)">焦距 f</text><line x1="238" y1="292" x2="462" y2="292" stroke="var(--wb-ink,#344453)" stroke-width="1.2" /><polygon points="230,292 242,287 242,297" fill="var(--wb-ink,#344453)" /><polygon points="470,292 458,287 458,297" fill="var(--wb-ink,#344453)" /><text class="dia-t" x="350" y="288" font-size="12" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">基线 b</text><text class="dia-t" x="350" y="318" font-size="12.5" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">视差 d = xL − xR　⟹　Z = f · b / d</text></svg>
+
+<figcaption>整张图只有一个要点：视差 d 和深度 Z 成反比。近处的点在两幅图里差得远，远处的几乎重合 —— 立体视觉近处准、远处糊，这是几何决定的。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>Z</mi><mo>=</mo><mfrac><mrow><mi>f</mi><mo>⋅</mo><mi>b</mi></mrow><mi>d</mi></mfrac></mrow><annotation encoding="application/x-tex">Z = \frac{f \cdot b}{d}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">Z</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.0574em;vertical-align:-0.686em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3714em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal">d</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10764em;">f</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal">b</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>手算一组：</strong><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>f</mi><mo>=</mo><mn>800</mn></mrow><annotation encoding="application/x-tex">f = 800</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.10764em;">f</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">800</span></span></span></span> 像素、<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>b</mi><mo>=</mo><mn>12</mn><mtext> cm</mtext></mrow><annotation encoding="application/x-tex">b = 12\ \text{cm}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">b</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">12</span><span class="mspace"> </span><span class="mord text"><span class="mord">cm</span></span></span></span></span> 时，视差 40 → <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>Z</mi><mo>=</mo><mn>2.4</mn></mrow><annotation encoding="application/x-tex">Z = 2.4</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">Z</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">2.4</span></span></span></span> m，20 → 4.8 m，10 → 9.6 m，4 → 24 m。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>视差从 10 掉到 4，深度就从 9.6 m 跳到 24 m。误差按 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>Z</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">Z^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">Z</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span></span></span></span> 放大 —— 匹配精度取 0.5 像素时，2.4 m 处误差约 3 cm、24 m 处约 3 m。消费级深度相机量程只有几米，不是传感器不行，是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>Z</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">Z^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">Z</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span></span></span></span> 不讲道理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>还有个真难点叫对应问题：</strong>得先知道左图哪个像素和右图哪个像素是同一个点，而无纹理的白墙上这件事无解（每个像素长得都一样）。所以结构光相机要打散斑：它不是在测光，是在人为造纹理，好让对应问题有解。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 和 CNN 的对照：本章最该记住的一条</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">经典边缘算子</th><th scope="col">CNN 第一层</th></tr></thead>
+  <tbody><tr><th scope="row">运算</th><td>3×3 滑窗，逐格乘加</td><td>3×3 滑窗，逐格乘加</td></tr><tr><th scope="row">核里那九个数</th><td>人写死（Sobel / Prewitt）</td><td>反向传播学出来</td></tr><tr><th scope="row">核的数量</th><td>有几个用几个</td><td>几十上百个并行</td></tr><tr><th scope="row">后面接什么</th><td>人写的规则（拟合线段、结点标注）</td><td>同样的东西再来几十层</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>关键事实：</strong>把训练好的 CNN 第一层卷积核画出来，它们和手工边缘算子长得惊人地像（各个朝向的明暗条纹）。梯度下降自己重新发现了边缘检测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>CNN 不是推翻了经典视觉，是把「设计特征」换成了「学特征」。卷积这个机制、局部感受野这个想法、层层抽象这个结构，全是经典视觉留下来的。换掉的只有一件事：那九个数是谁定的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>那为什么一换就赢？赢在第一层之后。经典方法的第二第三层是人写的规则，而规则写到第三层就写不动了 —— 「猫」没有一条可以写下来的边缘组合规则。CNN 的第二第三层还是同一件事，有数据就能一直堆下去。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>但学出来也有代价。1989 年的 ALVINN 用神经网络直接开车：输入 30×32 低分辨率图，隐层只有 5 个 sigmoid 单元，输出 30 个单元投票定方向盘角度，训练数据是人类开车的 5 分钟录像：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>人类司机开得太好了。训练数据里几乎没有「车已经偏出车道、需要打回来」的样本，走过一段长直路后网络就学成永远直行 —— 真偏了它不知道怎么救。这是采样偏差最早的实例之一，而规则方法根本不会犯这个错：「偏离中线就打方向」是一行规则，不需要在数据里出现过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 被取代了什么，还活着什么</h2>
+  <p><strong>诚实说：</strong>通用视觉上经典方法输了，而且输得彻底 —— 分类、检测、分割、姿态估计今天没有一个 SOTA 靠手写算子，原因就是上一节那句：规则写不到第三层。但「输了通用」不等于「没用了」——</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">还活着的部分</th><th scope="col">为什么没被换掉</th></tr></thead>
+  <tbody><tr><th scope="row">边缘 / 角点检测</th><td>相机标定、图像拼接、SLAM 前端的第一步。它要的是亚像素级可复算位置，不是语义</td></tr><tr><th scope="row">立体几何</th><td>深度相机、双目模组的基础就是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>Z</mi><mo>=</mo><mi>f</mi><mi>b</mi><mi mathvariant="normal">/</mi><mi>d</mi></mrow><annotation encoding="application/x-tex">Z = fb/d</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">Z</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.10764em;">f</span><span class="mord mathnormal">b</span><span class="mord">/</span><span class="mord mathnormal">d</span></span></span></span>。神经网络改的是对应问题，几何没得改</td></tr><tr><th scope="row">模型驱动配准</th><td>工业检测主力：图纸已有、光照可控、零训练数据，还能给出「差 0.2 mm」的可解释输出</td></tr><tr><th scope="row">二值化、连通域、形态学</th><td>产线上又快又稳；也常做神经模型的前后处理（去毛刺、补洞、合并碎片）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据一句话：</strong>要「这是什么」用学出来的，要「它在哪、差多少」用几何算出来的。前者是语义问题，规则写不完；后者是测量问题，数据反而会引入不该有的偏差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>另有四种场景经典方法仍更合适：</strong>没有标注数据、必须解释每一步、算力受限到跑不动网络、需要确定性保证（同输入同输出，且能证明误差上界）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>几何方法估计位置和距离，学习方法利用数据识别模式；两者可以配合。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>立体视觉先解决对应，再由视差估计深度；远处的小视差更容易放大误差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>ML基础 12 · CNN｜为什么：</strong>本章最该走的一条。那边的卷积、感受野、层层堆叠，机制和 18-2 的边缘算子一模一样，唯一改动是九个数从人写死变成学出来；带着这一章再读，「为什么是卷积不是全连接」会变得显然</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数据这一关 15 · 采样偏差与幸存者偏差｜为什么：ALVINN「司机开得太好所以学不会纠偏」是这个坑最早的实例，去看今天怎么系统性地防</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>19 · 经典 NLP｜为什么：</strong>同一个故事的另一半：语言那边的手写规则也被接管了，也留下一批今天还在用的东西</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 19-经典NLP.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>去那里的理由：</strong>视觉这边的结论是「手写的核输给了学出来的核」。语言那边有一套更精致的手写系统 —— 形式文法、句法分析树、指代消解规则，同样被接管了。但那一章有件本章没有的事：有一块老技术不但没被取代，还在今天的 LLM 里换了个名字继续跑 —— 你每次让模型「只输出 JSON」，用的就是它。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 三面体世界里线条只有哪三种标注？为什么说「解释一张线画」是个约束满足问题？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 模型驱动视觉做的是识别还是配准？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 立体视觉的深度公式？<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>f</mi><mo>=</mo><mn>800</mn></mrow><annotation encoding="application/x-tex">f=800</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.10764em;">f</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">800</span></span></span></span>、<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>b</mi><mo>=</mo><mn>12</mn></mrow><annotation encoding="application/x-tex">b=12</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">b</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">12</span></span></span></span> cm 时视差 10 和 4 各对应多远？为什么远处误差大得多？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 对应问题是什么？结构光打散斑是在干什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 经典边缘算子和 CNN 第一层，相同与不同各是什么？CNN 赢在哪一层？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. 举三类今天仍该用经典方法的场景，说出统一判据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. → 遮挡、+ 凸边、− 凹边。之所以是 CSP：每条线要选一个标注，而 V / W / Y / T 四类结点只允许极少数组合 —— 208 种组合中只有 18 种物理可实现。约束全来自几何，没有一个数是学的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 配准。它答不了「这是什么」，只答「已知是这个零件，现在多大、在哪、朝哪」—— 把已知模型（广义圆柱每个 9 参数）投影到图上调位姿，直到和边缘图对上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>Z</mi><mo>=</mo><mi>f</mi><mo>⋅</mo><mi>b</mi><mi mathvariant="normal">/</mi><mi>d</mi></mrow><annotation encoding="application/x-tex">Z = f\cdot b/d</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">Z</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.10764em;">f</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">⋅</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">b</span><span class="mord">/</span><span class="mord mathnormal">d</span></span></span></span>。<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mo>=</mo><mn>10</mn><mo>→</mo><mrow><mn mathvariant="bold">9.6</mn><mtext> </mtext><mi mathvariant="bold">m</mi></mrow></mrow><annotation encoding="application/x-tex">d=10 \to \mathbf{9.6\ m}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">d</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">10</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord"><span class="mord mathbf">9.6</span><span class="mspace"> </span><span class="mord mathbf">m</span></span></span></span></span>，<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>d</mi><mo>=</mo><mn>4</mn><mo>→</mo><mrow><mn mathvariant="bold">24</mn><mtext> </mtext><mi mathvariant="bold">m</mi></mrow></mrow><annotation encoding="application/x-tex">d=4 \to \mathbf{24\ m}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">d</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">4</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">→</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord"><span class="mord mathbf">24</span><span class="mspace"> </span><span class="mord mathbf">m</span></span></span></span></span>。误差按 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msup><mi>Z</mi><mn>2</mn></msup></mrow><annotation encoding="application/x-tex">Z^2</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">Z</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span></span></span></span> 放大：0.5 像素精度下 2.4 m 处约 3 cm、24 m 处约 3 m。几何决定的，换算法没用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 判断左图哪个像素与右图哪个像素是同一场景点；白墙上无解。打散斑不是在测光，是人为造纹理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 相同：3×3 滑窗逐格乘加、局部感受野、层层抽象。不同：那九个数人写死还是学出来、核的数量、后面接人写的规则还是更多同样的层。CNN 赢在第二层往后：规则写到第三层就写不动了（「猫」没有可写下来的边缘组合规则）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. 要「这是什么」用学出来的，要「它在哪、差多少」用几何算出来的。三类任选：标定/拼接/SLAM 前端的边缘角点、工业模型配准（零数据、可解释到 0.2 mm）、二值化连通域的产线定位。另加无数据、要可解释、算力受限、要确定性保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="18-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">18-2</span>
+          <span class="chapter-card-title">平滑与边缘：本章的核心手算</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="18-选读.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">18-选读</span>
+          <span class="chapter-card-title">让一张图的亮度分布靠近另一张图</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06-4 · 回复写入失败后，侧边栏该显示什么？ · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="06-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06-4 · 回复写入失败后，侧边栏该显示什么？</span>
+  <span class="prevnext"><a href="06-3.html" aria-label="上一页">←</a>
+  <a href="06-5.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 06-4</p>
+  <h1 id="page-title">06-4 · 回复写入失败后，侧边栏该显示什么？</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>用户消息先单独提交；模型调用失败时按本次操作记 failed，让用户看见失败并决定是否重试；模型返回后，再用一个短事务一起保存回复、用量和会话更新时间。遇到重复序号只能说明序号已被占用，同一业务操作要靠稳定的请求号查结果，不能重新分配序号或重新调模型。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>跟着内存 SQLite 的例子，说出每一步提交后消息数、输出量和更新时间的变化；解释左连接结果里为什么有 (c2, NULL)；重写同一个序号失败后该怎么查。</p>
+  <p class="prereq"><strong>先修：</strong>06-3（两个短事务）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 3 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 回复写入失败后，侧边栏该显示什么</a><a href="#s2">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>超时后重新分配序号或重新调模型。模型请求可能在本地回滚之前就已经计费，应先用请求号查结果（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 回复写入失败后，侧边栏该显示什么</h2>
+  <p>沿用上面的 c1。用户的第 1 条消息已经提交。模型在事务外生成回复，得到演示用量 5 个输出 token。应用准备把会话更新时间从第 100 秒改到第 120 秒，并保存第 2 条消息及用量。列表时间和回复应一起生效，否则列表可能显示刚更新过，点进去却没有新回复。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 用户消息已提交：</strong>模型调用在数据库事务之外。
+      </li><li class="xm-list-lead"><strong>② 开启短事务：</strong>更新时间，再写回复及用量。
+      </li><li class="xm-list-lead"><strong>③ 两种结果：</strong>都成功就提交，发生约束错误就回滚本次改动。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 Python 3.11 或以上运行下例。它在内存 SQLite 里创建两张简化表。为聚焦事务，消息表省略上文独立的消息 id，保留 (conversation_id, seq) 的唯一约束。snapshot 按会话汇总 (更新时间, 消息条数, 输出 token 数)。? 是给数据库驱动绑定参数的占位符。时间、序号与用量是演示输入，例子不调用模型，也不结算真实费用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span class="k">from</span><span> contextlib </span><span class="k">import</span><span> closing</span>
+
+
+<span class="k">def</span><span class="nf"> persist_reply</span><span>(db, seq, updated_at):</span>
+<span>    db.execute(</span><span class="s2">"BEGIN"</span><span>)</span>
+<span class="k">    try</span><span>:</span>
+<span class="c1">        # 先更新列表时间，后插入回复。第二步失败时，第一步也要撤回。</span>
+<span>        db.execute(</span><span class="s2">"UPDATE conversations SET updated_at=? WHERE id=?"</span><span>, (updated_at, </span><span class="s2">"c1"</span><span>))</span>
+<span>        db.execute(</span>
+<span class="s2">            "INSERT INTO messages VALUES (?, ?, ?, ?, ?)"</span><span>,</span>
+<span>            (</span><span class="s2">"c1"</span><span>, seq, </span><span class="s2">"assistant"</span><span>, </span><span class="s2">"按会话编号连接"</span><span>, </span><span class="mi">5</span><span>),</span>
+<span>        )</span>
+<span>        db.execute(</span><span class="s2">"COMMIT"</span><span>)</span>
+<span class="k">    except</span><span> sqlite3.Error:</span>
+<span class="k">        if</span><span> db.in_transaction:</span>
+<span>            db.execute(</span><span class="s2">"ROLLBACK"</span><span>)</span>
+<span class="k">        raise</span>
+
+
+<span class="k">def</span><span class="nf"> snapshot</span><span>(db):</span>
+<span class="k">    return</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">        SELECT c.updated_at, COUNT(m.seq), SUM(m.output_tokens)</span>
+<span class="s2">        FROM conversations AS c JOIN messages AS m ON c.id = m.conversation_id</span>
+<span class="s2">        WHERE c.id = ?</span>
+<span class="s2">        GROUP BY c.id, c.updated_at</span>
+<span class="s2">    """</span><span>, (</span><span class="s2">"c1"</span><span>,)).fetchone()</span>
+
+
+<span class="k">with</span><span> closing(sqlite3.connect(</span><span class="s2">":memory:"</span><span>, isolation_level=</span><span class="k">None</span><span>)) </span><span class="k">as</span><span> db:</span>
+<span>    db.executescript(</span><span class="s2">"""</span>
+<span class="s2">        PRAGMA foreign_keys = ON;</span>
+<span class="s2">        CREATE TABLE conversations (</span>
+<span class="s2">            id TEXT PRIMARY KEY NOT NULL, updated_at INTEGER NOT NULL</span>
+<span class="s2">        );</span>
+<span class="s2">        CREATE TABLE messages (</span>
+<span class="s2">            conversation_id TEXT NOT NULL REFERENCES conversations(id),</span>
+<span class="s2">            seq INTEGER NOT NULL,</span>
+<span class="s2">            role TEXT NOT NULL,</span>
+<span class="s2">            content TEXT NOT NULL,</span>
+<span class="s2">            output_tokens INTEGER NOT NULL,</span>
+<span class="s2">            UNIQUE (conversation_id, seq)</span>
+<span class="s2">        );</span>
+<span class="s2">        INSERT INTO conversations VALUES ('c1', 100), ('c2', 100);</span>
+<span class="s2">        INSERT INTO messages VALUES ('c1', 1, 'user', '怎样读会话？', 0);</span>
+<span class="s2">    """</span><span>)</span>
+
+<span class="k">    assert</span><span> snapshot(db) == (</span><span class="mi">100</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">0</span><span>)</span>
+<span>    persist_reply(db, seq=</span><span class="mi">2</span><span>, updated_at=</span><span class="mi">120</span><span>)</span>
+<span>    committed = snapshot(db)</span>
+<span class="k">    assert</span><span> committed == (</span><span class="mi">120</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">5</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"提交后:"</span><span>, committed)</span>
+
+<span class="k">    try</span><span>:</span>
+<span>        persist_reply(db, seq=</span><span class="mi">2</span><span>, updated_at=</span><span class="mi">140</span><span>)</span>
+<span class="k">    except</span><span> sqlite3.IntegrityError </span><span class="k">as</span><span> exc:</span>
+<span class="k">        assert</span><span> exc.sqlite_errorname == </span><span class="s2">"SQLITE_CONSTRAINT_UNIQUE"</span>
+<span class="k">    else</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> AssertionError</span><span>(</span><span class="s2">"重复序号应该被拒绝"</span><span>)</span>
+<span class="k">    assert</span><span class="k"> not</span><span> db.in_transaction </span><span class="k">and</span><span> snapshot(db) == committed</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"重复序号后:"</span><span>, snapshot(db))</span>
+
+<span class="k">    try</span><span>:</span>
+<span>        db.execute(</span><span class="s2">"INSERT INTO messages VALUES (?, 1, 'user', '测试', 0)"</span><span>, (</span><span class="s2">"c3"</span><span>,))</span>
+<span class="k">    except</span><span> sqlite3.IntegrityError </span><span class="k">as</span><span> exc:</span>
+<span class="k">        assert</span><span> exc.sqlite_errorname == </span><span class="s2">"SQLITE_CONSTRAINT_FOREIGNKEY"</span>
+<span class="k">    else</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> AssertionError</span><span>(</span><span class="s2">"缺少父会话的消息应该被拒绝"</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"缺少会话的消息: FOREIGN KEY 拒绝"</span><span>)</span>
+
+<span class="k">    for</span><span> kind </span><span class="k">in</span><span> (</span><span class="s2">"INNER"</span><span>, </span><span class="s2">"LEFT"</span><span>):</span>
+<span>        rows = db.execute(</span><span class="k">f</span><span class="s2">"""</span>
+<span class="s2">            SELECT c.id, m.seq</span>
+<span class="s2">            FROM conversations AS c </span><span>{kind}</span><span class="s2"> JOIN messages AS m</span>
+<span class="s2">              ON c.id = m.conversation_id</span>
+<span class="s2">            ORDER BY c.id, m.seq</span>
+<span class="s2">        """</span><span>).fetchall()</span>
+<span>        expected = [(</span><span class="s2">"c1"</span><span>, </span><span class="mi">1</span><span>), (</span><span class="s2">"c1"</span><span>, </span><span class="mi">2</span><span>)]</span>
+<span class="k">        if</span><span> kind == </span><span class="s2">"LEFT"</span><span>:</span>
+<span>            expected.append((</span><span class="s2">"c2"</span><span>, </span><span class="k">None</span><span>))</span>
+<span class="k">        assert</span><span> rows == expected</span>
+<span class="nb">        print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{kind}</span><span class="s2">:"</span><span>, rows)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先看 (100, 1, 0)。提交后，时间是 120，消息有 1 + 1 = 2 条，输出量是 0 + 5 = 5 个 token，所以结果为 (120, 2, 5)。再试着写相同的第 2 条，更新时间先改成 140，但消息写入触发唯一约束。代码回滚后还是 (120, 2, 5)，原先提交的用户消息和回复仍在。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>SQLite 对本例的唯一约束错误默认只撤销失败的语句，前面的更新仍在事务中，应用必须决定回滚。PostgreSQL 的事务块出错后，通常要回滚事务，或回滚到事先建立的保存点，才能继续处理。SQLite 冲突处理 · PostgreSQL 事务教程。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>遇到重复序号，只能确认该会话的序号已占用。相同业务操作要靠稳定的请求号查结果，不能因为超时就重新分配序号或重新调模型。模型请求也可能在本地回滚之前就产生费用，应按第 12 章的尝试号和对账规则处理。需要在后台恢复、重试或补报状态时，接第 11 章 · 长任务与队列。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">回顾与衔接</h2>
+  <p><strong>失败也要落库：</strong>按本次操作记录 failed，侧边栏按状态显示；同一业务操作靠稳定的请求号去重，不靠重新分配序号。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>06-5 讲多个事务同时改同一批数据时，先分清是哪种异常，再看锁等待。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 为什么左连接结果中有 (c2, NULL)？重写同一个序号失败后，为什么侧边栏的更新时间不会变成 140？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 左连接保留了没有匹配消息的会话 c2，消息列填 NULL。更新到 140 和插入回复属于同一事务，插入失败后显式回滚，已经提交的值仍是 120。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-3</span>
+          <span class="chapter-card-title">连接池为什么一并发就崩？别把 LLM 调用包在事务里</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06-5.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-5</span>
+          <span class="chapter-card-title">并发时出了怪事：先辨异常与隔离级别，再看锁等待</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

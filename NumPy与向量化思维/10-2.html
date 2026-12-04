@@ -1,0 +1,1568 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-2 · 招牌坑：四个任务，同一个种子；用 SeedSequence 派生子流 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="10-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-2 · 招牌坑：四个任务，同一个种子；用 SeedSequence 派生子流</span>
+  <span class="prevnext"><a href="10-1.html" aria-label="上一页">←</a>
+  <a href="10-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 10-2</p>
+  <h1 id="page-title">10-2 · 招牌坑：四个任务，同一个种子；用 SeedSequence 派生子流</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>四个任务都主动重置同样的种子，即使在 spawn 下也会抽到同一段；省去重置，也不能凭四个值不同就断定它们独立。正确的做法是用 SeedSequence 从一个根种子派生子流，按逻辑任务编号分配：同一个 ss 先 spawn(3) 再 spawn(1)，最后一个孩子的位置是 (3,)。任务换到别的进程执行时，给它同一个子节点，就能抽到同一组数。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出四个任务为什么会重复抽样；用 SeedSequence.spawn 给任务派生子流，说出子节点的位置怎样编号；保证任务换进程后仍抽到同一组数。</p>
+  <p class="prereq"><strong>先修：</strong>10-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 招牌坑：四个任务，同一个种子</a><a href="#s2">2. 用 SeedSequence 派生可复跑的子流</a><a href="#s3">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>按进程号分配种子。进程号会变，任务也可能换到别的进程，要按逻辑任务编号找子节点（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 招牌坑：四个任务，同一个种子</h2>
+  <p>工作进程（worker process）是负责执行任务的子进程。进程池（process pool）管理这些进程。一个进程可能处理多个任务。代码里有四项结果，因为 map 按输入顺序为四个任务各收集一项。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每个任务抽一个 0 到 9999 的整数。运行前先预测三种做法的差别。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 全部重置成 42。比较四个任务的首个输出。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 不指定种子。启动两轮进程池，观察结果是否重放。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 从同一个根种子派生四个起点。比较两轮里同一个任务的结果。下一节展开派生步骤。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把代码保存为 rng_workers.py，运行 python rng_workers.py。if __name__ == &quot;__main__&quot;: 让进程池只在直接运行脚本时创建。子进程导入脚本时可以读取任务函数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+<span class="k">from</span><span> multiprocessing </span><span class="k">import</span><span> get_context</span>
+
+<span class="k">def</span><span class="nf"> fixed_seed</span><span>(task_id):</span>
+<span>    np.random.seed(</span><span class="mi">42</span><span>)</span>
+<span class="k">    return</span><span class="nb"> int</span><span>(np.random.randint(</span><span class="mi">0</span><span>, </span><span class="mi">10000</span><span>))</span>
+
+<span class="k">def</span><span class="nf"> no_seed</span><span>(task_id):</span>
+<span class="k">    return</span><span class="nb"> int</span><span>(np.random.randint(</span><span class="mi">0</span><span>, </span><span class="mi">10000</span><span>))</span>
+
+<span class="k">def</span><span class="nf"> child_seed</span><span>(seed_seq):</span>
+<span>    rng = np.random.default_rng(seed_seq)</span>
+<span class="k">    return</span><span class="nb"> int</span><span>(rng.integers(</span><span class="mi">0</span><span>, </span><span class="mi">10000</span><span>))</span>
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    context = get_context(</span><span class="s2">"spawn"</span><span>)</span>
+<span class="k">    with</span><span> context.Pool(</span><span class="mi">4</span><span>) </span><span class="k">as</span><span> pool:</span>
+<span class="nb">        print</span><span>(</span><span class="s2">"每个任务都重置成 42"</span><span>, pool.map(fixed_seed, </span><span class="nb">range</span><span>(</span><span class="mi">4</span><span>)))</span>
+<span class="k">    for</span><span> run </span><span class="k">in</span><span> (</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>):</span>
+<span class="k">        with</span><span> context.Pool(</span><span class="mi">4</span><span>) </span><span class="k">as</span><span> pool:</span>
+<span class="nb">            print</span><span>(</span><span class="s2">"未记录种子"</span><span>, run, pool.map(no_seed, </span><span class="nb">range</span><span>(</span><span class="mi">4</span><span>)))</span>
+<span class="k">    for</span><span> run </span><span class="k">in</span><span> (</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>):</span>
+<span>        children = np.random.SeedSequence(</span><span class="mi">42</span><span>).spawn(</span><span class="mi">4</span><span>)</span>
+<span class="k">        with</span><span> context.Pool(</span><span class="mi">4</span><span>) </span><span class="k">as</span><span> pool:</span>
+<span class="nb">            print</span><span>(</span><span class="s2">"按任务分配子序列"</span><span>, run, pool.map(child_seed, children))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>各自重置为 42</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>观察 四项都是 7270。同样的起点和抽样产生同样的选择。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>复跑 保留种子 42 和抽样配置。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>未管理遗留状态</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>观察 两轮通常不同。启动方式和调度都会影响结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>复跑 这段代码没有记录起点和分配关系。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>按任务派生子流</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>观察 两轮都是 [4974, 746, 7031, 8994]。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>复跑 保留根种子、任务到子流的对应关系和抽样调用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>进程池的 spawn</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>启动一个新的 Python 解释器来导入脚本，可用于 Windows 和 POSIX。示例里的 NumPy spawn 则负责派生抽样起点。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>进程池的 fork</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>支持它的 POSIX 系统可以从父进程继承状态，其中包括旧接口的随机状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两种启动方式下，任务主动重置同一个种子并进行同样的抽样，都会得到相同输出。省去重置时，观察几项不同的输出也无法判断子流是否独立。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如四个任务给同一张图做随机裁剪，共用相同抽样流程和起点就会选中相同区域。只看训练损失通常找不到这类重复。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同种子、同抽样的四个任务都从 7270 开始。几项不同的输出也不足以判断独立性。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s1">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s2">2. 用 SeedSequence 派生可复跑的子流</h2>
+  <p>要让每个任务下次都抽到自己的那一串数，需要为它保存可追踪的起点。种子序列（SeedSequence）把根种子与子节点在派生树里的位置混合，产生用来初始化生成器的数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>执行任务 <code>i</code> 的进程用 <code>np.random.default_rng(children[i])</code> 初始化。上节的实际首抽依任务编号为 <code>4974、746、7031、8994</code>，不是子流不会碰撞的保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="nm-cover-visual wb-fig">
+  <svg xmlns="http://www.w3.org/2000/svg" id="nm-cover-10-svg" viewBox="-16 -16 352 278" role="img" aria-labelledby="nm-cover-10-title nm-cover-10-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:320px">
+    <title id="nm-cover-10-title">一个根种子，四个任务起点</title>
+    <desc id="nm-cover-10-desc">根种子 42 派生四个子节点。任务 0 到 3 分别使用位置 0 到 3 的子节点。</desc>
+    <path aria-hidden="true" d="M2 3 Q163.2 -2 338 3 L337 263 Q187 268 2 263 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+    <rect x="101" y="19" width="118" height="44" rx="5" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-rule,#b8b3a6)" />
+    <text x="160" y="47" text-anchor="middle" font-size="19" fill="var(--wb-ink,#344453)">根种子 42</text>
+    <path d="M160 63 V89 M44 106 V89 H276 V106 M121 89 V106 M199 89 V106" fill="none" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" />
+    <g fill="var(--wb-green,#d1fae5)" stroke="var(--wb-rule,#b8b3a6)">
+      <rect x="8" y="106" width="72" height="88" rx="5" /><rect x="85" y="106" width="72" height="88" rx="5" />
+      <rect x="163" y="106" width="72" height="88" rx="5" /><rect x="240" y="106" width="72" height="88" rx="5" />
+    </g>
+    <g text-anchor="middle" font-size="15" fill="var(--wb-ink,#344453)">
+      <text x="44" y="138">位置 0</text><text x="44" y="167">任务 0</text>
+      <text x="121" y="138">位置 1</text><text x="121" y="167">任务 1</text>
+      <text x="199" y="138">位置 2</text><text x="199" y="167">任务 2</text>
+      <text x="276" y="138">位置 3</text><text x="276" y="167">任务 3</text>
+      <text x="160" y="223">重跑时，按任务编号找回起点</text>
+    </g>
+  </svg>
+  
+<figcaption>根种子负责派生；任务编号找到自己的子节点，不依赖当前是哪个进程执行。依据：<a href="https://numpy.org/doc/stable/reference/random/parallel.html" target="_blank" rel="noopener">NumPy 并行随机数</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>位置 (2,) 是只有一个元素的元组，表示从根走到编号 2 的孩子。逗号表明括号里是元组。按这些位置初始化的随机子流以极高概率相互独立，两条流仍可能碰巧抽到相同整数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>重开</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 42 新建根，再派生 3 个，得到位置 (0,)、(1,)、(2,)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>继续</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>从同一个已派生 3 个孩子的根再派生 1 个，下一个位置是 (3,)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面的列表推导式 [int(k.integers(0, 10000)) for k in kids] 依次取出每个孩子 k，各抽一个整数，再把结果排进列表。先看两种方式是否都从新根开始。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>parent = np.random.default_rng(</span><span class="mi">42</span><span>)</span>
+<span>kids = parent.spawn(</span><span class="mi">3</span><span>)                       </span><span class="c1"># ⭐ Generator 自己就有 spawn</span>
+<span class="nb">print</span><span>(</span><span class="s2">"parent.spawn(3) 各抽一个:"</span><span>, [</span><span class="nb">int</span><span>(k.integers(</span><span class="mi">0</span><span>, </span><span class="mi">10000</span><span>)) </span><span class="k">for</span><span> k </span><span class="k">in</span><span> kids])</span>
+
+<span>ss = np.random.SeedSequence(</span><span class="mi">42</span><span>)              </span><span class="c1"># 也可以直接从 SeedSequence 出发</span>
+<span class="nb">print</span><span>(</span><span class="s2">"SeedSequence(42).spawn(3):"</span><span>,</span>
+<span>      [</span><span class="nb">int</span><span>(np.random.default_rng(c).integers(</span><span class="mi">0</span><span>, </span><span class="mi">10000</span><span>)) </span><span class="k">for</span><span> c </span><span class="k">in</span><span> ss.spawn(</span><span class="mi">3</span><span>)])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两种写法都输出 [4974, 746, 7031]。parent.spawn(3) 需要 NumPy 1.25 或更高版本。新建根后改为派生 4 个孩子，前三个位置仍相同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>要让任务 2 换一个工作进程仍能重放，就让它继续使用位置 (2,)，并保留生成器配置、环境和抽样调用。任务需要多次抽样时，在任务开头建一次生成器并复用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>停一下。用稳定的任务编号找子节点。进程号会变，任务也可能换到别的进程。10-3 继续用生成器抽样，再让订单与标签一起换位置。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>NumPy 并行随机数指南还介绍了其他划分随机流的方法。PyTorch 的 DataLoader 有自己的 worker 初始化机制，详情见 AI 基础设施第 22 章。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s2">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>并行抽样要记下任务和子流的对应，按逻辑任务编号分配，不按进程号。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AI 基础设施 · 22 · 数据管线与存储｜读到什么：跟踪 DataLoader 怎样初始化工作进程并处理数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>10-3 讲 Generator 的抽样与洗牌接口。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s3">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 四个任务都主动重置同样的种子，为什么在 spawn 下也会重复？如果省去重置，能凭四个值不同就确认独立吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 同一个 ss 执行 spawn(3) 后再 spawn(1)，最后一个孩子的位置是什么？怎样让任务换到另一个 worker 执行时仍抽到同一组数？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 子进程重新启动后，任务代码仍会把状态重置到同一个起点。省去重置后，观察到的不同值也无法证明独立，尤其还要考虑 fork 可能继承状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 最后一个位置是 (3,)。保存逻辑任务到子节点的映射，换进程时给它同一子节点，并保持抽样配置和顺序。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="_7">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-1</span>
+          <span class="chapter-card-title">从种子和状态开始；两代抽样接口；全局状态</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-3</span>
+          <span class="chapter-card-title">Generator 的抽样与洗牌接口</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

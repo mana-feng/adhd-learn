@@ -1,0 +1,1393 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-2 · detach：剪的是边，不是内存；想冻住一层，到底该用哪个 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="04-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-2 · detach：剪的是边，不是内存；想冻住一层，到底该用哪个</span>
+  <span class="prevnext"><a href="04-1.html" aria-label="上一页">←</a>
+  <a href="04-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 04-2</p>
+  <h1 id="page-title">04-2 · detach：剪的是边，不是内存；想冻住一层，到底该用哪个</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>detach 剪的是一个张量往回的那条边，但不拷贝数据：实测 b = a.detach(); b[0] = 99 之后 a 变成 [99.0, 2.0]，要能改的副本必须写 .detach().clone()。想冻住网络中间的一层，只有 requires_grad_(False) 是对的：它只关掉这一层参数上的梯度累积，梯度照样穿过这一层流回上游；detach 输入会冻错对象，no_grad 会把上游一起掐掉。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>写出一份能随便改的副本；看到「does not require grad and does not have a grad_fn」说出两种病因；按上游、中间、下游的梯度判断三种冻结写法的结果，为三种场景选对写法。</p>
+  <p class="prereq"><strong>先修：</strong>04-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. detach：剪的是边，不是内存</a><a href="#s2">2. 想冻住一层，到底该用哪个（最容易写反）</a><a href="#s3">回顾与衔接</a><a href="#_13">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>用 detach 输入来冻住一层。detach 断的是输入那条边，这层自己的 weight 和 bias 照样要梯度（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. detach：剪的是边，不是内存</h2>
+  <p>detach() 不拷贝数据。它返回的是同一块内存的另一个「说明书」 —— 这是 01 章那条「一块 storage + 一份说明书」的直接后果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>a = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>b = a.detach()</span>
+<span>b[</span><span class="mi">0</span><span>] = </span><span class="mi">99.0</span>
+<span class="nb">print</span><span>(</span><span class="s2">"改了 b 之后 a ="</span><span>, a.tolist())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"a.data_ptr() == b.data_ptr() ->"</span><span>, a.data_ptr() == b.data_ptr())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">改了 b 之后 a = [99.0, 2.0]
+a.data_ptr() == b.data_ptr() -&gt; True</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>改 b 把 a 改掉了，而 a 是个要梯度的参数。这是「我 detach 出来一份自己改改，应该不影响原件吧」的头号翻车现场 —— 它影响，而且是完全影响。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>要一份能随便改的副本，必须 .detach().clone()。（两个都要：detach 断图，clone 断内存。） 顺序上 detach().clone() 比 clone().detach() 略省一点（前者的 clone 不进图），实践中差别很小，但习惯写前者。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="polish-figure lesson-figure-display wb-fig"><img src="../assets/polish-pytorch-framework-figures/detach-storage.svg" width="288" height="665" loading="lazy" alt="设x需要梯度，y=x乘3。y的梯度可回到x；d=y.detach()无该梯度路径，但d与y共享存储。c=y.detach().clone()既切断该路径又复制存储。单独clone通常可微。"><figcaption>detach：断梯度，仍共享存储 — 实线箭头表示存储共享；文字中的 → 表示梯度回溯。detach 与 clone 解决不同问题；不要通过共享副本原地修改仍被反向传播需要的数值。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_5">断掉之后就回不去了</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.tensor([</span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>y = (x * </span><span class="mi">3</span><span>).detach()</span>
+<span class="k">try</span><span>:</span>
+<span>    y.sum().backward()</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"detach 之后 backward ->"</span><span>, e)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测输出：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>关键信息</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>detach 之后 backward -&gt; element 0 of tensors does not require grad and does not have a grad_fn</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这条报错要认得 —— 它的意思是「你让我从一个没有图的东西开始反向」。它有两个常见来源，报错原文完全一样，但病因不同：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">来源</th><th scope="col">现场</th><th scope="col">修法</th></tr></thead>
+  <tbody><tr><th scope="row">loss 上有 detach() / .item()</th><td>中间某一步为了「省显存」把图断了</td><td>去掉那个 detach</td></tr><tr><th scope="row">整个前向在 no_grad 里</th><td>验证区把训练的前向也包进去了</td><td>把需要求导的前向移出块并重算，只移动 backward() 不能补图</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>还有第三种更隐蔽的：输入和参数全都 requires_grad=False —— 比如你把整个模型都冻住了，那 loss 本来就没有图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 想冻住一层，到底该用哪个（最容易写反）</h2>
+  <p>先看单独一层的情况：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+
+<span>torch.manual_seed(</span><span class="mi">0</span><span>)</span>
+<span>inp = torch.randn(</span><span class="mi">1</span><span>, </span><span class="mi">4</span><span>)</span>
+
+<span>lin1 = nn.Linear(</span><span class="mi">4</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>lin1.requires_grad_(</span><span class="k">False</span><span>)                 </span><span class="c1"># 写法 A：把这一层的参数标成不要梯度</span>
+<span class="nb">print</span><span>(</span><span class="s2">"A  lin.requires_grad_(False)     out.requires_grad ="</span><span>, lin1(inp).requires_grad)</span>
+
+<span>lin2 = nn.Linear(</span><span class="mi">4</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>out2 = lin2(inp.detach())                  </span><span class="c1"># 写法 B：把【输入】断掉</span>
+<span class="nb">print</span><span>(</span><span class="s2">"B  lin(inp.detach())             out.requires_grad ="</span><span>, out2.requires_grad)</span>
+
+<span>lin3 = nn.Linear(</span><span class="mi">4</span><span>, </span><span class="mi">4</span><span>)</span>
+<span class="k">with</span><span> torch.no_grad():                      </span><span class="c1"># 写法 C：整段不建图</span>
+<span>    out3 = lin3(inp)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"C  with no_grad(): lin(inp)      out.requires_grad ="</span><span>, out3.requires_grad)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">A  lin.requires_grad_(False)     out.requires_grad = False
+B  lin(inp.detach())             out.requires_grad = True
+C  with no_grad(): lin(inp)      out.requires_grad = False</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>B 是那个「看起来最像断梯度、其实什么都没冻住」的写法：inp.detach() 断的是输入那条路，这一层自己的 weight 和 bias 照样要梯度，所以输出 requires_grad=True，反向一走照样更新它。你以为冻了主干，其实只是不让梯度往输入方向流。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_7">放进一个三层网络里，差别才完全显出来</h3>
+  <p>单层看不出 A 和 C 的区别（都是 False）。把「想冻的那层」夹在中间，三者立刻分道扬镳：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+
+
+<span class="k">def</span><span class="nf"> run</span><span>(tag, how):</span>
+<span>    torch.manual_seed(</span><span class="mi">0</span><span>)</span>
+<span>    up = nn.Linear(</span><span class="mi">4</span><span>, </span><span class="mi">4</span><span>)         </span><span class="c1"># 上游：要训</span>
+<span>    mid = nn.Linear(</span><span class="mi">4</span><span>, </span><span class="mi">4</span><span>)        </span><span class="c1"># 中间：想冻住的那一层</span>
+<span>    head = nn.Linear(</span><span class="mi">4</span><span>, </span><span class="mi">1</span><span>)       </span><span class="c1"># 下游：要训</span>
+<span>    h = up(torch.randn(</span><span class="mi">1</span><span>, </span><span class="mi">4</span><span>))</span>
+
+<span class="k">    if</span><span> how == </span><span class="s2">"A"</span><span>:</span>
+<span>        mid.requires_grad_(</span><span class="k">False</span><span>)</span>
+<span>        m = mid(h)</span>
+<span class="k">    elif</span><span> how == </span><span class="s2">"B"</span><span>:</span>
+<span>        m = mid(h.detach())</span>
+<span class="k">    else</span><span>:</span>
+<span class="k">        with</span><span> torch.no_grad():</span>
+<span>            m = mid(h)</span>
+
+<span>    head(m).sum().backward()</span>
+<span>    mark = </span><span class="k">lambda</span><span> layer: </span><span class="s2">"有梯度"</span><span class="k"> if</span><span> layer.weight.grad </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span class="k"> else</span><span class="s2"> "None "</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{tag</span><span class="k">:32s</span><span>}</span><span class="s2"> 上游=</span><span>{mark(up)}</span><span class="s2">  中间=</span><span>{mark(mid)}</span><span class="s2">  下游=</span><span>{mark(head)}</span><span class="s2">"</span><span>)</span>
+
+
+<span>run(</span><span class="s2">"A  mid.requires_grad_(False)"</span><span>, </span><span class="s2">"A"</span><span>)</span>
+<span>run(</span><span class="s2">"B  mid(h.detach())"</span><span>, </span><span class="s2">"B"</span><span>)</span>
+<span>run(</span><span class="s2">"C  with no_grad(): mid(h)"</span><span>, </span><span class="s2">"C"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">A  mid.requires_grad_(False)     上游=有梯度  中间=None   下游=有梯度
+B  mid(h.detach())               上游=None   中间=有梯度  下游=有梯度
+C  with no_grad(): mid(h)        上游=None   中间=None   下游=有梯度</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 251" role="img" aria-label="冻结中间参数，不等于截断上游的梯度" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 243 Q330 247 7 243 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q147.39 -4 289 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">冻结中间参数，不等于截断上游的梯度</text>
+<path d="M32 67 Q110.667 64 189.333 67 Q194.333 66 193.333 72 L193.333 95 Q194.333 101 188.333 100 Q110.667 103 33 100 Q27 101 28 95 L28 72 Q27 66 32 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">上游 up</text>
+<path d="M197.333 84 Q206.333 82 213.333 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 67 Q300 64 378.667 67 Q383.667 66 382.667 72 L382.667 95 Q383.667 101 377.667 100 Q300 103 222.333 100 Q216.333 101 217.333 95 L217.333 72 Q216.333 66 221.333 67 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">中间 mid</text>
+<path d="M386.667 84 Q395.667 82 402.667 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 67 Q489.333 64 568 67 Q573 66 572 72 L572 95 Q573 101 567 100 Q489.333 103 411.667 100 Q405.667 101 406.667 95 L406.667 72 Q405.667 66 410.667 67 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">下游 head</text>
+<path d="M32 120 Q112.667 117 193.333 120 Q198.333 119 197.333 125 L197.333 215 Q198.333 221 192.333 220 Q112.667 223 33 220 Q27 221 28 215 L28 125 Q27 119 32 120 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">冻结 mid 参数</text>
+<text x="38" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">up：有梯度</text>
+<text x="38" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">mid：无梯度</text>
+<text x="38" y="202" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">head：有梯度</text>
+<path d="M219.333 120 Q300 117 380.667 120 Q385.667 119 384.667 125 L384.667 215 Q385.667 221 379.667 220 Q300 223 220.333 220 Q214.333 221 215.333 215 L215.333 125 Q214.333 119 219.333 120 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="225.333" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">detach 中间输入</text>
+<text x="225.333" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">up：无梯度</text>
+<text x="225.333" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">mid：有梯度</text>
+<text x="225.333" y="202" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">head：有梯度</text>
+<path d="M406.667 120 Q487.333 117 568 120 Q573 119 572 125 L572 215 Q573 221 567 220 Q487.333 223 407.667 220 Q401.667 221 402.667 215 L402.667 125 Q401.667 119 406.667 120 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="412.667" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">不记录中间运算</text>
+<text x="412.667" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">up：无梯度</text>
+<text x="412.667" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">mid：无梯度</text>
+<text x="412.667" y="202" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">head：有梯度</text>
+</g>
+</svg>
+<figcaption>中间层不累积参数梯度，不等于不向上游传梯度；看 A、B、C 各自切断的位置。依据：<a href="https://docs.pytorch.org/docs/stable/notes/autograd.html#setting-requires-grad" target="_blank" rel="noopener">Autograd mechanics：设置 requires_grad</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>本实验用的是没有旧梯度的新层。真实训练中途冻结时，还要清掉已有的 <code>.grad</code> 并检查优化器管理的参数；移除这一层可避免被旧梯度或优化器状态继续更新。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_8">那么实践里该怎么写</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">场景</th><th scope="col">用哪个</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">冻主干、只训新头（主干在最前面）</th><td>A 或 C</td><td>若主干的输入和参数都不求导，A 已可避免为主干建图；C 直接禁止这段代码建图。若输入或更早的层需要梯度，就不能用 C。</td></tr><tr><th scope="row">冻网络中间的一段（前后都要训）</th><td>只能用 A</td><td>C 会把上游一起掐掉，B 冻错对象</td></tr><tr><th scope="row">只想让梯度不往某个输入回传（不是冻参数）</th><td>B（detach 输入）</td><td>这才是 detach 的正确用途 —— 04-3 第 1 节的目标网络和累加 loss 都是这一类</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>训练中途冻结时，先把这一层已有的 <code>.grad</code> 清成 None；若明确不让优化器管理它，再调整优化器的参数组。只训新头的微调可以一开始就把新头参数交给优化器。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>写法 A 冻的只是「参数的梯度」，不是「这一层的全部行为」 —— 04-3 第 3 节讲它漏了什么。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>detach 剪的是「这一个张量往回的那条边」。它不拷贝数据——改 detach 出来的张量会直接改到原张量，要能改的副本必须写 .detach().clone()。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>冻中间层但还要训练上游，应该关掉中间层参数的梯度，而不是在层前剪断输入或关闭整段建图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>01 · 张量到底是什么｜为什么：</strong>第 1 节「detach 改副本会改原件」的根源在那一章：一块 storage + 一份说明书，detach 换的只是说明书</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 11 · 训练调试手册｜为什么：「梯度断流四来源」第一条就是 .detach() / .data —— 本页第 1 节第二段那条报错就是它在现场的样子</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>05 · nn.Module 内部｜为什么：第 2 节写法 A 靠 requires_grad_(False) 一次走遍所有参数 —— parameters() 到底是怎么把它们找齐的，在那一章</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 17 · 实战项目｜为什么：它「方案 B：冻结主干」用的正是本页第 2 节写法 A，优化器只收 fc 的参数；它那条「冻结时忘了 bn.eval()」的机制在 04-3 第 3 节</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>04-3 讲日常最常撞的两处、inference_mode、三个开关都断不了的 BN 统计量，以及反查表。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_13">✅ 检查点</h2>
+  <p>1. b = a.detach(); b[0] = 99 之后 a 是什么？要一份能随便改的副本该怎么写？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 想冻住网络中间的一层，A（requires_grad_(False)）/ B（detach 输入）/ C（no_grad）三种写法，上游、中间、下游的梯度分别是什么？为什么只有一种是对的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. a 变成 [99.0, 2.0] —— 实测 a.data_ptr() == b.data_ptr() 是 True，detach 不拷贝数据，只换说明书。要能随便改的副本必须写 .detach().clone()（detach 断图、clone 断内存，两个都要）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. A 上游有、中间无、下游有；B 上游无、中间有、下游有；C 上游无、中间无、下游有。只有 A 关了中间参数梯度却保留回上游的路。若主干在最前、输入和主干参数都不求导，A 本身也无需为这部分建图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-1</span>
+          <span class="chapter-card-title">requires_grad 与 no_grad：一个属性，一个开关</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-3</span>
+          <span class="chapter-card-title">日常最常撞的两处；inference_mode；三个都断不了的那件事；反查表</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

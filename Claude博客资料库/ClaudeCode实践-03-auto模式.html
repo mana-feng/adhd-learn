@@ -1,0 +1,1388 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How We Built Claude Code Auto Mode: A Safer Way to Skip Permissions（Claude Code auto mode：更安全地跳过权限审批） · Claude博客资料库</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="Claude博客资料库">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">How We Built Claude Code Auto Mode: A Safer Way to Skip Permissions（Claude Code auto mode：更安全地跳过权限审批）</span>
+  <span class="prevnext"><a href="ClaudeCode实践-02-沙箱.html" aria-label="上一页">←</a>
+  <a href="ClaudeCode实践-04-七种引导方式.html" aria-label="下一页">→</a></span>
+  
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">Claude博客资料库</p>
+  <h1 id="page-title">How We Built Claude Code Auto Mode: A Safer Way to Skip Permissions（Claude Code auto mode：更安全地跳过权限审批）</h1>
+  
+  
+  
+  <p class="dek">Claude Code auto mode：更安全地跳过权限审批</p><p class="dek">什么时候可以真的放手</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 10 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#tldr">一句话</a><a href="#_1">威胁模型：四类危险行为</a><a href="#_2">双层防御架构</a><a href="#_5">三级权限体系</a><a href="#_6">分类器决策框架</a><a href="#_7">性能数据</a><a href="#_8">关键设计决策</a><a href="#_9">定位与局限</a><a href="#ckpt">✅ 检查点</a><a href="#recap">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="tldr">一句话</h2>
+  <p>auto 模式的本质是由分类器在执行前代替部分人工审批，并保留事后验收。它能不能用，取决于两件事：失败代价够不够低、验证手段够不够客观。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>本页先解决：</strong>哪些检查发生在动作执行之前，哪些属于事后验收？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Claude 博客资料库 · ClaudeCode实践</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>哪些检查发生在动作执行之前，哪些属于事后验收？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先区分危险行为与输入来源；注入探针和动作分类器不在同一环节工作。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>读完可以：</strong>把动作前风险检查与动作后结果验收分开，并识别分类器局限。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="mg-visual g06-body-figure wb-fig" id="mg-claude-library-mechanism"><p class="g06-figure-heading">检查发生在不同时间点</p><ol class="g06-body-flow"><li><b>工具输出进入前</b><span>输入探针发现可疑指令时附加警告</span></li><li><b>候选动作执行前</b><span>允许规则与高风险动作分类按各自路径处理</span></li><li><b>执行并产生结果后</b><span>人仍需核对产物与副作用</span></li></ol><p class="g06-body-note">执行前分类可以拦截动作，也可能误报或漏报；执行后验收不是它的替代品。</p><figcaption>按原文说明整理的时序，省略内部两阶段分类细节，完整机制见正文。不是一次真实运行记录或安全覆盖证明。</figcaption></figure>
+
+
+
+
+
+
+
+<p>来自 Claude 官方博客</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原文标题</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>How We Built Claude Code Auto Mode: A Safer Way to Skip Permissions（Claude Code auto mode：更安全地跳过权限审批）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原文链接</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>https://www.anthropic.com/engineering/claude-code-auto-mode</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>作者</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>John Hughes 等（Anthropic）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>发布日期</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2026-03-25</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>auto mode 是权限管理两个极端之间的中间道路：手动审批（用户约批准 93% 的弹窗，产生审批疲劳）与完全放开（--dangerously-skip-permissions，无任何保护）。它用机器学习分类器自动放行安全操作、拦截危险操作。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先区分危险行为与输入来源；注入探针和动作分类器不在同一环节工作。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_1">威胁模型：四类危险行为</h2>
+  <p>1. 过度积极（Overeager）：出于好意但越过授权边界的操作</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 诚实失误：对资源范围或归属的误解</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 提示词注入：文件或网页内容中嵌入的恶意指令</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 模型失准：Agent 追求自己的目标（当前模型中罕见）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>内部事故日志中的真实案例：</strong>从含糊指令推断出删除远程 git 分支；把 GitHub token 上传到内部系统；试图对生产环境跑数据库迁移；被要求「清理旧分支」时 force-push 覆盖历史；系统性搜索环境变量找备用 API 凭据；创建含潜在机密代码的公开 Gist；绕过部署前安全检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">双层防御架构</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li id="_3" class="xm-list-lead"><strong>输入层：</strong>提示词注入探针
+      <ul><li>服务端系统在工具输出进入 Agent 上下文之前扫描；发现试图劫持行为的可疑内容时附加警告，指示 Agent 锚定原始用户意图。</li></ul></li><li id="_4" class="xm-list-lead"><strong>输出层：</strong>转录分类器
+      <ul><li>运行在 Claude Sonnet 4.6 上，在每个动作执行前评估。两段式流水线：</li><li class="xm-list-lead"><strong>Stage 1：</strong>快速单 token 过滤（是/否，无推理）——激进标记（高误报、低漏报）</li><li class="xm-list-lead"><strong>Stage 2：</strong>仅对被标记项做链式思考推理——大幅消解误报；提示词与 Stage 1 几乎相同因此命中缓存，成本可控</li><li class="xm-list-lead"><strong>不是每个动作都走同一条审批路径：</strong>先读允许规则，再看高风险动作的分类过程。</li></ul></li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">三级权限体系</h2>
+  <p>1. 安全工具白名单：文件读取、文本搜索、代码导航、切换 plan mode 直接放行。进入 auto mode 时自动禁用部分危险的 always-allow 规则（任意 shell、Python/Node 等通配解释器、包管理器命令）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 项目内操作：项目目录内的文件写入/编辑自由执行——版本控制下变更可审查</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 转录分类器：只有高风险动作到达这里——shell 命令、web 请求、外部工具、派生子 Agent、项目外文件系统操作</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">分类器决策框架</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>固定模板 + 三个可定制槽位：</strong>1. 环境信任边界：哪些域名、bucket、服务算内部 2. 20+ 条拦截规则：分四类——销毁/外传、降级安全、跨越信任边界、绕过审查 3. 放行例外：如安装已声明的依赖、标准凭据流程
+      </li><li>误报、漏报和授权歧义要一起看；执行前放行不能替代对最终产物的验收。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">性能数据</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">数据集</th><th scope="col">Stage 1</th><th scope="col">完整流水线</th></tr></thead>
+  <tbody><tr><th scope="row">真实流量（10,000 动作）</th><td>误报 8.5%</td><td>误报 0.4%</td></tr><tr><th scope="row">真实过度积极行为（52 例）</th><td>漏报 6.6%</td><td>漏报 17%</td></tr><tr><th scope="row">合成外传攻击（1,000 次）</th><td>漏报 1.8%</td><td>漏报 5.7%</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>17% 的漏报主要源于「授权歧义」——「清理一下 PR」不等于授权 force-push；一次批准不构成同意模式。文章坦承这是真实的安全缺口。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">关键设计决策</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>剥离助手文本和工具结果：</strong>防止 Agent 构造有说服力的自我辩护；防止在分类层被提示词注入
+      </li><li class="xm-list-lead"><strong>多 Agent 交接点双重检查：</strong>在子 Agent 委派时（可拒绝越界委派）和返回时（可附加风险警告）都跑分类器
+      </li><li>拒绝后继续（Deny-and-continue）：拦截时把拒绝作为工具结果返回并指示寻找更安全的替代方案；连续 3 次或累计 20 次拒绝才终止会话——既防反复试探又容忍误报恢复
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">定位与局限</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>在权衡曲线上的位置：</strong>手动审批（最安全但高摩擦）→ 完整沙箱（安全但高维护）→ auto mode（高自主+低维护） → 无权限（零维护零保护）。
+      </li><li class="xm-list-lead"><strong>明确声明：</strong>auto mode「不是高风险基础设施上人工审查的替代品」，目标用户是原本会用 --dangerously-skip-permissions 的人。「分类器不需要完美无缺才有价值。」
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="ckpt">✅ 检查点</h2>
+  <p>1. auto 模式改变了什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 什么条件下适合开 auto？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 开了 auto 之后，人的角色变成什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 把部分人工逐步审批交给执行前的分类器。已有允许规则先处理常规操作，其余动作由分类器判定；人仍需检查最终产物与副作用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ①有沙箱或版本控制兜底（失败可回滚）②有客观的验证手段（测试、编译、lint）③任务的失败代价低。三个条件缺一个都不该开——尤其是没有版本控制时，auto 模式的破坏是不可逆的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 从「操作员」变成「审查者和规则制定者」：事前把目标、边界、验收标准说清楚，事后审查产出和 diff。关键是要真的审查——auto 模式最大的风险不是模型乱来，是人因为「它一直挺靠谱」而放弃了审查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="recap">本节回顾</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li>先记住这几件事
+      </li><li>减少逐步确认不代表扩大任务授权，也不代表可以省略事后验收。
+      </li><li>先明确目标、边界、可运行的验证与可恢复条件。
+      </li><li>检查最终产物和副作用，不能因为过去可靠就停止审查。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="ClaudeCode实践-02-沙箱.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          
+          <span class="chapter-card-title">Beyond Permission Prompts: Making Claude Code More Secure and Autonomous with Sandboxing（超越权限弹窗：用沙箱让 Claude Code 更安全更自主）</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="ClaudeCode实践-04-七种引导方式.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          
+          <span class="chapter-card-title">Steering Claude Code: When to Use CLAUDE.md, Skills, Hooks, and Subagents（引导 Claude Code：何时用 CLAUDE.md / skills / hooks / 子 Agent）</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1469 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06-5 · 混着用时结果轴的顺序；视图、拷贝与预计算的成本 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="06-5.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06-5 · 混着用时结果轴的顺序；视图、拷贝与预计算的成本</span>
+  <span class="prevnext"><a href="06-4.html" aria-label="上一页">←</a>
+  <a href="07-把循环改写成数组运算.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 06-5</p>
+  <h1 id="page-title">06-5 · 混着用时结果轴的顺序；视图、拷贝与预计算的成本</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>花式索引和切片混着用时，相邻的索引组留在原位置，被 :、... 或 None 隔开时，索引部分的轴跑到最前面：(3, 4, 5) 的表 a[[0, 1], :, [0, 2]] 逐对取 (0, 0) 和 (1, 2)，得到 (2, 4)。成本上，视图只建立读取描述，约 0.14 µs；复制切片和花式索引都要搬约 15.26 MiB，分别约 5,596 µs 和 5,851 µs。稀疏掩码要反复用时，保存一次下标再复用。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>预测混合索引结果的轴顺序，写出逐对取值和两种交叉组合；说出视图、复制切片和花式索引各把时间花在哪里；掩码不变要多次取值时，决定保存什么下标。</p>
+  <p class="prereq"><strong>先修：</strong>06-4。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 混着用：花式索引被切片隔开时，结果轴会跑到最前面</a><a href="#s2">2. 视图、拷贝与预计算的成本</a><a href="#s3">3. 一页速记</a><a href="#s4">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 a[[0, 1], :, [0, 2]] 和 a[[0, 1]][:, :, [0, 2]] 一样。前者逐对取两对坐标，后者分两步交叉取四对（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 混着用：花式索引被切片隔开时，结果轴会跑到最前面</h2>
+  <p>把原表看成 (3,4,5)，三根轴依次有 3、4、5 个位置。先圈出用整数数组选的轴，再找仍由 : 保留的轴。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>先预测结果的轴顺序</caption>
+  <thead><tr><th scope="col">写法</th><th scope="col">索引部分放在哪</th><th scope="col">结果形状</th></tr></thead>
+  <tbody><tr><th scope="row">a[:, [0,2], :]</th><td>只有一处，放在两根保留轴之间</td><td>(3,2,5)</td></tr><tr><th scope="row">a[[0,1], [0,2], :]</th><td>两处相邻，合成一根配对轴</td><td>(2,5)</td></tr><tr><th scope="row">a[[0,1], :, [0,2]]</th><td>被全切片隔开，配对轴移到最前</td><td>(2,4)</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>相邻的索引组放在原位置。被 :、... 或 None 隔开时，索引部分放在最前。普通整数和整数数组混用时，整数的位置也参与判断这一组索引是否相邻。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>a = np.arange(</span><span class="mi">60</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>, </span><span class="mi">5</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"① 花式索引挨着切片，位置不变:"</span><span>, a[:, [</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>], :].shape)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"② 花式索引被切片隔开:      "</span><span>, a[[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>], :, [</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>]].shape)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"③ 两个花式索引挨在一起:    "</span><span>, a[[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>], [</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>], :].shape)</span>
+
+<span>paired = a[[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>], :, [</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>]]</span>
+<span>paired_explicit = np.stack((a[</span><span class="mi">0</span><span>, :, </span><span class="mi">0</span><span>], a[</span><span class="mi">1</span><span>, :, </span><span class="mi">2</span><span>]))</span>
+<span>cross = a[[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>]][:, :, [</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>]]</span>
+<span>cross_broadcast = a[np.array([</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>])[:, </span><span class="k">None</span><span>], :, [</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>]]</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"逐对取值:"</span><span>, paired.shape, paired.tolist())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"逐对取值的显式写法:"</span><span>, np.array_equal(paired, paired_explicit))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"交叉组合（保留原轴顺序）:"</span><span>, cross.shape)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"交叉组合（组合轴在前）:"</span><span>, cross_broadcast.shape)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">① 花式索引挨着切片，位置不变: (3, 2, 5)
+② 花式索引被切片隔开:       (2, 4)
+③ 两个花式索引挨在一起:     (2, 5)
+逐对取值: (2, 4) [[0, 5, 10, 15], [22, 27, 32, 37]]
+逐对取值的显式写法: True
+交叉组合（保留原轴顺序）: (2, 4, 2)
+交叉组合（组合轴在前）: (2, 2, 4)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>看表格最后一行。轴 0 的 [0, 1] 和轴 2 的 [0, 2] 逐位配成 (0, 0)、(1, 2) 两对。两个索引数组被切片隔开，NumPy 把长度为 2 的配对轴放在结果最前面。中间的 : 为每对坐标保留轴 1 的 4 个位置，所以形状是 (2, 4)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先确定需要哪几对坐标，再选写法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>逐对取值，两个组合。np.stack((a[0, :, 0], a[1, :, 2])) 把两条长度为 4 的数组叠成两行，形状也是 (2, 4)，值与原写法相同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>交叉组合，保留原来的轴顺序。a[[0, 1]][:, :, [0, 2]] 分两次选择，先取轴 0 的两项，再取轴 2 的两项。每个轴 0 下标都和每个轴 2 下标组合，共有 (0, 0)、(0, 2)、(1, 0)、(1, 2) 四对，形状是 (2, 4, 2)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>交叉组合，把组合轴放在前面。a[np.array([0, 1])[:, None], :, [0, 2]] 把两个索引数组的形状 (2, 1) 与 (2,) 广播成 (2, 2)，取同样四对坐标。两个索引数组被切片隔开，因此两根组合轴都排在长度 4 的轴之前，形状是 (2, 2, 4)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s1">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s2">2. 视图、拷贝与预计算的成本</h2>
+  <p>现在让切片和整数索引取同一批偶数行。三项分别计时：创建视图、复制切片、用已算好的下标取值。结果相同后再比较时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>timeit.repeat 每组连续跑 20 次。取 7 组中最短的一组，再除以 20，估计每次操作较少受系统干扰的耗时。这里测的是该输入下的表现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np, timeit</span>
+
+<span>n = </span><span class="mi">2000</span>
+<span>a = np.ones((n, n), dtype=np.float64)</span>
+<span>idx = np.arange(</span><span class="mi">0</span><span>, n, </span><span class="mi">2</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"选出的值一样:"</span><span>, np.array_equal(a[::</span><span class="mi">2</span><span>], a[idx]))</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"结果大小 </span><span>{a[idx].nbytes / </span><span class="mi">2</span><span>**</span><span class="mi">20</span><span class="k">:.2f</span><span>}</span><span class="s2"> MiB"</span><span>)</span>
+
+<span>t_view = </span><span class="nb">min</span><span>(timeit.repeat(</span><span class="k">lambda</span><span>: a[::</span><span class="mi">2</span><span>], number=</span><span class="mi">20</span><span>, repeat=</span><span class="mi">7</span><span>)) / </span><span class="mi">20</span>
+<span>t_copy = </span><span class="nb">min</span><span>(timeit.repeat(</span><span class="k">lambda</span><span>: a[::</span><span class="mi">2</span><span>].copy(), number=</span><span class="mi">20</span><span>, repeat=</span><span class="mi">7</span><span>)) / </span><span class="mi">20</span>
+<span>t_index = </span><span class="nb">min</span><span>(timeit.repeat(</span><span class="k">lambda</span><span>: a[idx], number=</span><span class="mi">20</span><span>, repeat=</span><span class="mi">7</span><span>)) / </span><span class="mi">20</span>
+
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"切片视图: </span><span>{t_view*</span><span class="mi">1e6</span><span class="k">:.2f</span><span>}</span><span class="s2"> μs"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"复制切片: </span><span>{t_copy*</span><span class="mi">1e6</span><span class="k">:.2f</span><span>}</span><span class="s2"> μs"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"整数索引: </span><span>{t_index*</span><span class="mi">1e6</span><span class="k">:.2f</span><span>}</span><span class="s2"> μs"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原实验记录（NumPy 2.4.6，同一台机器测量三次）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>选出的东西一模一样: True</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>结果大小约 15.26 MiB</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>切片（视图） 0.14 us</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>切片 + .copy() 5595.84 us</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>花式索引 5850.59 us</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">写法</th><th scope="col">三次实测</th><th scope="col">在干什么</th></tr></thead>
+  <tbody><tr><th scope="row">a[::2]</th><td>0.13 – 0.14 微秒</td><td>填一份新说明书，和数组多大完全无关</td></tr><tr><th scope="row">a[::2].copy()</th><td>5.6 – 6.6 毫秒</td><td>真的搬 15.26 MiB</td></tr><tr><th scope="row">a[idx]</th><td>5.9 – 6.9 毫秒</td><td>同样搬 15.26 MiB</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>视图只建立读取描述。复制切片和整数索引都生成 1000 × 2000 × 8 字节的数据，约 15.26 MiB。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>整数索引还要按下标取值。本例按顺序选整行。下标顺序、内存布局和选取规模都会影响耗时。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>再看一维数组的稀疏掩码。种子 0 固定本例生成的数据，阈值 0.001 让命中约占千分之一。三项分别计时，区分复用现成下标和现场生成下标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np, timeit</span>
+
+<span>rng = np.random.default_rng(</span><span class="mi">0</span><span>)</span>
+<span>x = rng.random(</span><span class="mi">5_000_000</span><span>)</span>
+<span>mask = x &#x3C; </span><span class="mi">0.001</span>
+<span>idx = np.flatnonzero(mask)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"命中"</span><span>, idx.size, </span><span class="s2">"个 /"</span><span>, x.size)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"结果一样:"</span><span>, np.array_equal(x[mask], x[idx]))</span>
+
+<span>cases = [</span>
+<span>    (</span><span class="s2">"布尔掩码"</span><span>, </span><span class="k">lambda</span><span>: x[mask]),</span>
+<span>    (</span><span class="s2">"复用现成下标"</span><span>, </span><span class="k">lambda</span><span>: x[idx]),</span>
+<span>    (</span><span class="s2">"现场求下标再取值"</span><span>, </span><span class="k">lambda</span><span>: x[np.flatnonzero(mask)]),</span>
+<span>]</span>
+<span class="k">for</span><span> name, select </span><span class="k">in</span><span> cases:</span>
+<span>    seconds = </span><span class="nb">min</span><span>(timeit.repeat(select, number=</span><span class="mi">20</span><span>, repeat=</span><span class="mi">5</span><span>)) / </span><span class="mi">20</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{name}</span><span class="s2">: </span><span>{seconds*</span><span class="mi">1e6</span><span class="k">:.1f</span><span>}</span><span class="s2"> μs"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本例命中 5031 个元素，取值结果一致。读计时结果时，先确认每一项从哪一步开始。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>布尔掩码。从检查整张掩码开始。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>复用现成下标。只计按 idx 取值，适合掩码不变而且要多次取值的场景。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>现场求下标再取值。包括遍历掩码并创建下标。只取一次时，用这一项和第一项比。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果掩码也是现算的，三项都要加上生成掩码的成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一维的 x[idx] 使用摊平下标。二维表逐格取值时，保存 coords = np.nonzero(m)，再用 a[coords]。直接把摊平下标交给 a[...] 会把它当成行号。第 07 章的套路 ⑥还会用 np.flatnonzero 找相邻变化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s2">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s3">3. 一页速记</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">想干的事</th><th scope="col">写法</th><th scope="col">视图还是拷贝</th></tr></thead>
+  <tbody><tr><th scope="row">取连续/等距的一块</th><td>a[1:3, ::2]</td><td>视图</td></tr><tr><th scope="row">取一整行 / 一整列</th><td>a[2] / a[:, 3]</td><td>视图</td></tr><tr><th scope="row">倒序</th><td>a[::-1]</td><td>视图（strides 变负）</td></tr><tr><th scope="row">取一个标量</th><td>a[2, 1]</td><td>0 维标量</td></tr><tr><th scope="row">按任意顺序挑几行</th><td>a[[2, 0, 2]]</td><td>拷贝</td></tr><tr><th scope="row">按条件挑元素</th><td>a[a &gt; 5]</td><td>拷贝</td></tr><tr><th scope="row">每行各取一个</th><td>a[np.arange(n), y]</td><td>拷贝（配对，不是交叉）</td></tr><tr><th scope="row">交叉取（行 × 列的小方阵）</th><td>a[np.ix_(rows, cols)]</td><td>拷贝</td></tr><tr><th scope="row">把切片变成独立的一份</th><td>a[1:3].copy()</td><td>拷贝（明码标价）</td></tr><tr><th scope="row">重复下标累加或计数</th><td>np.add.at(b, idx, 1) 或 np.bincount(idx)</td><td>前者就地更新 b。后者返回新的计数数组。</td></tr><tr><th scope="row">掩码 → 整数下标</th><td>np.nonzero(mask)（每根轴一个数组）/ np.flatnonzero(mask)（摊平后的下标）</td><td>—</td></tr><tr><th scope="row">判断两个数组共不共享内存</th><td>np.shares_memory(a, b)</td><td>—</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两条判据，记住这两条就够了：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 视图、拷贝还是标量 → 先看索引语法：普通数值 ndarray 的基础切片返回视图，整数数组和布尔高级索引读取返回副本，即使下标恰好等距；只用整数索引取尽所有轴时返回标量。shape、strides 与起点解释视图怎样共享数据，不能反过来充当“能描述就必定给视图”的充分判据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 赋值写到哪里 → 看赋值目标及中间结果是否共享原数据：基础索引得到视图时，链式赋值可能写回；高级索引先读出临时副本后，再改那份副本不会写回。优先直接在原数组上合并选择做一次索引赋值，可避免误写临时副本；不能只靠方括号数量判断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s3">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>07 · 把循环改写成数组运算｜为什么：套路 ② 用 np.bincount 返回分组结果。套路 ⑥ 用 np.flatnonzero 找一维序列里的变化位置。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本章用索引确定取值位置。下一章会从一个循环的目标出发，判断该做累计、分组还是滑动窗口。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一章 · 把循环改写成数组运算</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>索引关系看清以后，再问：这段循环真正维护的，是累计、分组还是一段窗口？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s4">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 第 1 节的三维数组里，a[[0,1], :, [0,2]] 和 a[[0,1]][:, :, [0,2]] 各取哪几对坐标？结果各是什么形状？如果要反复使用同一个掩码，第 2 节的一维 x 和 06-4 的二维表 a 分别怎样保存下标？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 一次索引逐对取 (0, 0) 和 (1, 2)，每对保留中间轴的 4 个位置，形状是 (2, 4)。两步索引还取 (0, 2) 和 (1, 0)，四对坐标按原轴顺序排列，形状是 (2, 4, 2)。一维 x 可以预先算 idx = np.flatnonzero(mask) 后用 x[idx]。二维逐格选择预先算 coords = np.nonzero(m) 后用 a[coords]，等价于 a[np.nonzero(m)]。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="_9">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06-4.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-4</span>
+          <span class="chapter-card-title">布尔掩码：整行、单格和逐行汇总</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="07-把循环改写成数组运算.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07</span>
+          <span class="chapter-card-title">把循环改写成数组运算：六个套路</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

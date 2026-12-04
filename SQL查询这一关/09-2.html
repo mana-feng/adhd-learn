@@ -1,0 +1,853 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-2 · 连接顺序：同一对表，谁在外层差十倍 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="09-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-2 · 连接顺序：同一对表，谁在外层差十倍</span>
+  <span class="prevnext"><a href="09-1.html" aria-label="上一页">←</a>
+  <a href="09-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 09-2</p>
+  <h1 id="page-title">09-2 · 连接顺序：同一对表，谁在外层差十倍</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>连接最基础的算法是嵌套循环，代价约等于外层行数乘内层每次查找的代价。2000 用户、20 万事件的实测里，没索引时大表在外层反而快约 5 倍（0.0440 s 对 0.2380 s），建完索引后最优顺序反过来，快约 7 倍（0.0019 s 对 0.0140 s）；交给优化器，它选对了。计划里出现 AUTOMATIC INDEX，是数据库在说这里缺一个索引，临时索引每次查询都要重建。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>用嵌套循环估算连接代价，说出有没有索引时最优顺序为什么相反；说出 AUTOMATIC COVERING INDEX 是什么意思、该怎么办；说出为什么先看计划、再考虑手工调顺序。</p>
+  <p class="prereq"><strong>先修：</strong>09-1；02 JOIN 的几种语义。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 3 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 连接顺序：同一对表，谁在外层差十倍</a><a href="#s2">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>凭直觉手工固定连接顺序。有没有索引会让最优顺序反过来，应先看计划再考虑改写（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 连接顺序：同一对表，谁在外层差十倍</h2>
+  <p>02 章讲了 JOIN 的语义，欠着代价。代价的核心只有一句话：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>最基础的连接算法是「嵌套循环」：</strong>外层表每出一行，就拿连接键去内层表找一次。总代价 ≈ 外层的行数 × 内层每次查找的代价。于是「谁在外层」和「内层能不能用索引」这两件事，直接决定快慢。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2000 个用户、20 万条事件，SQLite 里 CROSS JOIN 的作用就是禁止优化器重排顺序，正好拿来手工指定谁在外层：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3, random, time</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE users  (id INTEGER PRIMARY KEY, city TEXT)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE events (id INTEGER PRIMARY KEY, user_id INTEGER, amount REAL)"</span><span>)</span>
+<span>random.seed(</span><span class="mi">7</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO users VALUES (?,?)"</span><span>,</span>
+<span>               [(i, random.choice(</span><span class="s2">"ABCDE"</span><span>)) </span><span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1</span><span>, </span><span class="mi">2001</span><span>)])</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO events VALUES (?,?,?)"</span><span>,</span>
+<span>               [(i, random.randint(</span><span class="mi">1</span><span>, </span><span class="mi">2000</span><span>), random.random() * </span><span class="mi">100</span><span>)</span>
+<span class="k">                for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1</span><span>, </span><span class="mi">200001</span><span>)])</span>
+<span>db.commit()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"users 2000 行，events 200000 行"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> run</span><span>(label, sql):</span>
+<span>    p = [r[</span><span class="mi">3</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"EXPLAIN QUERY PLAN "</span><span> + sql)]</span>
+<span>    db.execute(sql).fetchall()                      </span><span class="c1"># 预热</span>
+<span>    t = time.perf_counter()</span>
+<span class="k">    for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">5</span><span>):</span>
+<span>        db.execute(sql).fetchall()</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"%-14s %7.4f s"</span><span> % (label, (time.perf_counter() - t) / </span><span class="mi">5</span><span>))</span>
+<span class="k">    for</span><span> line </span><span class="k">in</span><span> p:</span>
+<span class="nb">        print</span><span>(</span><span class="s2">"               "</span><span>, line)</span>
+
+
+<span class="c1"># ⭐ SQLite 里 CROSS JOIN 的作用就是【禁止优化器重排顺序】，用它来手工指定谁在外层</span>
+<span>A = </span><span class="s2">"SELECT COUNT(*) FROM users u CROSS JOIN events e ON e.user_id=u.id WHERE u.city='A'"</span>
+<span>B = </span><span class="s2">"SELECT COUNT(*) FROM events e CROSS JOIN users u ON u.id=e.user_id WHERE u.city='A'"</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n===== 没有任何索引 ====="</span><span>)</span>
+<span>run(</span><span class="s2">"users 在外层"</span><span>, A)</span>
+<span>run(</span><span class="s2">"events 在外层"</span><span>, B)</span>
+
+<span>db.execute(</span><span class="s2">"CREATE INDEX ix_ev_user ON events(user_id)"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"\n===== 给 events(user_id) 建了索引之后 ====="</span><span>)</span>
+<span>run(</span><span class="s2">"users 在外层"</span><span>, A)</span>
+<span>run(</span><span class="s2">"events 在外层"</span><span>, B)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n===== 换成普通 JOIN，让优化器自己选 ====="</span><span>)</span>
+<span>run(</span><span class="s2">"优化器自选"</span><span>, </span><span class="s2">"SELECT COUNT(*) FROM users u JOIN events e ON e.user_id=u.id WHERE u.city='A'"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">users 2000 行，events 200000 行
+
+===== 没有任何索引 =====
+users 在外层       0.2380 s
+                SCAN u
+                BLOOM FILTER ON e (user_id=?)
+                SEARCH e USING AUTOMATIC COVERING INDEX (user_id=?)
+events 在外层      0.0440 s
+                SCAN e
+                SEARCH u USING INTEGER PRIMARY KEY (rowid=?)
+
+===== 给 events(user_id) 建了索引之后 =====
+users 在外层       0.0019 s
+                SCAN u
+                SEARCH e USING COVERING INDEX ix_ev_user (user_id=?)
+events 在外层      0.0140 s
+                SCAN e USING COVERING INDEX ix_ev_user
+                SEARCH u USING INTEGER PRIMARY KEY (rowid=?)
+
+===== 换成普通 JOIN，让优化器自己选 =====
+优化器自选           0.0019 s
+                SCAN u
+                SEARCH e USING COVERING INDEX ix_ev_user (user_id=?)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>绝对耗时随机器和当时的机器负载变（本机复跑四次，第一格在 0.2380 ~ 0.4739 秒之间跳）。但四次跑出来的计划一字不差，下面这三条关系也每次都一样 —— 它们是结构性的，不是噪声。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>① 没索引时，大表在外层反而快（0.0440 s vs 0.2380 s，约 5 倍）。users 在外层时，内层的 events 没有可用索引，数据库只好现造一个—— 计划里那句 SEARCH e USING AUTOMATIC COVERING INDEX 就是它在说：「这儿缺一个索引，我先临时建一个用用。」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>看到 AUTOMATIC 就该去 AI 全栈 06 补一个真索引 —— 临时索引每次查询都要重建一遍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>（旁边那句 BLOOM FILTER 是 SQLite 3.38+ 的优化：先用一个便宜的过滤器挡掉大部分注定连不上的行。）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol start="2" class="xm-steps"><li>② 建完索引之后，最优顺序反了过来（0.0019 s vs 0.0140 s，约 7 倍，方向和上一条相反）。现在 users 在外层才是对的：先用 city='A' 把外层缩到约 400 行，每行拿索引去 events 精准定位。同一对表、同一个问题，最优连接顺序会因为「有没有索引」而反转 —— 这就是不要手工钉死连接顺序的理由。
+      </li><li>③ 交给优化器，它选对了。把 CROSS JOIN 换回普通 JOIN，它给出的计划和手工最优那条一字不差（SCAN u + SEARCH e USING COVERING INDEX）。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>实践判据：</strong>先看计划、再考虑改写，而不是先改写。手工调顺序（CROSS JOIN、MySQL 的 STRAIGHT_JOIN、各种 hint）是最后一招—— 它把「今天的数据分布」和「今天的索引」焊进了 SQL 里，而这两样都会变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>连接算法要按引擎与版本看：SQLite 的连接计划由嵌套扫描组成；PostgreSQL 18 的规划器可考虑 Nested Loop、Hash Join、Merge Join；MySQL 8.4 有嵌套循环与适用条件下的 Hash Join，不能把 PostgreSQL 的 Merge Join 清单照搬过去。Hash 的构建/探测与内存、Merge 的排序/已有顺序、循环的内层索引与重复次数都是不同成本项；没有一种对所有表规模和谓词必胜。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上述跨库能力为文档核对，未实跑相应服务。依据：SQLite 计划、PostgreSQL 18 规划器、MySQL 8.4 Hash Join。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">回顾与衔接</h2>
+  <p class="xm-labeled-paragraph"><strong>连接的代价就一句话：</strong>嵌套循环，代价 ≈ 外层行数 × 内层每次查找的代价。同一对表、同一个问题，最优连接顺序会因为有没有索引而反转——所以别手工钉死顺序，那等于把今天的数据分布焊进 SQL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>02-JOIN的几种语义.html｜为什么：那一章讲连接的语义（含扇出把 150 变成 250），本章补代价：谁在外层、内层能不能走索引</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>MySQL 8.4 的统计怎样连到计划与排序（见 09-选读）。只用 SQLite 可以跳过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-3 讲六种把已经建好的索引废掉的写法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 2000 用户 / 20 万事件那组实测：没索引时谁在外层快？建完索引之后呢？这个反转说明了什么实践判据？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 计划里出现 AUTOMATIC COVERING INDEX 是什么意思？该怎么办？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 没索引时 events 在外层快（0.0440 s vs 0.2380 s，约 5 倍）；建完 events(user_id) 索引后反过来，users 在外层快（0.0019 s vs 0.0140 s，约 7 倍）。说明最优连接顺序取决于有没有索引，所以不要手工钉死连接顺序（CROSS JOIN / hint 是最后一招，它把今天的数据分布和索引焊进了 SQL）。换回普通 JOIN 让优化器自己选，它给出的计划和手工最优那条一字不差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 数据库在说「这儿缺一个索引，我先临时建一个」—— 而临时索引每次查询都要重建。看到它就该去 AI 全栈 06 补一个真索引。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-1</span>
+          <span class="chapter-card-title">先划清这一章不讲什么；怎么读一份计划</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-3</span>
+          <span class="chapter-card-title">sargability：六种把索引废掉的写法</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

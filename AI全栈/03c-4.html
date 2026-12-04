@@ -1,0 +1,1202 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03c-4 · If-Match 就是 HTTP 层的乐观锁：412、409 与三件事怎么拼 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="03c-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03c-4 · If-Match 就是 HTTP 层的乐观锁：412、409 与三件事怎么拼</span>
+  <span class="prevnext"><a href="03c-3.html" aria-label="上一页">←</a>
+  <a href="04-调用层.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 03c-4</p>
+  <h1 id="page-title">03c-4 · If-Match 就是 HTTP 层的乐观锁：412、409 与三件事怎么拼</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>基于旧版本编辑时，客户端把强 ETag 放进 If-Match，服务端用一条带版本条件的 UPDATE 同时比较和写入；版本不对返回 412，客户端重新读取、比对后再提交。缺少 If-Match 时本例返回 428。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>写出带版本条件的 UPDATE；分清 412 和 409；按「创建新操作、读已有表示、基于旧版编辑」三种情况选 Idempotency-Key、If-None-Match 或 If-Match。</p>
+  <p class="prereq"><strong>先修：</strong>03c-3；06 关系数据库（事务边界）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. If-Match 就是 HTTP 层的乐观锁</a><a href="#s2">2. B 收到 412 后，怎样继续编辑</a><a href="#s3">3. 把三件事拼起来</a><a href="#s4">4. 换个栈怎么对应</a><a href="#s5">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>先查版本、再单独更新。比较和写入不在同一条 UPDATE 里，中间仍会被别人插进来（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. If-Match 就是 HTTP 层的乐观锁</h2>
+  <p>同一个会话还可以被改名。A 和 B 都打开第 7 版。A 保存后，B 仍拿着旧标题修改。如果后端只认会话号，B 的提交就可能覆盖 A 刚保存的标题。让客户端带上编辑所基于的版本，服务端就能识别这类丢更新。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先比较版本，再改数据。用 GET 取强 ETag，编辑完成后把它放进 If-Match。数据库必须把版本条件和写入放在同一次更新里。这里只演示已经通过授权且仍存在的会话，匹配失败时返回 412 Precondition Failed。数据库更新时仍会加写锁，这样做可以把锁限制在短事务内，避免跨模型调用持锁。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span class="k">UPDATE</span><span> docs </span><span class="k">SET</span><span> title = ?, </span><span class="k">version</span><span> = </span><span class="k">version</span><span> + </span><span class="mi">1</span>
+<span class="k"> WHERE</span><span> id = ? </span><span class="k">AND</span><span class="k"> version</span><span> = ?      </span><span class="c1">-- 已确认记录存在时，版本不匹配导致 0 行更新</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">码</th><th scope="col">含义</th><th scope="col">本章的例子</th><th scope="col">客户端该做什么</th></tr></thead>
+  <tbody><tr><th scope="row">412</th><td>你自己提的前置条件不成立</td><td>If-Match 对不上</td><td>重新 GET → 合并 → 再提交</td></tr><tr><th scope="row">409</th><td>请求与服务器当前状态冲突</td><td>同键不同 body、并发同键</td><td>查看业务 code。若同一操作处理中，按约定查询或等待</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>记法：</strong>412 是「你提的条件不成立」，409 是「你和服务器现在的状态对不上」。412 的可贵之处是客户端知道下一步该干什么；409 往往只能告诉它「别再原样重试了」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这条编辑接口要求带具体的强标签。缺少 If-Match 时，本例返回 428 Precondition Required。协议还定义了 If-Match: *，它只检查是否存在当前表示。它无法证明版本没变，因此本例的编辑策略要求具体标签。RFC 6585 §3 · RFC 9110 §13.1.1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. B 收到 412 后，怎样继续编辑</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① A 保存：</strong>带 v7，更新成功，库里成为 v8。
+      </li><li class="xm-list-lead"><strong>② B 的旧版本被拒：</strong>也带 v7，收到 412。A 的标题保持不变。
+      </li><li class="xm-list-lead"><strong>③ B 重新读取并确认：</strong>对照自己的草稿与 A 的修改。确认新标题后，以 v8 提交。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本接口的 PUT 替换客户端可编辑的完整字段，这里只有标题。响应里的 id 和版本由服务端管理。成功用 204，省略响应正文，也不在这份 PUT 响应里发送新标签。下一次 GET 再取新表示和标签。RFC 9110 §9.3.4。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>PUT /conversations/c_42 HTTP/1.1</span>
+<span>Host: app.example.invalid</span>
+<span>If-Match: "c_42-v7"</span>
+<span>Content-Type: application/json</span>
+<span>Content-Length: 23</span>
+<span></span>
+<span>{"title":"A 的标题"}</span>
+<span></span>
+<span>HTTP/1.1 204 No Content</span>
+<span>Date: Mon, 09 Nov 2026 12:00:02 GMT</span>
+<span></span>
+<span></span>
+<span>PUT /conversations/c_42 HTTP/1.1</span>
+<span>Host: app.example.invalid</span>
+<span>If-Match: "c_42-v7"</span>
+<span>Content-Type: application/json</span>
+<span>Content-Length: 23</span>
+<span></span>
+<span>{"title":"B 的标题"}</span>
+<span></span>
+<span>HTTP/1.1 412 Precondition Failed</span>
+<span>Date: Mon, 09 Nov 2026 12:00:03 GMT</span>
+<span>Content-Type: application/json</span>
+<span>Content-Length: 34</span>
+<span></span>
+<span>{"error":{"code":"stale_version"}}</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>收到 412 后，B 保留自己的草稿，重新 GET 取 v8。确认把两人的修改合并成一个标题后，再提交。如果又有人先保存，则再次显示冲突，让用户决定下一步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>GET /conversations/c_42 HTTP/1.1</span>
+<span>Host: app.example.invalid</span>
+<span></span>
+<span></span>
+<span>HTTP/1.1 200 OK</span>
+<span>Date: Mon, 09 Nov 2026 12:00:04 GMT</span>
+<span>ETag: "c_42-v8"</span>
+<span>Cache-Control: private, no-cache</span>
+<span>Content-Type: application/json</span>
+<span>Content-Length: 47</span>
+<span></span>
+<span>{"id":"c_42","title":"A 的标题","version":8}</span>
+<span></span>
+<span>PUT /conversations/c_42 HTTP/1.1</span>
+<span>Host: app.example.invalid</span>
+<span>If-Match: "c_42-v8"</span>
+<span>Content-Type: application/json</span>
+<span>Content-Length: 37</span>
+<span></span>
+<span>{"title":"A 的标题 + B 的补充"}</span>
+<span></span>
+<span>HTTP/1.1 204 No Content</span>
+<span>Date: Mon, 09 Nov 2026 12:00:05 GMT</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>动手核对。保存为 conditional.py，用 Python 3.11 或以上运行 python conditional.py。函数返回「状态码、响应头、正文」三项。程序只用标准库和 SQLite 内存数据库。它用一个合法标签演示比较规则，省略了认证、HTTP 传输和完整的标签列表解析。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE docs (id TEXT PRIMARY KEY, title TEXT, version INTEGER)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"INSERT INTO docs VALUES ('c_42', '旧标题', 7)"</span><span>)</span>
+<span>db.commit()</span>
+
+
+<span class="k">def</span><span class="nf"> current</span><span>():</span>
+<span class="k">    return</span><span> db.execute(</span><span class="s2">"SELECT id, title, version FROM docs WHERE id=?"</span><span>, (</span><span class="s2">"c_42"</span><span>,)).fetchone()</span>
+
+
+<span class="k">def</span><span class="nf"> tag_for</span><span>(row):</span>
+<span class="c1">    # 表示固定，表示发生变化时递增版本。</span>
+<span class="k">    return</span><span class="k"> f</span><span class="s2">'"</span><span>{row[</span><span class="mi">0</span><span>]}</span><span class="s2">-v</span><span>{row[</span><span class="mi">2</span><span>]}</span><span class="s2">"'</span>
+
+
+<span class="k">def</span><span class="nf"> GET</span><span>(if_none_match=</span><span class="k">None</span><span>):</span>
+<span>    row = current()</span>
+<span>    tag = tag_for(row)</span>
+<span>    headers = {</span><span class="s2">"ETag"</span><span>: tag, </span><span class="s2">"Cache-Control"</span><span>: </span><span class="s2">"private, no-cache"</span><span>}</span>
+<span class="k">    if</span><span> if_none_match </span><span class="k">and</span><span> if_none_match.removeprefix(</span><span class="s2">"W/"</span><span>) == tag:</span>
+<span class="k">        return</span><span class="mi"> 304</span><span>, headers, </span><span class="k">None</span>
+<span class="k">    return</span><span class="mi"> 200</span><span>, headers, {</span><span class="s2">"id"</span><span>: row[</span><span class="mi">0</span><span>], </span><span class="s2">"title"</span><span>: row[</span><span class="mi">1</span><span>], </span><span class="s2">"version"</span><span>: row[</span><span class="mi">2</span><span>]}</span>
+
+
+<span class="k">def</span><span class="nf"> PUT</span><span>(title, if_match=</span><span class="k">None</span><span>):</span>
+<span class="k">    if</span><span> if_match </span><span class="k">is</span><span class="k"> None</span><span>:</span>
+<span class="k">        return</span><span class="mi"> 428</span><span>, {}, {</span><span class="s2">"error"</span><span>: {</span><span class="s2">"code"</span><span>: </span><span class="s2">"if_match_required"</span><span>}}</span>
+<span>    row = current()</span>
+<span>    stale = (</span><span class="mi">412</span><span>, {}, {</span><span class="s2">"error"</span><span>: {</span><span class="s2">"code"</span><span>: </span><span class="s2">"stale_version"</span><span>}})</span>
+<span class="k">    if</span><span> if_match != tag_for(row):</span>
+<span class="k">        return</span><span> stale</span>
+<span class="k">    with</span><span> db:</span>
+<span>        result = db.execute(</span>
+<span class="s2">            "UPDATE docs SET title=?, version=version+1 WHERE id=? AND version=?"</span><span>,</span>
+<span>            (title, row[</span><span class="mi">0</span><span>], row[</span><span class="mi">2</span><span>]),</span>
+<span>        )</span>
+<span class="k">    return</span><span> (</span><span class="mi">204</span><span>, {}, </span><span class="k">None</span><span>) </span><span class="k">if</span><span> result.rowcount == </span><span class="mi">1</span><span class="k"> else</span><span> stale</span>
+
+
+<span>first = GET()</span>
+<span>v7 = first[</span><span class="mi">1</span><span>][</span><span class="s2">"ETag"</span><span>]</span>
+<span>unchanged = GET(</span><span class="s2">"W/"</span><span> + v7)</span>
+<span class="k">assert</span><span> unchanged == (</span><span class="mi">304</span><span>, first[</span><span class="mi">1</span><span>], </span><span class="k">None</span><span>)</span>
+<span class="k">assert</span><span> PUT(</span><span class="s2">"缺少标签"</span><span>)[</span><span class="mi">0</span><span>] == </span><span class="mi">428</span>
+<span class="k">assert</span><span> PUT(</span><span class="s2">"弱标签"</span><span>, </span><span class="s2">"W/"</span><span> + v7)[</span><span class="mi">0</span><span>] == </span><span class="mi">412</span>
+<span class="k">assert</span><span> GET() == first</span>
+<span class="k">assert</span><span> PUT(</span><span class="s2">"A 的标题"</span><span>, v7) == (</span><span class="mi">204</span><span>, {}, </span><span class="k">None</span><span>)</span>
+<span class="k">assert</span><span> PUT(</span><span class="s2">"B 的标题"</span><span>, v7)[</span><span class="mi">0</span><span>] == </span><span class="mi">412</span>
+<span>latest = GET(</span><span class="s2">"W/"</span><span> + v7)</span>
+<span class="k">assert</span><span> latest[</span><span class="mi">0</span><span>] == </span><span class="mi">200</span><span class="k"> and</span><span> latest[</span><span class="mi">2</span><span>][</span><span class="s2">"title"</span><span>] == </span><span class="s2">"A 的标题"</span>
+<span class="k">assert</span><span> PUT(</span><span class="s2">"A 的标题 + B 的补充"</span><span>, latest[</span><span class="mi">1</span><span>][</span><span class="s2">"ETag"</span><span>]) == (</span><span class="mi">204</span><span>, {}, </span><span class="k">None</span><span>)</span>
+<span class="k">assert</span><span> GET()[</span><span class="mi">2</span><span>] == {</span><span class="s2">"id"</span><span>: </span><span class="s2">"c_42"</span><span>, </span><span class="s2">"title"</span><span>: </span><span class="s2">"A 的标题 + B 的补充"</span><span>, </span><span class="s2">"version"</span><span>: </span><span class="mi">9</span><span>}</span>
+<span class="nb">print</span><span>(</span><span class="s2">"读旧版 200 → 弱比较 304 → 缺条件 428 → 弱标签写 412"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"A 保存 204 → B 冲突 412 → 读取新版 200 → 确认合并 204"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"最终版本"</span><span>, GET()[</span><span class="mi">1</span><span>][</span><span class="s2">"ETag"</span><span>])</span>
+<span>db.close()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>预期输出依次为 200 → 304 → 428 → 412、204 → 412 → 200 → 204、最终 &quot;c_42-v9&quot;。弱标签能匹配读取条件，但无法通过强比较的写入条件。被拒的写入都没有改变当时的标题。正式应用还要在更新范围内核对租户和对象权限，并处理资源被删除的分支。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一种短事务思路也出现在 第 06 章的事务边界和第 11 章的条件认领中。先让数据库用一个条件决定能否更新，外部调用在事务之外执行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 把三件事拼起来</h2>
+  <p>创建任务时可以用 Idempotency-Key 关联同一意图。读已有表示时用 ETag 和 If-None-Match 验证缓存。基于旧版编辑时用强标签和 If-Match 保护写入。三种检查分别看业务操作、缓存表示和写入所基于的版本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>接口设计时，先确认业务是创建新操作，还是替换已知资源，再选择方法与保护方式。会产生副作用且允许重发时，约定原操作的标识与可恢复结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>客户端也有三件事必须配合：① 键原样带回；② 尊重 429 带回来的 Retry-After（12 章讲它怎么从令牌桶算出来）；③ 退避加抖动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 换个栈怎么对应</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">概念</th><th scope="col">Python / FastAPI（本板块主栈）</th><th scope="col">Node（Express / Hono）</th><th scope="col">Go</th></tr></thead>
+  <tbody><tr><th scope="row">读请求头</th><td>Header(default=None)（下划线自动转连字符）</td><td>req.get('Idempotency-Key') / c.req.header(...)</td><td>r.Header.Get(&quot;Idempotency-Key&quot;)</td></tr><tr><th scope="row">幂等键存储</th><td>一张带唯一约束的表 —— 就是 06 章那个库</td><td>同左</td><td>同左</td></tr><tr><th scope="row">返 304</th><td>Response(status_code=304)</td><td>res.status(304).end()</td><td>w.WriteHeader(http.StatusNotModified)</td></tr><tr><th scope="row">自动 ETag</th><td>没有内置，自己算</td><td>Express 有个 etag 应用设置（给 res.send 加弱 ETag）</td><td>http.ServeContent 只对静态文件处理条件请求</td></tr><tr><th scope="row">乐观锁</th><td>UPDATE … WHERE version = ? 看受影响行数</td><td>同左</td><td>同左</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>这张表要看出的是：</strong>哪些是概念、哪些只是这个框架的叫法。没有任何一个框架内置 Idempotency-Key —— 它必须落在你的存储上、按你的业务语义决定什么算「同一次意图」，外包不出去。而 ETag/304 有的框架替你做了一半，可它替你做的恰好是「把整个 body 算出来再哈希」那一半 —— 省传输不省计算，真正值钱的版本派生仍然得你自己写。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>If-Match 就是 HTTP 层的乐观锁，治丢更新：两个人都拿着同一版本，后存的无声覆盖先存的，全程零报错。服务端只要一条带版本条件的 UPDATE，将版本比较和写入放在同一个短事务内。412 是「你提的条件不成立」，409 是「你和服务器当前状态打架」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>这个板块尤其该用乐观锁：</strong>写路径是「读 → 调模型几十秒 → 写回」，而攥着行锁调外部服务是明令禁止的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对会产生副作用的请求，写清重发能否安全，以及怎样查到原结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>06 · 关系数据库｜为什么：</strong>乐观锁的 version 列和幂等键表都落在那一章的库上。反过来也成立：那一章禁止攥着行锁调外部服务，本章的版本号正是那条禁令下还能用的并发控制</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>04 调用层，看客户端一侧怎样判断错误能否恢复、原操作能否安全重放。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 412 和 409 怎么分？为什么这个板块更该用乐观锁而不是 SELECT ... FOR UPDATE？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 服务器当前标签为 &quot;c_42-v7&quot;。若带 W/&quot;c_42-v7&quot;，条件 GET 与条件 PUT 各返回什么？写请求没带条件呢？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 412 表示前置条件不成立。重新 GET 后比对草稿与新表示，确认后再提交。409 表示请求与当前状态冲突，按业务错误码处理。用短事务检查版本，可把模型调用放在事务之外。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 条件 GET 用弱比较，返回 304 并继续用旧正文。条件 PUT 用强比较，返回 412 且不写入。没有提供写入条件时，本例返回 428。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03c-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03c-3</span>
+          <span class="chapter-card-title">条件请求：那个 304 是怎么来的？</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-调用层.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04</span>
+          <span class="chapter-card-title">调用层</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

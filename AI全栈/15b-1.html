@@ -1,0 +1,1122 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15b-1 · 模型输出会变，就没法写测试吗？不确定的只有一格，接缝在 04 章 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="15b-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">15b-1 · 模型输出会变，就没法写测试吗？不确定的只有一格，接缝在 04 章</span>
+  <span class="prevnext"><a href="15b-怎么测不确定的系统.html" aria-label="上一页">←</a>
+  <a href="15b-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 15b-1</p>
+  <h1 id="page-title">15b-1 · 模型输出会变，就没法写测试吗？不确定的只有一格，接缝在 04 章</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>把系统切成确定的和不确定的两部分分别测：输出只由输入决定的代码照常测，不确定只可能来自模型、当前时间、随机数和外部网络四样。04 章留好的 FakeLLM 就是接缝；把 sleep 和随机数也变成参数，重试器才测得动，测故障路径时还要断言「调了几次」。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>用「输出是否只由输入决定」给一段代码分类；说出除模型以外还有哪三个来源让输出不确定；为重试器写一个不联网、不真睡的测试；说出测「不该重试的错」时只写 pytest.raises 为什么不够。</p>
+  <p class="prereq"><strong>先修：</strong>04 调用层（FakeLLM 与 call_with_retry）；15 可观测性。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 先破掉那个心理障碍：不确定的只有一格</a><a href="#s2">2. 接缝在哪：04 章已经留好了</a><a href="#s3">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>测「不该重试的错」只写 pytest.raises(BadRequest)。一个把 400 也重试四遍的实现同样能让测试变绿，必须再断言 llm.calls == 1（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 先破掉那个心理障碍：不确定的只有一格</h2>
+  <p>把系统切成「确定的」和「不确定的」两部分，分别用不同办法测 —— 真正不确定的只有模型那一次调用，其余九成代码照常测就行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>02 章列过「同样输入不同输出」的三个后果：缓存、测试、复现全变难。缓存在 04 章讲了，复现在 15 章讲了。你在 02 章读到「测试断言写不出来」时可能想过「那到底怎么测」—— 答案在这一章。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>很多人一看见「模型每次回答都不一样」，就得出结论：这东西没法写测试，然后整个项目一行测试都不写。这个推理错在把一格的性质推给了整栋楼。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">这部分代码</th><th scope="col">确定吗</th><th scope="col">怎么测</th></tr></thead>
+  <tbody><tr><th scope="row">路由状态码、扣配额、成本计算（04 的 cost_of）</th><td>✅</td><td>正常测，和普通 Web 应用没区别</td></tr><tr><th scope="row">缓存 key（模型/system/温度/文档 id 变一个，key 就得变）</th><td>✅</td><td>而且必须测 —— 漏一个字段就是把 A 的答案发给 B</td></tr><tr><th scope="row">租户过滤：换个租户查出 0 行</th><td>✅</td><td>08 章已有范例（毒丸测试，按表自动生成）</td></tr><tr><th scope="row">SSE 帧怎么拼、队列幂等、重试白名单</th><td>✅</td><td>正常测（05 · 11 · 第 2 节）</td></tr><tr><th scope="row">模型返回的那段文字</th><td>❌ 只有这一格</td><td>15b-2 第 1 节：断结构、断范围、断不变量</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据一句话：</strong>这段代码的输出，是不是只由它的输入决定？是 → 和不确定性没有任何关系，用你本来就会的方式测。不是 → 它只可能来自四样东西之一：模型 · 当前时间 · 随机数 · 外部网络。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>后三样比模型更常被忽略：它们在普通 Web 里也让测试变脆，只是 AI 应用把注意力全吸到第一样上去了 —— 症状是「测试偶尔红一次，重跑就好」，然后所有人学会了重跑。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>确定的那一半怎么测本章不占篇幅，它和你写过的任何测试一样。只提醒一个形状：测「配额扣到上限」时，除了断言第 101 次被拒，还要断言被拒的那一次没把计数也加上去 —— 漏掉它，线上就是「用户超限后每被拒一次计数还涨一次」，而功能测试全绿，因为「被拒了」这个现象是对的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 接缝在哪：04 章已经留好了</h2>
+  <p>不用你发明 —— 04-1 第 1 节的 FakeLLM 就是它，那一章也写清了三个用途（测试/CI · 本地开发 · 故障演练：故意抛 429、故意超时、故意返回半截 JSON），还留了 self.calls = [] 这个钩子（测试里可以直接断言）。往上一层，03 章那行 app.dependency_overrides[...] 是同一件事的入口侧版本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本章从「假客户端有了，测试怎么写」往下接。而写这类测试时，第一个真正的坑不是模型，是时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>04 章那个重试器的签名是 call_with_retry(fn, tries=4, base=0.5, cap=8.0, sleep=time.sleep, rng=None)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>sleep 和 rng 出现在参数列表里不是风格问题，是这个函数可不可测的分界线：写死成 time.sleep() 的话，一个「重试三次」的用例要真睡 3.5 秒（几十个这样的用例，整套测试就没人在本地跑了），退避序列藏在函数肚子里断言不出来，而全抖动（04 章讲了为什么要有）会让「等了多久」每次都不同 ——</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>测试里想要确定，就把随机数也注入进来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># test_failure_paths.py —— 故障路径：让假客户端故意抛 429、故意超时</span>
+<span class="c1"># pip install pytest ；跑法 pytest -q test_failure_paths.py</span>
+<span class="k">import</span><span> pytest</span>
+
+
+<span class="k">class</span><span> RateLimited(</span><span class="nb">Exception</span><span>): </span><span class="k">pass</span><span class="c1">      # 上游 429</span>
+<span class="k">class</span><span> BadRequest(</span><span class="nb">Exception</span><span>): </span><span class="k">pass</span><span class="c1">       # 400：参数错、超长</span>
+
+
+<span>RETRIABLE = (RateLimited, </span><span class="nb">TimeoutError</span><span>, </span><span class="nb">ConnectionError</span><span>)     </span><span class="c1"># 04 章那张表的白名单</span>
+
+
+<span class="k">def</span><span class="nf"> call_with_retry</span><span>(fn, tries=</span><span class="mi">4</span><span>, base=</span><span class="mi">0.5</span><span>, sleep=</span><span class="k">None</span><span>, rng=</span><span class="k">None</span><span>):</span>
+<span class="s2">    """04 章那个重试器的精简版，放这儿只是为了让本段能单独跑，本章不再解释它。</span>
+<span class="s2">    ⭐ 要看的是 sleep 和 rng 在【参数列表里】—— 它俩就是本章要用的那道缝。"""</span>
+<span>    sleep = sleep </span><span class="k">or</span><span> (</span><span class="k">lambda</span><span> s: </span><span class="k">None</span><span>)</span>
+<span>    rng = rng </span><span class="k">or</span><span> (</span><span class="k">lambda</span><span> hi: hi)        </span><span class="c1"># ⚠️ 真实版是全抖动，测试里换成「取上界」</span>
+<span class="k">    for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(tries):</span>
+<span class="k">        try</span><span>:</span>
+<span class="k">            return</span><span> fn()</span>
+<span class="k">        except</span><span> RETRIABLE:</span>
+<span class="k">            if</span><span> i == tries - </span><span class="mi">1</span><span>:</span>
+<span class="k">                raise</span>
+<span>            sleep(rng(base * </span><span class="mi">2</span><span> ** i))</span>
+
+
+<span class="k">class</span><span> ScriptedLLM:</span>
+<span class="s2">    """⭐ 按脚本演故障：给一串「这次抛什么」，None 表示这次成功。"""</span>
+
+<span class="k">    def</span><span> __init__(self, script):</span>
+<span>        self.script, self.calls = </span><span class="nb">list</span><span>(script), </span><span class="mi">0</span>
+
+<span class="k">    def</span><span class="nf"> complete</span><span>(self, prompt):</span>
+<span>        self.calls += </span><span class="mi">1</span>
+<span>        exc = self.script.pop(</span><span class="mi">0</span><span>) </span><span class="k">if</span><span> self.script </span><span class="k">else</span><span class="k"> None</span>
+<span class="k">        if</span><span> exc:</span>
+<span class="k">            raise</span><span> exc</span>
+<span class="k">        return</span><span class="s2"> "（假模型）第 %d 次才成功"</span><span> % self.calls</span>
+
+
+<span class="k">def</span><span class="nf"> test_retries_then_succeeds</span><span>():</span>
+<span>    llm = ScriptedLLM([RateLimited(</span><span class="s2">"429"</span><span>), </span><span class="nb">TimeoutError</span><span>(</span><span class="s2">"read timeout"</span><span>), </span><span class="k">None</span><span>])</span>
+<span class="k">    assert</span><span class="s2"> "成功"</span><span class="k"> in</span><span> call_with_retry(</span><span class="k">lambda</span><span>: llm.complete(</span><span class="s2">"hi"</span><span>))</span>
+<span class="k">    assert</span><span> llm.calls == </span><span class="mi">3</span><span class="c1">              # ⭐ 断言【调了几次】，不是断言返回的文字</span>
+
+
+<span class="k">def</span><span class="nf"> test_non_retriable_is_called_once</span><span>():</span>
+<span>    llm = ScriptedLLM([BadRequest(</span><span class="s2">"400 prompt 超长"</span><span>)])</span>
+<span class="k">    with</span><span> pytest.raises(BadRequest):</span>
+<span>        call_with_retry(</span><span class="k">lambda</span><span>: llm.complete(</span><span class="s2">"hi"</span><span>))</span>
+<span class="k">    assert</span><span> llm.calls == </span><span class="mi">1</span><span class="c1">              # ⚠️⚠️ 少了这一行，重试四次也照样"通过"</span>
+
+
+<span class="k">def</span><span class="nf"> test_backoff_grows_and_test_does_not_sleep</span><span>():</span>
+<span>    waits = []</span>
+<span>    llm = ScriptedLLM([RateLimited(</span><span class="s2">"429"</span><span>)] * </span><span class="mi">3</span><span> + [</span><span class="k">None</span><span>])</span>
+<span>    call_with_retry(</span><span class="k">lambda</span><span>: llm.complete(</span><span class="s2">"hi"</span><span>), sleep=waits.append)   </span><span class="c1"># ⭐ 假 sleep</span>
+<span class="k">    assert</span><span> waits == [</span><span class="mi">0.5</span><span>, </span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>]    </span><span class="c1"># 0 秒跑完，还看得见完整的退避序列</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑 pytest -q 输出 3 passed（全程没联网、没花钱、没真睡）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>assert llm.calls == 1 是这一节最容易漏的一行：只写 pytest.raises(BadRequest) 的话，一个把 400 也重试四遍的实现同样能让测试变绿 —— 它最后确实抛了 BadRequest。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>推广开来：</strong>测故障路径时，除了断言「发生了什么」，还要断言「调了几次」。上游被多调一次，在测试里是一个数字对不上，在线上是多付一次钱。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p><strong>核心命题：</strong>把系统切成「确定的」和「不确定的」两部分，分别用不同办法测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>路由、扣配额、成本、缓存 key、租户过滤、SSE 帧、队列幂等、重试白名单全是确定的，真正不确定的只有模型返回的那段文字——别把一格的性质推给整栋楼。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第一个坑不是模型，是时间：把 sleep 和随机数变成参数，是这个函数可不可测的分界线——否则一个「重试三次」的用例要真睡几秒，而且退避序列根本断言不出来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>测「不该重试的错」只写 raises 不够——把 400 重试四遍照样变绿。必须再断言调用次数：除了断言「发生了什么」，还要断言「调了几次」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>04 · 调用层｜为什么：</strong>本章的接缝全在那一章：FakeLLM 的三个用途、call_with_retry(sleep=, rng=) 那两个参数；缓存判据和重试白名单也在那里，本章只当被测对象，不重讲</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>15 · 可观测性｜为什么：</strong>那一章解决「不确定性」的复现那一半，本章解决测试那一半；共用同一条判据：看处置动作</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>15b-2 讲对不确定的输出能断言哪四类，以及快照测试为什么是陷阱。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 「模型每次输出都不一样，所以没法测」错在哪？判据是哪一句？除了模型，还有哪三个来源会让输出不由输入决定？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 04 章重试器的签名里为什么要有 sleep 和 rng？写死成 time.sleep() 会有哪三个后果？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 测「不该重试的错」时，只写 pytest.raises(BadRequest) 为什么不够？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 错在把一格的性质推给了整栋楼。判据 「这段代码的输出，是不是只由它的输入决定？」 另外三个来源是时间、随机数、外部网络，症状是「测试偶尔红一次，重跑就好」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 因为它们是这个函数可不可测的分界线：① 一个「重试三次」的用例要真睡 3.5 秒；② 退避序列藏在函数肚子里断言不出来；③ 全抖动让「等了多久」每次都不同 —— 本章传「取上界」，于是断言得出 [0.5, 1.0, 2.0]。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 因为把 400 也重试四遍的实现同样会抛 BadRequest。还要断言 llm.calls == 1 —— 除了断言「发生了什么」，还要断言「调了几次」，多调一次在线上是多付一次钱。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="15b-怎么测不确定的系统.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15b</span>
+          <span class="chapter-card-title">怎么测一个同样输入不同输出的系统</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="15b-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15b-2</span>
+          <span class="chapter-card-title">对不确定的输出能断言什么？四类断言与快照测试的陷阱</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

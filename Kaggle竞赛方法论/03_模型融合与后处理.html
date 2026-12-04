@@ -1,0 +1,2209 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>模型融合与后处理 · Kaggle竞赛方法论</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="Kaggle竞赛方法论" data-progress-key="kaggle-progress" data-progress-file="通用方法论/03_模型融合与后处理.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">模型融合与后处理</span>
+  <span class="prevnext"><a href="02-案例-1.html" aria-label="上一页">←</a>
+  <a href="03-案例-1.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">Kaggle竞赛方法论 / 03</p>
+  <h1 id="page-title">模型融合与后处理</h1>
+  <p class="question">预测不一样，融合就一定更好吗？</p>
+  
+  
+  <p class="dek">复用原融合图，按单模型质量、误差相关性、权重和评估协议分别查阅。</p><p class="dek">能区分形成差异与验证收益，并定位集成、后处理及权重搜索。</p><p class="dek">金牌区的常规操作</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 17 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#tldr">一句话</a><a href="#_2">一、模型集成的常见范式</a><a href="#_3">二、模型多样性保障</a><a href="#char-level-ensemble">三、跨模型的字符级融合（Char-level Ensemble）</a><a href="#multi-exit">四、Multi-Exit架构（多出口架构）</a><a href="#self-distillation">五、Self-Distillation（自蒸馏）</a><a href="#_4">六、精细化规则后处理</a><a href="#_7">七、混合词表初始化兜底策略</a><a href="#cv">八、CV任务融合策略</a><a href="#nlp">九、NLP任务融合策略</a><a href="#knowledge-distillation">十、知识蒸馏（Knowledge Distillation）</a><a href="#snapshot-ensemble">十一、Snapshot Ensemble（快照集成）</a><a href="#vs">十二、特征级融合 vs 预测级融合</a><a href="#_10">十三、融合权重搜索方法</a><a href="#xref">这一章连到哪里</a><a href="#ckpt">✅ 检查点</a><a href="#recap">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="tldr">一句话</h2>
+  <p>融合能否改善评分，要同时看单模型质量、误差相关性、权重和评估协议；预测不同不保证更好。这一章既讲怎样形成有用的差异，也讲如何验证收益。同架构、相同种子不等于所有训练过程都相同；如果输出完全相同，简单平均不会改变预测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">一、模型集成的常见范式</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="11">1.1 基础融合方法</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方法</th><th scope="col">说明</th><th scope="col">适用场景</th></tr></thead>
+  <tbody><tr><th scope="row">算术平均</th><td>将多个模型在测试集上的概率预测值取算术平均</td><td>最简单且广泛使用</td></tr><tr><th scope="row">加权平均</th><td>根据模型性能差异赋予不同权重，权重需手动调优</td><td>模型性能差异大时</td></tr><tr><th scope="row">投票机制</th><td>多个模型对每个样本的标签进行投票，票数相同则比较概率值总和</td><td>多分类场景</td></tr><tr><th scope="row">排序平均</th><td>对每个模型输出的标签排名取平均排位</td><td>概率平均无法纠正个别分类器严重错误的场景</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="12-stacking">1.2 Stacking</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">原理</th><td>将Base分类器的概率输出作为Meta分类器的输入特征</td></tr><tr><th scope="row">Meta分类器</th><td>通常选择简单模型如Logistic Regression</td></tr><tr><th scope="row">防过拟合</th><td>必须用OO F（Out-of-Fold）预测作为Meta特征，避免数据泄露</td></tr><tr><th scope="row">Blending</th><td>Stacking的简化版：用留出法而非K折生成Meta特征，实现更简单但数据利用率低</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="visual-block g03-figure wb-fig" data-g03-figure="oof-boundary" aria-label="OOF 折外预测教学图"><svg xmlns="http://www.w3.org/2000/svg" id="v01-kaggle-methods-oof-boundary" viewBox="-16 -16 320 812" width="288" height="780" role="img" aria-labelledby="v01-kaggle-methods-oof-boundary-title v01-kaggle-methods-oof-boundary-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:276px"><title id="v01-kaggle-methods-oof-boundary-title">OOF：这行预测没有见过这行</title><desc id="v01-kaggle-methods-oof-boundary-desc">三折教学例中，训练B与C的模型只给A写预测，训练A与C只给B写预测，训练A与B只给C写预测。按原样本行号还原OOF表，多种基模型分别形成特征列，再与标签训练元模型。没有预测数值和实测分数。</desc><defs><marker id="v01-kaggle-methods-oof-boundary-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 Z" fill="var(--wb-orange-ink,#944618)" /></marker></defs><path aria-hidden="true" d="M2 3 Q147.84 -2 306 3 L305 797 Q169.4 802 2 797 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" /><text x="18" y="32" font-size="18" font-weight="700" text-anchor="start" fill="var(--ink)">OOF：这行预测没有见过这行</text><text x="18" y="65" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">教学划分 A、B、C；无实测分数。</text><text x="18" y="90" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">每行训练一个基模型副本。</text><text x="18" y="113" font-size="18" font-weight="700" text-anchor="start" fill="var(--ink)">训练：B + C</text><rect x="18" y="129" width="77" height="40" rx="9" fill="var(--warm)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" stroke-dasharray="5 4" /><text x="56.5" y="156" font-size="18" font-weight="700" text-anchor="middle" fill="var(--ink)">A</text><rect x="103" y="129" width="77" height="40" rx="9" fill="var(--soft)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="141.5" y="156" font-size="18" font-weight="700" text-anchor="middle" fill="var(--ink)">B</text><rect x="188" y="129" width="77" height="40" rx="9" fill="var(--soft)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="226.5" y="156" font-size="18" font-weight="700" text-anchor="middle" fill="var(--ink)">C</text><text x="18" y="201" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">只给未参与训练的 A 写预测</text><text x="18" y="235" font-size="18" font-weight="700" text-anchor="start" fill="var(--ink)">训练：A + C</text><rect x="18" y="251" width="77" height="40" rx="9" fill="var(--soft)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="56.5" y="278" font-size="18" font-weight="700" text-anchor="middle" fill="var(--ink)">A</text><rect x="103" y="251" width="77" height="40" rx="9" fill="var(--warm)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" stroke-dasharray="5 4" /><text x="141.5" y="278" font-size="18" font-weight="700" text-anchor="middle" fill="var(--ink)">B</text><rect x="188" y="251" width="77" height="40" rx="9" fill="var(--soft)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="226.5" y="278" font-size="18" font-weight="700" text-anchor="middle" fill="var(--ink)">C</text><text x="18" y="323" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">只给未参与训练的 B 写预测</text><text x="18" y="357" font-size="18" font-weight="700" text-anchor="start" fill="var(--ink)">训练：A + B</text><rect x="18" y="373" width="77" height="40" rx="9" fill="var(--soft)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="56.5" y="400" font-size="18" font-weight="700" text-anchor="middle" fill="var(--ink)">A</text><rect x="103" y="373" width="77" height="40" rx="9" fill="var(--soft)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="141.5" y="400" font-size="18" font-weight="700" text-anchor="middle" fill="var(--ink)">B</text><rect x="188" y="373" width="77" height="40" rx="9" fill="var(--warm)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" stroke-dasharray="5 4" /><text x="226.5" y="400" font-size="18" font-weight="700" text-anchor="middle" fill="var(--ink)">C</text><text x="18" y="445" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">只给未参与训练的 C 写预测</text><path d="M144 465 L144 494" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" marker-end="url(#v01-kaggle-methods-oof-boundary-arrow)" /><rect x="18" y="505" width="252" height="117" rx="9" fill="var(--soft)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="30" y="535" font-size="17" font-weight="700" text-anchor="start" fill="var(--ink)">按原样本行号放回 OOF 表</text><text x="30" y="568" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">多种基模型 → 多列预测</text><text x="30" y="599" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">OOF 特征 + 标签 → 元模型</text><text x="18" y="658" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">预处理也只能在训练折拟合。</text><text x="18" y="683" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">分组/时序数据需匹配的划分。</text><text x="18" y="708" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">评估元模型另留外层验证；</text><text x="18" y="733" font-size="17" font-weight="400" text-anchor="start" fill="var(--ink)">OOF 不是调参免过拟合证明。</text></svg><figcaption>三折是人为教学划分。每个基模型的 OOF 列都必须由没用该样本训练的副本产生；预处理、分组和时间边界也要隔离。OOF 用来训练元模型，元模型泛化仍需外层验证或独立留出集。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="13">1.3 概率校准</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">问题背景</th><td>模型输出的概率值不一定反映真实概率，融合前需校准</td></tr><tr><th scope="row">Platt Scaling</th><td>用逻辑回归对模型输出做校准，适合小数据集</td></tr><tr><th scope="row">Isotonic Regression</th><td>用保序回归做校准，适合大数据集，非参数方法</td></tr><tr><th scope="row">校准时机</th><td>融合前对每个模型独立校准，确保概率尺度一致</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">二、模型多样性保障</h2>
+  <p><strong>两行教学反例：</strong>标签 y=[0,1]，模型 A 的分数为 [0,1]，模型 B 为 [1,0]。按分数 ≥0.5 判为正类，A 的准确率为 1；等权平均变为 [0.5,0.5]，准确率只有 0.5。B 与 A 差异很大，却拉低了本例的融合结果。这是手设概率向量的算术，不是模型训练或竞赛成绩。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">模型多样性</th><td>关注错误是否互补，也核对各模型的有效性；同架构模型可因数据、种子或训练路径不同而产生差异，差异本身不是收益保证</td></tr><tr><th scope="row">多样性来源</th><td>不同预训练模型（BERT/RoBERTa/DeBERTa）、不同学习率、不同随机种子、不同Fold</td></tr><tr><th scope="row">融合收益</th><td>单模型质量、误差相关性、融合权重及评分协议共同决定收益；引入差异很大但质量差的模型，可能让结果下降</td></tr><tr><th scope="row">Top方案经验</th><td>融合是可验证的候选策略，不是取得 Top 成绩的必要条件。未附具体赛事与队伍证据时，不能把经验写成通用定律；是否采用还取决于独立验证收益和资源预算</td></tr><tr><th scope="row">比较差异来源</th><td>跨架构和同架构不同种子都可能提供互补；在相同数据切分、评分与成本约束下比较，不预设哪种差异收益更高</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="char-level-ensemble">三、跨模型的字符级融合（Char-level Ensemble）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">问题背景</th><td>不同架构的预训练大模型（如RoBERTa与DeBERTa）使用了不同的分词器，导致切分出的Token无法对齐对等融合</td></tr><tr><th scope="row">核心方法</th><td>必须利用各自附带的Offset Mapping（偏移映射）</td></tr><tr><th scope="row">实现细节</th><td>将Token级别的概率精准投射回原文基于字符（Char）级别的位置上</td></tr><tr><th scope="row">融合方式</th><td>统一打分标尺后再赋予不同权重进行加权平均</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="multi-exit">四、Multi-Exit架构（多出口架构）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>在模型每一层都放置分类器，进行联合训练，而非仅在最后一层放置分类器</td></tr><tr><th scope="row">应用一（推理加速）</th><td>浅层分类器即可对简单样本做出正确预测，提前退出推理，提升推理速度</td></tr><tr><th scope="row">应用二（泛化提升）</th><td>多层分类器联合训练能有效提升模型整体泛化能力，作为上分方法使用</td></tr><tr><th scope="row">训练方式</th><td>各层分类器共享底层表征，通过联合损失函数进行端到端训练</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="self-distillation">五、Self-Distillation（自蒸馏）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>用同一模型的早期层输出作为教师信号指导深层训练</td></tr><tr><th scope="row">实现方式</th><td>在模型不同深度位置设置分类器，浅层输出作为软标签（Soft Labels）指导深层学习</td></tr><tr><th scope="row">低耗优势</th><td>相比传统多模型集成，自蒸馏只需训练单个模型，大幅降低计算资源消耗</td></tr><tr><th scope="row">适用场景</th><td>Code Submission赛等对推理时间和内存有严格限制的比赛</td></tr><tr><th scope="row">与Multi-Exit区别</th><td>Multi-Exit侧重联合训练多分类器，Self-Distillation侧重知识迁移和模型压缩</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">六、精细化规则后处理</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="61">6.1 通用后处理思路</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心方法</th><td>通过分析验证集上预测错误的错题本（Bad Case）制定人工干预规则</td></tr><tr><th scope="row">发现方式</th><td>通过对Bad Case的分析得出结论</td></tr><tr><th scope="row">实现难度</th><td>相对较低，主要是规则方法的添加</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="62-ner">6.2 NER后处理：预测区间边界纠偏</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h4 class="xm-group" id="_5">去除硬编码偏移</h4>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">问题背景</th><td>基线代码在最终输出字符区间时，会习惯性地给结果直接+1</td></tr><tr><th scope="row">导致后果</th><td>预测的起始和结束位置整体向右偏移一个字符</td></tr><tr><th scope="row">解决方案</th><td>去除这个不合理的加1操作</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h4 class="xm-group" id="_6">动态剥离首尾空格</h4>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">实现方式</th><td>在提取预测出的区间时，增加一层循环判断</td></tr><tr><th scope="row">头部处理</th><td>如果区间开头恰好是一个空格字符，就把起始位置往右移（加1）</td></tr><tr><th scope="row">尾部处理</th><td>如果区间结尾恰好是个空格，就把结束位置往左移（减1）</td></tr><tr><th scope="row">最终效果</th><td>精确剔除多余的空格，直接提升准确率得分</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">七、混合词表初始化兜底策略</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">问题背景</th><td>使用&quot;词频映射&quot;手段将赛题的脱敏ID强制还原为明文时，必然会遇到部分ID映射失败的情况</td></tr><tr><th scope="row">原装参数与定制参数拼接</th><td>对于映射成功的标点符号和高频词，直接使用开源BERT强大的初始Token Embedding权重。对于映射失败的脱敏ID，不要任其随机初始化，而是把前期在无标签脱敏语料上用Gensim训练好的Word2Vec向量提取出来，进行定点替换填入</td></tr><tr><th scope="row">核心优势</th><td>这种拼图式初始化能在起步阶段最大化保留语料的共现信息</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="cv">八、CV任务融合策略</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="81">8.1 分类任务融合</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方法</th><th scope="col">说明</th><th scope="col">适用场景</th></tr></thead>
+  <tbody><tr><th scope="row">概率平均</th><td>多模型预测概率取算术平均</td><td>通用首选</td></tr><tr><th scope="row">加权平均</th><td>按验证集表现分配权重</td><td>模型性能差异大时</td></tr><tr><th scope="row">投票法</th><td>多数表决选类别</td><td>模型数量为奇数时</td></tr><tr><th scope="row">Stacking</th><td>基模型概率作为元特征</td><td>后期冲刺</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="82">8.2 检测任务融合</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方法</th><th scope="col">说明</th><th scope="col">适用场景</th></tr></thead>
+  <tbody><tr><th scope="row">WBF融合</th><td>加权融合多模型预测框</td><td>检测融合首选</td></tr><tr><th scope="row">NMS融合</th><td>先合并所有框再NMS</td><td>简单场景</td></tr><tr><th scope="row">Soft-NMS融合</th><td>先合并再Soft-NMS</td><td>密集目标</td></tr><tr><th scope="row">分层融合</th><td>不同尺度用不同模型，按尺度融合</td><td>多尺度场景</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="83">8.3 检测融合实战流程</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>1. 各模型独立预测 → 得到各自的框集合</span>
+<span>2. 合并所有模型的框集合</span>
+<span>3. 用WBF/NMS进行框融合</span>
+<span>4. OOF选择最优置信度阈值</span>
+<span>5. 过滤低置信度框</span>
+<span>6. 输出最终结果</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="84">8.4 分割任务融合</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方法</th><th scope="col">说明</th><th scope="col">适用场景</th></tr></thead>
+  <tbody><tr><th scope="row">概率平均</th><td>多模型像素级概率取平均</td><td>通用首选</td></tr><tr><th scope="row">加权平均</th><td>按验证集IoU分配权重</td><td>模型差异大时</td></tr><tr><th scope="row">Stacking</th><td>像素级概率作为元特征</td><td>后期冲刺</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="nlp">九、NLP任务融合策略</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方法</th><th scope="col">说明</th><th scope="col">效果</th></tr></thead>
+  <tbody><tr><th scope="row">概率平均</th><td>多模型输出概率取平均再取argmax</td><td>最简单有效</td></tr><tr><th scope="row">加权概率融合</th><td>按验证集表现分配权重</td><td>比简单平均更优</td></tr><tr><th scope="row">投票融合</th><td>多模型预测结果投票</td><td>模型差异大时效果好</td></tr><tr><th scope="row">特殊概率融合</th><td>用超参控制融合权重，非简单平均</td><td>上分点大，需调参</td></tr><tr><th scope="row">Stacking</th><td>基模型概率作为特征，元模型学习组合</td><td>最强但易过拟合</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="nlp_1">NLP融合多样性保证</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">方法</th></tr></thead>
+  <tbody><tr><th scope="row">模型多样性</th><td>BERT/RoBERTa/DeBERTa/MacBERT不同架构</td></tr><tr><th scope="row">数据多样性</th><td>不同折训练、不同数据增强方式</td></tr><tr><th scope="row">超参多样性</th><td>不同lr、epoch、seed</td></tr><tr><th scope="row">输入多样性</th><td>不同截断策略、不同预处理</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="knowledge-distillation">十、知识蒸馏（Knowledge Distillation）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>用大模型(Teacher)的软标签(Soft Label)指导小模型(Student)训练</td></tr><tr><th scope="row">软标签</th><td>Teacher输出的概率分布(经温度T的Softmax)，包含类别间相似度信息</td></tr><tr><th scope="row">温度参数T</th><td>T越大概率分布越平滑，通常T=2~5，传递更多暗知识</td></tr><tr><th scope="row">损失函数</th><td>L = alpha * L_hard(学生与真实标签) + (1-alpha) * L_soft(学生与教师软标签)</td></tr><tr><th scope="row">alpha取值</th><td>通常0.5~0.7，软标签权重不宜过低</td></tr><tr><th scope="row">竞赛应用</th><td>Code Submission赛中对大模型蒸馏到小模型，保持精度同时降低推理时间和内存</td></tr><tr><th scope="row">与Self-Distillation区别</th><td>Self-Distillation是自身不同层之间蒸馏，Knowledge Distillation是不同模型之间蒸馏</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_8">蒸馏实战流程</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>1. 训练Teacher模型(大模型，如DeBERTa XLarge)</span>
+<span>2. 用Teacher对训练集推理，保存Soft Label(温度T=3)</span>
+<span>3. Student模型训练时同时学习Hard Label和Soft Label</span>
+<span>4. 调整alpha权重，平衡两种损失</span>
+<span>5. 最终提交Student模型(小模型，如DeBERTa Base)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="snapshot-ensemble">十一、Snapshot Ensemble（快照集成）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>单次训练中利用余弦退火调度器的周期性重启，保存每个周期末的模型快照</td></tr><tr><th scope="row">实现方式</th><td>使用CosineAnnealingWarmRestarts调度器，T_0=5~10个epoch</td></tr><tr><th scope="row">快照数量</th><td>通常保存5~7个快照，相当于免费获得5~7个不同模型</td></tr><tr><th scope="row">融合方式</th><td>多个快照的预测概率取平均</td></tr><tr><th scope="row">优势</th><td>无需训练多个模型，单次训练即可获得集成效果</td></tr><tr><th scope="row">与多折融合区别</th><td>多折需要K次训练，Snapshot只需1次训练</td></tr><tr><th scope="row">适用场景</th><td>训练资源有限时，或作为融合多样性的补充来源</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="vs">十二、特征级融合 vs 预测级融合</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">预测级融合</th><th scope="col">特征级融合</th></tr></thead>
+  <tbody><tr><th scope="row">融合对象</th><td>各模型的预测概率/标签</td><td>各模型的中间特征表示</td></tr><tr><th scope="row">实现方式</th><td>概率平均/投票/Stacking</td><td>将不同模型的隐藏层向量拼接后接分类器</td></tr><tr><th scope="row">信息保留</th><td>仅保留最终预测信息</td><td>保留更丰富的中间表征信息</td></tr><tr><th scope="row">复杂度</th><td>低</td><td>高</td></tr><tr><th scope="row">过拟合风险</th><td>低</td><td>较高</td></tr><tr><th scope="row">竞赛推荐</th><td>通用首选</td><td>后期冲刺，追求极致性能时</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_9">特征级融合实现</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>1. 各模型提取倒数第二层隐藏向量</span>
+<span>2. 将多个模型的向量拼接(concat)或相加(add)</span>
+<span>3. 拼接后的向量接全连接层做最终分类</span>
+<span>4. 可端到端联合训练，也可冻结各模型只训练融合层</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">十三、融合权重搜索方法</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方法</th><th scope="col">说明</th><th scope="col">适用场景</th></tr></thead>
+  <tbody><tr><th scope="row">等权重</th><td>所有模型权重相同</td><td>快速baseline</td></tr><tr><th scope="row">验证集F1加权</th><td>权重正比于验证集F1</td><td>简单有效</td></tr><tr><th scope="row">网格搜索</th><td>离散化权重空间穷举</td><td>模型数少(2~3个)时</td></tr><tr><th scope="row">贝叶斯优化</th><td>用Optuna搜索最优权重组合</td><td>模型数多时</td></tr><tr><th scope="row">Nelder-Mead</th><td>无梯度优化方法搜索权重</td><td>连续权重空间</td></tr><tr><th scope="row">Stacking自动学习</th><td>元模型自动学习最优组合</td><td>最强但易过拟合</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_11">权重搜索注意事项</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">权重归一化</th><td>所有权重之和应为1</td></tr><tr><th scope="row">搜索空间</th><td>2个模型只需搜1个权重，3个模型搜2个，维度不宜过高</td></tr><tr><th scope="row">验证集选择</th><td>用OOF预测搜索权重，避免用测试集搜索导致过拟合</td></tr><tr><th scope="row">单模型下限</th><td>融合结果不应低于最强单模型，若低于则权重分配有问题</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../Kaggle竞赛方法论/03-案例-1.html">03-案例-1 · 模型融合与后处理的冠军实例（一）</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../Kaggle竞赛方法论/03-案例-2.html">03-案例-2 · 模型融合与后处理的冠军实例（二）</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="xref">这一章连到哪里</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">去哪</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">数学原理 08 偏差方差分解</th><td>集成为什么有效的数学答案：方差项里有个相关系数 ρ，这就是「要多样性」的出处</td></tr><tr><th scope="row">ML基础 04 决策树与集成学习</th><td>Bagging / Boosting / Stacking 的原始形态</td></tr><tr><th scope="row">推荐算法 18 进阶专题</th><td>知识蒸馏那一节讲了软标签为什么比硬标签信息多</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="ckpt">✅ 检查点</h2>
+  <p>1. 融合在什么条件下可能有效？为什么“预测差异更大”不等于“评分一定更高”？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 造模型多样性有哪几条路？哪条最便宜？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 「特征级融合」和「预测级融合」的区别是什么？各适合什么场景？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 为什么融合权重不能直接在 LB 上搜？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. Snapshot Ensemble 的巧妙之处在哪？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. 规则后处理为什么在很多赛题里是稳定的分数来源？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 误差互补且单模型质量、权重合适时，融合可能改善评分；不保证优于最佳单模型。在 M 个预测器等权、方差都为 σ²、任意两者相关系数相同为 ρ 的简化模型下，Var(平均) = ρσ² + (1−ρ)σ²/M；这只描述随机预测的方差，不包含偏差、校准、阈值及具体评分指标。一般加权融合的方差为 wᵀΣw。是否采用仍应在与调权重分开的验证层评估。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ①不同随机种子（最便宜，改一个数字）②不同模型架构 ③不同特征子集 ④不同数据划分/采样 ⑤不同损失函数或目标 ⑥不同输入尺度/预处理。改种子通常只需很小的代码改动；实际训练成本和互补程度仍需测量。不同架构不保证比不同种子更互补，应比较独立验证结果与资源开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 预测级融合是把各模型的预测结果加权平均（简单、通用、不需要重训）；特征级融合是把各模型的中间表示拼起来再训一个头（能学到更复杂的组合，但要重训且容易过拟合）。时间紧、模型异构 → 预测级；有充足数据和时间、想榨干最后一点 → 特征级。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 因为 LB 只给你一个分数，你在上面搜权重等于把 LB 当成了验证集——反复按 LB 选择可能引入选择偏差，私榜（Private LB）可能下降。可在合适划分产生的 OOF 预测上选择权重，再用独立留出集或外层验证估计泛化；OOF 本身不保证免于过拟合。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 一次训练里拿到多个模型。用周期性的学习率调度，每次学习率降到谷底时保存一个检查点——这些检查点可能位于不同的参数区域，但不保证对应不同局部极小值或具有互补错误；需检查预测与验证表现。它们共享一次训练过程，仍有延长训练、保存和多次推理的成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. 因为模型学的是统计规律，而规则能编码硬约束。比如「预测值必须非负」「同一订单的多行预测必须一致」「这个类别在测试期不可能出现」——这些是模型不知道但你知道的东西。它是把领域知识补回去的最直接手段，而且通常很稳（不依赖数据分布）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="recap">本节回顾</h2>
+  <p>先记住这几件事</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>融合依靠模型错误的互补，而不是单纯增加模型数量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 OOF 预测选择融合方法和权重，避免围着公榜反复试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>后处理只补入可信约束，并在验证集上检查是否真的提升。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-案例-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-案例-1</span>
+          <span class="chapter-card-title">训练策略与正则化的冠军实例</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-案例-1.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-案例-1</span>
+          <span class="chapter-card-title">模型融合与后处理的冠军实例（一）</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

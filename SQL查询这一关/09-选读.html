@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-选读 · MySQL 8.4：统计怎样连到计划与排序 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="09-选读.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-选读 · MySQL 8.4：统计怎样连到计划与排序</span>
+  <span class="prevnext"><a href="09-5.html" aria-label="上一页">←</a>
+  <a href="10-拿SQL审问一份数据.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 09-选读</p>
+  <h1 id="page-title">09-选读 · MySQL 8.4：统计怎样连到计划与排序</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>这一页收的是 09-2 连接顺序的可选深入，不读不影响主线：MySQL 8.4 里统计、估计行数、候选代价怎样决定计划，能否按索引顺序交付结果，以及 filesort 和排序缓冲的诊断。</p>
+  
+  
+  <p class="prereq"><strong>先修：</strong>09-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 1 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">MySQL 8.4：统计怎样连到计划与排序</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="s1">MySQL 8.4：统计怎样连到计划与排序</h2>
+  <p>本块只解释 MySQL 8.4 的有限机制。09-2 的 SQLite 连接实验与 6000 行夹具、历史计划和耗时均保持原义，不能拿它们证明 MySQL 的执行过程。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>统计 → 估计行数 → 候选代价 → 选计划。优化器在语义和适用条件允许的候选中比较表扫描、索引范围/查找等访问路径，以及不同连接顺序和可用连接算法；不会保证穷举所有计划。表/索引统计及可用直方图等帮助估计选择性，影响各步输入、输出行数，再结合取行、比较等操作的代价模型比较候选。代价是估计值，不是保证的毫秒数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如，若先过滤的一表预计只留下少量行，后续连接的预计组合数可能降低；若估计偏差大，选择也可能不佳。传统格式里的 rows × filtered / 100 可理解为当前表每次访问后预计传给下一连接阶段的行数，完整连接还涉及前序循环。EXPLAIN 看估计，EXPLAIN ANALYZE 会实际执行并报告行数、循环和时间；本块没有新增 MySQL 实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>能按索引顺序交付：</strong>索引键顺序、排序方向及前导键等值约束等满足要求时，可能省去额外排序。例如有 (a,b) 索引、WHERE a=常量 ORDER BY b 是候选形状；是否选它还要比较取额外列/回表等成本。多表连接又有适用限制，不是存在同名索引就一定采用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>不能这样交付：</strong>MySQL 可增加 filesort 排序阶段。Using filesort 表示额外排序，不等于一定落盘，也不表示过滤条件没用索引。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>排序数据能放入内存：</strong>排序缓冲按需增长，受 sort_buffer_size 限制，可在内存完成。放不下时可能把有序分段写入临时文件，再归并；排序元组宽度、行数、LIMIT 等都会影响过程，没有固定行数阈值或提速保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>诊断时把排序标记与实际证据分开：</strong>优化器 trace 的临时文件/峰值内存信息、同一受控时段的 Sort_merge_passes 变化可帮助判断；仅凭 Using filesort 不能判断是否用了磁盘。这里的排序临时文件也不等同于所有内部临时表。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>MySQL 8.4 条件过滤与行数、代价模型、ORDER BY 与 filesort、EXPLAIN / ANALYZE。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-5.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-5</span>
+          <span class="chapter-card-title">一条查询慢了，按什么顺序查</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-拿SQL审问一份数据.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10</span>
+          <span class="chapter-card-title">拿 SQL 审问一份数据</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,852 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05-1 · LLM 流式为什么默认选 SSE？ · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="05-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">05-1 · LLM 流式为什么默认选 SSE？</span>
+  <span class="prevnext"><a href="05-流式输出.html" aria-label="上一页">←</a>
+  <a href="05-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 05-1</p>
+  <h1 id="page-title">05-1 · LLM 流式为什么默认选 SSE？</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>LLM 的回答是服务器单向持续输出，默认用 SSE：它沿用一次 HTTP 响应，只规定事件格式。WebSocket 多出的是上行，只有真要边说边打断时，才值得承担心跳、重连、鉴权和代理兼容。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出流式改善的是哪一段等待；按方向和代价在 SSE、WebSocket、自定义流式响应体之间选一个；分清持续响应、持久连接、连接池和应用心跳各自保证什么。</p>
+  <p class="prereq"><strong>先修：</strong>04 调用层（一次请求怎样发出、怎样超时）。本页只管后端 → HTTP 这一半，浏览器那一半在第 10 章。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 为什么必须流式</a><a href="#s2">2. 三种通道，为什么 LLM 场景通常选 SSE</a><a href="#s3">3. 同样是 HTTP，承载与复用不同</a><a href="#s4">4. 把响应、连接和心跳分别看</a><a href="#s5">5. WebSocket：一段最小状态轨迹</a><a href="#s6">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把 SSE 当成 HTTP/1.1 的 chunked。事件边界和传输分帧是两层，一个事件可以跨多个 chunk，一个 chunk 也可以装多个事件（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 为什么必须流式</h2>
+  <p>一次长回答生成几十秒是常态。非流式下，页面等整段生成并返回后才能显示内容；流式下，第一段内容到了就能显示。首段仍要等排队、模型生成和链路转发，不能按一次网络往返来估算。流式改善的是等待中的反馈，整段生成耗时仍需单独测量。用户因长时间没反馈而重发时，还可能多触发一次生成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 三种通道，为什么 LLM 场景通常选 SSE</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">通道</th><th scope="col">方向</th><th scope="col">代价</th><th scope="col">什么时候选它</th></tr></thead>
+  <tbody><tr><th scope="row">SSE（text/event-stream）</th><td>服务器 → 客户端单向</td><td>沿用 HTTP 响应；仍需处理断连、缓冲和资源占用</td><td>默认选它。LLM 输出天然是单向的</td></tr><tr><th scope="row">WebSocket</th><td>双向</td><td>建立 WebSocket 会话；需处理心跳、重连、鉴权和代理兼容</td><td>真的需要边说边打断：语音、协同编辑、实时打断生成</td></tr><tr><th scope="row">自定义流式响应体</th><td>单向</td><td>自行定义消息边界；HTTP/1.1 chunk 边界不能代替它</td><td>你确实只吐纯文本、且不打算加任何元信息时</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>SSE 规定的是 HTTP 响应体里的事件格式：媒体类型是 text/event-stream，用 UTF-8 文本和空行分隔事件。HTTP/1.1 的 chunked 是另一层的消息分帧；一个事件可以跨多个 chunk，一个 chunk 也可以装多个事件。换成 HTTP/2 后，内容由 DATA 帧承载，不能使用 Transfer-Encoding: chunked，SSE 事件格式仍可保留。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>WebSocket 提供双向消息通道，适合确实需要持续双向交换的场景。本章的生成请求用一次 POST 发起、后续主要接收输出，先用流式 HTTP 即可；是否换通道要看交互需求。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 同样是 HTTP，承载与复用不同</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">版本</th><th scope="col">承载与响应体</th><th scope="col">复用的边界</th></tr></thead>
+  <tbody><tr><th scope="row">HTTP/1.1</th><td>TCP；无预知长度的持续响应常用 chunked 编码</td><td>默认允许持久连接复用多次请求；流水线的响应仍须按请求顺序返回，并发常靠多个连接</td></tr><tr><th scope="row">HTTP/2</th><td>TCP；HEADERS / DATA 帧</td><td>一条连接交错多个流；TCP 丢包仍可能阻塞其上的多个流，不等于消除所有队头阻塞</td></tr><tr><th scope="row">HTTP/3</th><td>QUIC（基于 UDP）；HTTP 帧映射到 QUIC 流</td><td>由 QUIC 提供可靠流与复用，避免 TCP 的跨流队头阻塞；仍有拥塞、资源与应用依赖</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>HTTP 管方法、状态码和字段等请求/响应语义；HTTPS 为通信增加身份验证、机密性与完整性保护。常见 HTTP/1.1、HTTP/2 的 HTTPS 使用 TLS，HTTP/3 的 QUIC 集成 TLS 1.3。加密不替代应用鉴权，也不保证响应及时、不重试或不丢业务结果。证书与握手机制见 证书与 TLS 原节。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>HTTP/1.0 和 1.1 在连接与消息长度上的差别（见 05-选读 第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 把响应、连接和心跳分别看</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">对象</th><th scope="col">它解决什么</th><th scope="col">不能由它推出什么</th></tr></thead>
+  <tbody><tr><th scope="row">持续响应（SSE）</th><td>同一次请求的响应体持续产生事件</td><td>一次请求结束不必关闭承载连接；持续响应也要占用并发与内存资源</td></tr><tr><th scope="row">持久连接</th><td>连接可供多次请求复用；HTTP/1.1 默认支持</td><td>不自动推送事件，也不承诺永不超时</td></tr><tr><th scope="row">连接池</th><td>客户端管理可复用连接及并发上限，减少反复建连</td><td>不是持久化消息队列；流占用连接/流配额仍受客户端实现限制</td></tr><tr><th scope="row">应用心跳</th><td>例如 SSE 注释 : ping\n\n，帮助应对空闲超时</td><td>不是 TCP keepalive，也不证明某条业务消息已落库或已被用户消费</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>因此，关闭标签、取消请求、结束 HTTP 流、关闭底层连接是不同事件。HTTP/2 连接可能还承载其他流；后端应依赖框架的断连/取消通知并清理本次生成资源，不能根据「用户关页」推断某条 TCP 必然立刻关闭。05-4 第 2 节继续处理取消与上游收尾。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. WebSocket：一段最小状态轨迹</h2>
+  <p>下面的 Upgrade / 101 仅指 HTTP/1.1 握手：客户端发送带 Upgrade: websocket、Connection: Upgrade、Sec-WebSocket-Key 和版本字段的请求；服务端验证请求并返回 101 与正确的 Sec-WebSocket-Accept，客户端核验后进入 OPEN。HTTP/2 不使用这个 101 路径；双方协商支持 RFC 8441 时，可用扩展 CONNECT 在一个流内建立 WebSocket。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>CONNECTING → 握手成功 → OPEN</span>
+<span>OPEN ↔ 文本/二进制消息（一个消息可拆成多个帧）</span>
+<span>OPEN → Ping → 对端 Pong（控制帧；不是业务确认）</span>
+<span>OPEN → Close ↔ Close → CLOSED</span>
+<span>异常断开 → CLOSED → 应用退避后重新握手 → 新会话</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>协议 Ping/Pong 由端点实现处理，浏览器 JavaScript 的 WebSocket API 不直接暴露这些控制帧；需要应用可见的探活时，可以另约定消息与超时。重连不会自动重放业务消息：例如客户端最后处理到序号 42，断开后重新建连时，43 是否已写入、是否需从 42 之后补拉，要由服务端保留记录与客户端游标/去重约定决定。这个轨迹只是协议与业务边界说明，未执行真实网络或规模压测；稳定业务标识的作用见 幂等原节。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>RFC 9112 §9.3、RFC 9113 §2/8.1、RFC 9114 §2、RFC 9110 §4.2.2、RFC 6455 §5/7、RFC 8441 §4、WebSockets 标准 §5。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>想定位「半条消息、连接没关或超时后结果未知」，看 05-选读 的字节流、三种证据和连接关闭；那一页还有协同编辑和弹幕扇出各一个例子。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">回顾与衔接</h2>
+  <p>SSE 是事件格式；HTTP/1.1 chunked、HTTP/2 DATA 是承载分帧，这点约定换来「以后加错误帧、用量帧、工具状态不用重写前端」。WebSocket 不是「更高级的 SSE」，它多的是上行，而 LLM 的上行一个普通 POST 就够。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>和智能体工程 16c 的分工：</strong>那边讲「为什么要流式、护栏怎么和流式配合」，是产品视角；这一章讲工程链路：报文怎么编、被谁吃掉了、错了怎么办、断了怎么办。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>05-2 讲 SSE 报文的格式，以及浏览器怎样从字节里切出完整事件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. SSE 和「裸分块传输」的区别只有一点，是哪一点？换来了什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么 LLM 场景通常不需要 WebSocket？上它要额外承担哪四件事？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. SSE 规定事件格式，空行结束一个事件；HTTP/1.1 chunked 和 HTTP/2 DATA 是承载层的分帧，边界不必与事件重合。换来的是「以后要加错误、用量、工具状态时不用重写前端」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 因为 LLM 输出是单向的，上行只有「用户又发了一条消息」，一个普通 POST 就够。上 WebSocket 等于把心跳、重连、鉴权、代理兼容四件事全揽到自己身上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="05-流式输出.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05</span>
+          <span class="chapter-card-title">流式输出</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-2</span>
+          <span class="chapter-card-title">SSE 报文长什么样，浏览器怎样切出完整事件？</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

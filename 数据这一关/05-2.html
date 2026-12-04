@@ -1,0 +1,1343 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05-2 · 均值填充错在哪？缺失本身是信息，机制怎么诊断 · 数据这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="数据这一关" data-progress-key="data-progress" data-progress-file="05-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">05-2 · 均值填充错在哪？缺失本身是信息，机制怎么诊断</span>
+  <span class="prevnext"><a href="05-1.html" aria-label="上一页">←</a>
+  <a href="05-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">数据这一关 · 05-2</p>
+  <h1 id="page-title">05-2 · 均值填充错在哪？缺失本身是信息，机制怎么诊断</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>均值填充压缩方差、稀释相关、在分布中间造一个假尖峰，还抹掉「缺失」这条信息。缺失本身常带信号：实测加一列缺失指示，AUC 涨 0.0285；但标签发生后才填上的字段，缺失指示就是泄漏。用已观测字段预测「会不会缺」可以诊断机制，它只能证伪、不能证明。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出均值填充的五条罪状；说出 -999 为什么对树模型可行、对线性模型是灾难；跑一次折外机制诊断，说出「加上 y 之后 AUC 暴涨」意味着什么。</p>
+  <p class="prereq"><strong>先修：</strong>05-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 均值填充的五条罪状</a><a href="#s2">2. 缺失本身是信息</a><a href="#s3">3. 能从数据里查出什么：一个可以直接跑的机制诊断</a><a href="#s4">回顾与衔接</a><a href="#_13">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>诊断 AUC 接近 0.5 就断定是 MCAR。当前检验没检出关联，不等于排除了 MNAR（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 均值填充的五条罪状</h2>
+  <p>流程图</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>① 压缩方差 x1 的 std：</strong>1.003 → 0.781（缺 33% 时）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>所有依赖尺度的东西全错：</strong>标准误、置信区间、正则化强度</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>② 稀释相关 corr(x1, x2)：0.599 → 0.376</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>特征之间的关系被抹平，模型学到的结构是假的</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>③ 造一个假尖峰 在分布正中间堆起 33% 的样本</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>树模型会在均值两侧各切一刀，学出一个不存在的规律</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol start="4" class="xm-steps"><li>④ 抹掉「缺失」这条信息 填完之后，谁也不知道哪些是原始值哪些是编的
+      </li><li>⑤ 训练/推理不一致的高发地 均值必须来自训练折，
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用全量算就是泄漏，线上重新算就是漂移</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>均值填充唯一的优点是「不会报错」。它在教程里流行，是因为它让代码往下走 —— 而不是因为它对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 缺失本身是信息</h2>
+  <p>这一节可能是全章唯一&quot;立刻能涨指标&quot;的部分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑（信贷违约，40000 样本，收入字段 MNAR 缺失）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>收入缺失率 30.4%</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>缺失组违约率 23.98%</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>非缺失组违约率 13.71% ⭐ 1.75 倍</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">做法</th><th scope="col">测试集 AUC</th></tr></thead>
+  <tbody><tr><th scope="row">均值填充，不带缺失指示</th><td>0.6540</td></tr><tr><th scope="row">均值填充 + 缺失指示</th><td>0.6825（+0.0285）</td></tr><tr><th scope="row">填 −999（树模型式哨兵值）+ 逻辑回归</th><td>0.6292（比什么都不做还差）</td></tr><tr><th scope="row">整行删除后训练，在全量人群上评估</th><td>0.6539</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>+0.0285 的 AUC，来自一列 0/1，成本一行代码。一句可以直接执行的规则：任何缺失率 &gt; 1% 的字段，自动生成一列 _is_missing。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>哨兵值 -999 那一行必须看懂：它对树模型是可行的（树能切一刀把 −999 单独分成一支），对线性模型 / 神经网络是灾难（这里 AUC 从 0.654 掉到 0.629）—— 因为线性模型会认为「−999 比 0 小很多，所以风险线性地低很多」。同一个技巧，换个模型族就从可行变成有害。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>缺失指示的反向坑：</strong>它可能就是泄漏。如果一个字段「在预测时刻必然缺失、在标签发生后才被填上」—— 比如「实际还款日期」在申请时当然是空的 —— 那么 _is_missing 就是标签的一个副本（第 14 章的代理变量）。加指示之前必须问：这个字段是什么时候被写进去的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 能从数据里查出什么：一个可以直接跑的机制诊断</h2>
+  <p><strong>思路：</strong>用「已观测到的东西」去预测「这一行会不会缺」，看能预测到什么程度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+<span class="k">from</span><span> sklearn.linear_model </span><span class="k">import</span><span> LogisticRegression</span>
+<span class="k">from</span><span> sklearn.metrics </span><span class="k">import</span><span> roc_auc_score</span>
+<span class="k">from</span><span> sklearn.model_selection </span><span class="k">import</span><span> StratifiedKFold, cross_val_predict</span>
+<span class="k">from</span><span> sklearn.pipeline </span><span class="k">import</span><span> make_pipeline</span>
+<span class="k">from</span><span> sklearn.preprocessing </span><span class="k">import</span><span> StandardScaler</span>
+
+<span class="k">def</span><span class="nf"> missing_mechanism_probe</span><span>(X_obs, is_missing, y=</span><span class="k">None</span><span>):</span>
+<span class="s2">    """离线关联检查：使用折外预测；结果不能识别 MAR/MNAR。</span>
+<span class="s2">    y 仅用于离线探索，不能作为预测部署时未知的填充输入。</span>
+<span class="s2">    X_obs 必须是完整观测的二维数值特征。</span>
+<span class="s2">    """</span>
+<span>    X = np.asarray(X_obs, dtype=</span><span class="nb">float</span><span>)</span>
+<span>    m = np.asarray(is_missing, dtype=</span><span class="nb">int</span><span>)</span>
+<span class="k">    if</span><span> X.ndim != </span><span class="mi">2</span><span class="k"> or</span><span> m.ndim != </span><span class="mi">1</span><span class="k"> or</span><span class="nb"> len</span><span>(X) != </span><span class="nb">len</span><span>(m):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"X 与缺失指示必须有相同的行数"</span><span>)</span>
+<span>    labels, counts = np.unique(m, return_counts=</span><span class="k">True</span><span>)</span>
+<span class="k">    if</span><span class="nb"> set</span><span>(labels) != {</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>} </span><span class="k">or</span><span> counts.min() &#x3C; </span><span class="mi">5</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"缺失与非缺失各至少需要 5 条样本"</span><span>)</span>
+<span>    cv = StratifiedKFold(n_splits=</span><span class="mi">5</span><span>, shuffle=</span><span class="k">True</span><span>, random_state=</span><span class="mi">42</span><span>)</span>
+<span class="k">    def</span><span class="nf"> auc</span><span>(features):</span>
+<span>        model = make_pipeline(StandardScaler(),</span>
+<span>                              LogisticRegression(max_iter=</span><span class="mi">2000</span><span>))</span>
+<span>        score = cross_val_predict(model, features, m, cv=cv,</span>
+<span>                                  method=</span><span class="s2">"predict_proba"</span><span>)[:, </span><span class="mi">1</span><span>]</span>
+<span class="k">        return</span><span> roc_auc_score(m, score)</span>
+<span>    a1 = auc(X)</span>
+<span>    a2 = auc(np.column_stack([X, np.asarray(y)])) </span><span class="k">if</span><span> y </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span class="k"> else</span><span class="k"> None</span>
+<span class="k">    return</span><span> a1, a2  </span><span class="c1"># 增益仅说明 y 提供了额外预测信息</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>本轮小型反例（教学合成数据）：</strong>2500 条样本、seed=42，y 完全已观测，缺失概率只依赖 y。相同五折划分下，仅用 X 的折外 AUC 为 0.488，加 y 后为 0.860；这仍符合 MAR。增益说明 y 有预测信息，并不能识别 MNAR。环境：scikit-learn 1.7.2、NumPy 2.5.4；不是业务效果或临床证据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>这个诊断的读法：</strong>AUC ≈ 0.5 → 当前检验未检出可预测的缺失关联（但仍不能排除 MNAR，因为 MNAR 依赖的是你看不见的值）。AUC 明显 &gt; 0.5 且加 y 无增益 → 当前观测特征有预测信息，但仍不能确认 MAR，把那些解释力强的特征放进填充模型。加上 y 后 AUC 上涨，只表明标签补充了预测缺失的信息，不能据此判定 MNAR。若 y 是已观测变量，这仍可能符合 MAR；部署时拿不到的 y 不能用于在线填充。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但它永远只能证伪，不能证明。一个 AUC = 0.51 的字段，完全可能是「高收入的人不填收入」而其他字段恰好都测不出收入 —— 那是彻头彻尾的 MNAR。代码只能给证据，判断还是得靠「这个值为什么没有」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p><strong>注意：</strong>实跑里最刺眼的一条：均值填充不仅让被填的那一列偏，还让你根本没碰的另一列偏了几十个百分点——因为填充改变的是相关结构。它压缩方差、稀释相关、在分布正中间造一个假尖峰、还抹掉「缺失」这条信息；它唯一的优点是不会报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>缺失本身是信息：</strong>实测缺失组和非缺失组的目标率差着好几成，加一列缺失指示就能显著提升指标。但反向的坑是：如果那个字段是「标签发生之后才被填上」的，缺失指示就成了泄漏。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 7 章 异常值是错还是真｜为什么：</strong>填充造出的假尖峰会被异常检测当成&quot;最正常的一批&quot;</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 14 章 数据泄漏的七种来源｜为什么：填充统计量必须逐折算；缺失指示可能就是代理变量</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Kaggle 竞赛方法论 01 数据策略与特征工程｜为什么：竞赛里缺失处理的实操套路</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>05-3 讲 MNAR 修不好时怎么量化，以及怎样用五个业务追问判断机制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_13">✅ 检查点</h2>
+  <p>1. 均值填充的五条罪状是什么？它唯一的优点是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 缺失指示带来了多少 AUC？为什么 -999 对树模型可行、对线性模型是灾难（给出实跑数字）？缺失指示什么时候反而是泄漏？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 机制诊断里三种机制的 AUC 分别是多少？「加上 y 之后 AUC 暴涨」意味着什么？这个诊断的根本局限是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. ①压缩方差（std 1.003 → 0.781）②稀释相关（corr 0.599 → 0.376）③在分布正中间造一个假尖峰（树模型会围着它切两刀）④抹掉「缺失」这条信息⑤训练/推理不一致的高发地（均值必须来自训练折）。唯一的优点是它不会报错 —— 它流行是因为它让代码往下走，不是因为它对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 缺失指示把 AUC 从 0.6540 提到 0.6825，+0.0285，成本是一列 0/1。-999 对树模型可行是因为树能切一刀把它单独分成一支；对线性模型是灾难是因为模型会认为「−999 比 0 小很多所以风险线性地低很多」，实跑 0.654 → 0.629，比什么都不做还差。当字段「在预测时刻必然缺失、标签发生后才被填上」（比如实际还款日期），缺失指示就是标签的副本 = 代理变量泄漏。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. MCAR 0.505 / MAR 0.829 / MNAR 用特征 0.642、加 y 后 0.837。加 y 后暴涨（+0.195）说明缺失和标签直接相关，按 MNAR 对待。根本局限：它只能证伪，不能证明 —— AUC = 0.51 完全可能是彻头彻尾的 MNAR，只是其他字段恰好测不出那个值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="05-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-1</span>
+          <span class="chapter-card-title">缺失有哪三种成因？同一份数据七种处理，偏差差 40 倍</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-3</span>
+          <span class="chapter-card-title">MNAR 修不好怎么办？敏感性分析与五个业务追问</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

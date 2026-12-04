@@ -1,0 +1,765 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03c-1 · 重试为什么在 AI 应用里一定会发生？幂等、安全与相同响应 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="03c-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03c-1 · 重试为什么在 AI 应用里一定会发生？幂等、安全与相同响应</span>
+  <span class="prevnext"><a href="03c-幂等与条件请求.html" aria-label="上一页">←</a>
+  <a href="03c-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 03c-1</p>
+  <h1 id="page-title">03c-1 · 重试为什么在 AI 应用里一定会发生？幂等、安全与相同响应</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>出错时客户端分不出「没做成」和「做成了但回复没送到」，只能在丢单和重复之间二选一，所以服务端要让重试不再有代价。安全指客户端没有请求改变资源状态，幂等指重复相同请求的预期效果与一次相同，响应可以不同。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出本板块自己在哪三处制造重复请求；判断 GET、PUT、DELETE、POST、PATCH 是否安全、是否幂等；解释 DELETE 第二次返回 404 为什么仍然幂等，PATCH 的幂等取决于什么。</p>
+  <p class="prereq"><strong>先修：</strong>03b 接口的形状；04 调用层的重试白名单。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 为什么这一章在 AI 板块里</a><a href="#s2">2. 幂等 ≠ 安全 ≠ 相同响应</a><a href="#s3">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为写了 PUT 就自动幂等。把 PUT 实现成「往列表里追加一条」照样不幂等，幂等是你实现出来的承诺（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 为什么这一章在 AI 板块里</h2>
+  <p>你的接口迟早会收到同一个请求的第二份拷贝 —— 问题不是「怎么不让它发生」，是「它发生时账上会不会多一笔」。三样东西解决它：Idempotency-Key（同一次意图只执行一次）、ETag（没变就别再传一遍）、If-Match（别无声覆盖别人的修改）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>普通 Web 教程把幂等放在「进阶话题」。在这里它是基础题，因为本板块自己就在三处制造重复请求：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">哪一章</th><th scope="col">它做了什么</th></tr></thead>
+  <tbody><tr><th scope="row">04 · 调用层</th><td>重试白名单让 429 / 5xx / 超时自动重发，而读取超时是几十秒量级。那张表的原话：「读取超时要小心，上游可能已在生成，重试 = 付两次钱」</td></tr><tr><th scope="row">10 · 把流式接到界面上</th><td>第七节：前端自动重发 = 一次真金白银的新调用；结论是「一定要自动重试，就必须配合幂等键」</td></tr><tr><th scope="row">11 · 长任务与队列</th><td>11-3 第 1 节开头：任务被执行两次不是「可能」，是「一定」</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>根问题只有一句：</strong>出错时客户端分不出「没做成」和「做成了但回复没送到」 —— 两者在它眼里都只是一个超时。它只能二选一：不重试（可能丢单）或重试（可能重复）。服务端要给同一意图一个可查询、可核对的结果，减少重复副作用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一个没有幂等保护的 POST /charges：上游生成慢触发 04 章那条自动重试，而上游其实已经在生成 —— 同一业务意图可能变成两次扣费或生成，全程不报错，日志里是两条漂亮的 200。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 幂等 ≠ 安全 ≠ 相同响应</h2>
+  <p>安全（safe）表示客户端没有请求改变资源状态；幂等（idempotent）表示重复相同请求的预期效果与一次相同。日志等附带记录可以改变，响应也可以不同。依据 RFC 9110 §9.2.1–2。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方法</th><th scope="col">安全</th><th scope="col">幂等</th><th scope="col">备注</th></tr></thead>
+  <tbody><tr><th scope="row">GET / HEAD</th><td>✅</td><td>✅</td><td>安全的一定幂等，反过来不成立</td></tr><tr><th scope="row">PUT</th><td>❌</td><td>✅</td><td>「把它替换成这个样子」</td></tr><tr><th scope="row">DELETE</th><td>❌</td><td>✅</td><td>第一次 204、第二次 404，响应不同，它仍然幂等</td></tr><tr><th scope="row">POST</th><td>❌</td><td>❌</td><td>「再来一件」</td></tr><tr><th scope="row">PATCH</th><td>❌</td><td>看实现</td><td>见下</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>第三行最常被答错：</strong>幂等说的是状态 —— 两次之后那东西都没了，状态一致，变的只是响应。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>PATCH 幂不幂等全看这条判据：</strong>「绝对」的操作幂等，「相对」的不幂等。{&quot;title&quot;: &quot;新标题&quot;}（赋值）幂等；{&quot;views&quot;: &quot;+1&quot;}（增量）不幂等。同理 balance = 70 幂等，balance -= 30 不幂等。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>幂等是你实现出来的协议承诺，不是写了 PUT 就自动有的。把 PUT 实现成「往列表里追加一条」照样不幂等 —— 只是它违反了所有人对 PUT 的预期，而客户端、代理、重试库全都按那个预期在行动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>这一节兑现的是一张欠条：</strong>04 的重试白名单和 11 的死信规则都在讲「哪些错该重试」，没人讲过「哪些请求经得起被重试」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p><strong>根问题：</strong>出错时客户端分不出「没做成」和「做成了但回复没送到」，只能在丢单和重复之间二选一。服务端的活，是让「重试」不再有代价。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这在本板块是基础题，因为板块自己就在制造重复：调用层必须检查超时后的结果和安全重放条件、前端重发是一次真金白银的新调用、队列里任务可能重复执行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>安全表示客户端没有请求改变资源状态。幂等比较重复相同请求的预期效果，响应和附带日志可以不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>04 · 调用层｜为什么：</strong>那一章先判断错误可否恢复，再判断原操作能否安全重放。发送后的超时可能需要查询原结果</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>03b · 接口的形状｜为什么：</strong>那一章讲资源、方法和状态码的整体选择。本章接着拆开业务重放、缓存验证与写入前置条件</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>03c-2 讲服务端拿到 Idempotency-Key 之后要回答哪四个问题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 「安全」「幂等」「相同响应」分别是什么？DELETE 第二次返 404，它还幂等吗？PATCH 幂不幂等取决于什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 安全表示客户端没有请求改变资源状态。幂等看重复相同请求的预期效果是否与一次相同。附带日志和响应可以不同 —— DELETE 第二次返 404 仍然幂等，两次之后那东西都没了。PATCH 取决于补丁语义：「绝对」的操作幂等（{&quot;title&quot;: &quot;新标题&quot;}），「相对」的不幂等（{&quot;views&quot;: &quot;+1&quot;}）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03c-幂等与条件请求.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03c</span>
+          <span class="chapter-card-title">幂等与条件请求：让「重试」变成安全动作</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03c-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03c-2</span>
+          <span class="chapter-card-title">服务端拿到 Idempotency-Key 之后，要回答哪四个问题？</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

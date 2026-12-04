@@ -1,0 +1,1402 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>11-4 · 学出来的重排；怎么衡量多样性 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="11-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">11-4 · 学出来的重排；怎么衡量多样性</span>
+  <span class="prevnext"><a href="11-3.html" aria-label="上一页">←</a>
+  <a href="11-5.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 11-4</p>
+  <h1 id="page-title">11-4 · 学出来的重排；怎么衡量多样性</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>学出来的重排输出不同：PRM 给每项重新打分，Seq2Slate 逐个挑下一项，GRN 让生成器和评估器协作，PIER 先筛候选排列再评价；论文结果都有各自的协议，本章没有复现。衡量多样性先看指标在量什么：ILD 是列表内两两余弦距离的平均，同向、正交、反向分别是 0、1、2；Coverage、Gini 与 Entropy、类目数、意外发现和新颖性各量一件不同的事。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出四种学出来的重排各输出什么；说出至少三个多样性指标各在看什么、分母或方向是什么；运行 ILD 代码，说出零向量为什么要报错。</p>
+  <p class="prereq"><strong>先修：</strong>11-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 学出来的重排：先分清输出是什么</a><a href="#s2">2. PRM（Personalized Re-ranking，阿里 2019）</a><a href="#s3">3. 生成式与排列级方法：三种不同路径</a><a href="#s4">4. 怎么衡量多样性？先看指标在量什么</a><a href="#s5">5. 独立入口 3：稳定计算平均余弦距离</a><a href="#s6">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为余弦距离在 0 到 1 之间。方向相反的两个向量距离是 2（第 5 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 学出来的重排：先分清输出是什么</h2>
+  <p>有的模型给每项重新打分，有的逐个挑下一项，有的比较整份排列。它们都能考虑列表上下文，但不是同一个算法。这里的“生成”主要指生成候选物品的排列，不是让语言模型写一段文字。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. PRM（Personalized Re-ranking，阿里 2019）</h2>
+  <p>PRM 在初始候选列表上引入个性化信息，用类似 Transformer 的自注意力编码，让物品互相参考，再输出上下文相关的重排分数。自注意力表示如何汇集信息，不等于已经证明了物品之间的因果作用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 输入初始列表及其物品/用户信息，例如当前教学任务的 50 个候选。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 用列表编码建模物品关系，并结合个性化表示。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 输出每项的重排分数，再按目标组织列表。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型可以尝试学习“相近商品适合一起比较”或“不同商品存在互补”等模式；同类多不一定坏。规则也能表达一部分这些关系，模型是否学好要看目标、数据和验证，不能靠“用了 Transformer”保证。PRM 作者论文。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 生成式与排列级方法：三种不同路径</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">Seq2Slate：根据已经选出的项，再选下一项</h3>
+  <p>用循环网络和指针式解码逐项选候选；“指针”在这里就是指向候选列表中的某个物品。论文同时讨论监督训练和 REINFORCE 策略梯度训练，不要求一定再训练一个 GRN 式评估器。Seq2Slate §2–3。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">GRN：生成器与评估器协作</h3>
+  <p>评估器（Evaluator）学习评价列表，生成器（Generator）用 GRU 循环网络、注意力和指针逐项挑选。论文先训练评估器，再用它指导生成器的策略梯度训练；这是一个具体架构，不是所有重排的定义。GRN 作者论文。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">PIER：先筛候选排列，再评价排列上下文</h3>
+  <p>FPSM 模块利用用户的排列级兴趣，通过 SimHash（一种相似性哈希）筛出候选排列；OCPM 模块再对排列的上下文进行评价。它不能简单画成与 GRN 相同的“循环网络一步步选下一项”。PIER §4。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这些模型的论文结果都有自己的数据、训练和评估协议。本章没有复现它们的收益；学习方法也仍要接受业务约束与质量护栏检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 怎么衡量多样性？先看指标在量什么</h2>
+  <p>“种类多”“覆盖广”“不重复”和“让人惊喜”不是同一件事。先选符合问题的指标，再与相关性和用户体验一起读。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ILD（Intra-List Diversity，列表内多样性）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一列表中物品两两距离的平均。本章用余弦距离；高分只说明所选向量空间里较分散，不保证内容质量或留存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Coverage（目录覆盖率）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一个统计期内，被推荐过的不同物品数占可推荐目录的比例。必须固定时间窗与目录分母；覆盖更多不自动等于挖到了有价值的长尾。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Gini / Entropy（曝光分布的不均匀程度 / 熵）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>看曝光是否集中在少数物品。通常 Gini 越低越均匀，Entropy 越高越均匀；二者方向不同，应固定物品集合和统计期。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Category Count（类目数量）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如一屏出现几个不同类目。容易解释，但分类粗细会改变数值，也不能直接代表内容或观点多样。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Serendipity（意外但有用的发现）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同时考虑“没想到”和“相关/有价值”，通常需要明确的预期基线或用户评价；不等于只放冷门内容。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Novelty（新颖性）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>可以用低流行度等代理指标观察。原例的平均流行度越低，只能说推荐更偏冷门，不等于刚发布或用户从未见过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 独立入口 3：稳定计算平均余弦距离</h2>
+  <p>本块自行 import NumPy。输入是“物品数 × 向量维度”的二维实数数组。余弦比较方向，因此先将每行化成单位长度；代码先做一次稳定缩放，避免极大/极小非零向量在求长度时溢出或下溢。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>零向量没有方向，余弦未定义；代码会报错，不能加一个 epsilon 后把它当正常物品。形状为 (0,d)、d&gt;0 的有效二维空输入，或仅有一个有效非零向量时，没有物品对，本例约定返回 0，不是测得列表完全重复。裸 [] 不是这里要求的二维输入，单项零向量也会被拒绝。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>只接二维有限实数：</strong>列数必须大于0；不把错误形状或NaN/Inf变成正常多样性分数。（代码第 4–13 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>稳定单位化，再平均距离：零向量报错，合法空/单项约定0；先按最大分量缩放，最后只取不重复的物品对。（代码第 14–27 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>0、1、2 是方向例子：同向/正交/反向对应0/1/2；极小非零向量仍同向，零向量与NaN被拒绝。（代码第 30–44 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+
+<span class="k">def</span><span class="nf"> intra_list_diversity</span><span>(item_vecs):</span>
+<span class="s2">    """平均余弦距离；空/单项有效列表约定为0，零向量和非有限值报错。"""</span>
+<span>    vectors = np.asarray(item_vecs)</span>
+<span class="k">    if</span><span> vectors.ndim != </span><span class="mi">2</span><span class="k"> or</span><span> vectors.shape[</span><span class="mi">1</span><span>] == </span><span class="mi">0</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"需要 (物品数, 正整数维度) 的二维数组"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.issubdtype(vectors.dtype, np.number) </span><span class="k">or</span><span> np.iscomplexobj(vectors):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"向量必须是实数数组"</span><span>)</span>
+<span>    vectors = vectors.astype(np.float64)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.isfinite(vectors).all():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"向量不能含 NaN/Inf"</span><span>)</span>
+<span>    n = </span><span class="nb">len</span><span>(vectors)</span>
+<span class="k">    if</span><span> n == </span><span class="mi">0</span><span>:</span>
+<span class="k">        return</span><span class="mi"> 0.0</span>
+<span class="c1">    # 先缩放，避免极大/极小非零向量在求平方和时溢出/下溢。</span>
+<span>    scales = np.max(np.abs(vectors), axis=</span><span class="mi">1</span><span>, keepdims=</span><span class="k">True</span><span>)</span>
+<span class="k">    if</span><span> np.any(scales == </span><span class="mi">0</span><span>):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"零向量的余弦未定义"</span><span>)</span>
+<span>    unit = vectors / scales</span>
+<span>    unit /= np.linalg.norm(unit, axis=</span><span class="mi">1</span><span>, keepdims=</span><span class="k">True</span><span>)</span>
+<span class="k">    if</span><span> n &#x3C; </span><span class="mi">2</span><span>:</span>
+<span class="k">        return</span><span class="mi"> 0.0</span>
+<span>    similarity = np.clip(unit @ unit.T, -</span><span class="mi">1.0</span><span>, </span><span class="mi">1.0</span><span>)</span>
+<span>    upper = np.triu_indices(n, k=</span><span class="mi">1</span><span>)</span>
+<span class="k">    return</span><span class="nb"> float</span><span>((</span><span class="mi">1.0</span><span> - similarity[upper]).mean())</span>
+
+
+<span class="k">def</span><span class="nf"> main</span><span>():</span>
+<span>    same = np.array([[</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.], [</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.]])</span>
+<span>    orthogonal = np.eye(</span><span class="mi">2</span><span>)</span>
+<span>    opposite = np.array([[</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.], [-</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.]])</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"同向 / 正交 / 反向:"</span><span>, *(intra_list_diversity(x) </span><span class="k">for</span><span> x </span><span class="k">in</span><span> (same, orthogonal, opposite)))</span>
+<span class="k">    assert</span><span> intra_list_diversity(</span><span class="mi">1e-300</span><span> * same) == intra_list_diversity(same) == </span><span class="mi">0.0</span>
+<span class="k">    assert</span><span> intra_list_diversity(np.empty((</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>))) == </span><span class="mi">0.0</span>
+<span class="k">    assert</span><span> intra_list_diversity(np.array([[</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.]])) == </span><span class="mi">0.0</span>
+<span class="k">    for</span><span> invalid </span><span class="k">in</span><span> (np.zeros((</span><span class="mi">2</span><span>, </span><span class="mi">2</span><span>)), np.array([[np.nan, </span><span class="mi">0</span><span>.], [</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.]])):</span>
+<span class="k">        try</span><span>:</span>
+<span>            intra_list_diversity(invalid)</span>
+<span class="k">        except</span><span class="nb"> ValueError</span><span>:</span>
+<span class="k">            continue</span>
+<span class="k">        raise</span><span class="nb"> AssertionError</span><span>(</span><span class="s2">"无效向量应被拒绝"</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"缩放、空/单项、零向量和NaN检查通过"</span><span>)</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    main()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>本次 NumPy 2.3.5 实跑：</strong>同向、正交、反向的两向量例分别得到 0、1、2；同向向量都乘 1e−300，结果仍为 0。零向量和 NaN 被明确拒绝。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>余弦距离可到 2，不是只在 0–1 之间。这里所有物品对等权，未考虑位置、用户兴趣或点击价值；若改变向量模型、距离定义或权重，比较时必须一起说明，不能只比较一个裸 ILD 数字。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">回顾与衔接</h2>
+  <p>学出来的重排先看它输出的是分数、下一项还是整份排列；多样性指标先看它量的是列表、目录还是曝光分布。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>11-5 讲短期点击和长期体验怎样做实验，以及信息茧房。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 说出至少三个多样性相关指标，并说明它们各自在看什么。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 例如 ILD 看列表内向量距离，Coverage 看给定统计期的目录覆盖，Category Count 看类目数；Gini/Entropy 看曝光分布，Novelty/Serendipity 还需各自定义。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="11-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11-3</span>
+          <span class="chapter-card-title">DPP：用集合的几何关系建模；规则打散</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="11-5.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11-5</span>
+          <span class="chapter-card-title">短期点击与长期体验；信息茧房</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

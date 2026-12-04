@@ -1,0 +1,1120 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02c · 选读：模型怎样逐个 token 生成 · 大模型全景导论</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="大模型全景导论" data-progress-key="overview-progress" data-progress-file="02c-为什么都是Decoder-only.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02c · 选读：模型怎样逐个 token 生成</span>
+  <span class="prevnext"><a href="02-Transformer原理.html" aria-label="上一页">←</a>
+  <a href="03-Tokenizer与上下文.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">大模型全景导论 / 02c</p>
+  <h1 id="page-title">02c · 选读：模型怎样逐个 token 生成</h1>
+  <p class="question">训练能同时算，生成为什么还要逐词走？</p>
+  
+  
+  <p class="dek">把因果掩码、并行训练、小步生成循环与KV缓存的分工串起。</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 8 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#_1">一句话</a><a href="#_2">因果遮罩：不许偷看答案</a><a href="#_3">生成就是一个小循环</a><a href="#decoder-only">为什么叫 Decoder-only</a><a href="#kv-cache">这和 KV Cache 有什么关系？</a><a href="#_6">✅ 检查点</a><a href="#_7">想再深一层，去哪一套</a><a href="#_8">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>可选专题：</strong>想弄清因果遮罩与自回归时进入。token 不等于一个汉字，也不一定等于一个单词。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="_1">一句话</h2>
+  <p>聊天模型的基本工作不是“先想好整段答案再写”，而是：看见左边已经出现的 token，猜下一个 token；猜完，把它放回左边，再猜一次。这是常见因果 Decoder-only 模型的自回归生成方式。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">因果遮罩：不许偷看答案</h2>
+  <p>训练时，完整句子明明就在眼前。若模型能看右边，它只会抄答案，学不会预测。所以我们给注意力加一条规则：位置 i 可以看自己和左边的位置（j ≤ i），再用位置 i 的输出预测第 i+1 个 token；不能看到右边的目标 token。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 792 262" role="img" aria-label="因果遮罩只允许模型看到左侧内容" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1"><path aria-hidden="true" d="M2 3 Q374.4 -2 778 3 L777 247 Q429 252 2 247 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text class="dia-t" x="380" y="27" text-anchor="middle" font-size="16" fill="var(--wb-ink,#344453)" font-weight="700">预测第 4 个 token 时，模型能看哪里？</text><g font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="14" text-anchor="middle"><text x="190" y="63" fill="var(--wb-sub,#586878)">已出现：猫</text><text x="330" y="63" fill="var(--wb-sub,#586878)">追</text><text x="470" y="63" fill="var(--wb-sub,#586878)">老鼠</text><text x="610" y="63" fill="var(--wb-orange-ink,#944618)">？下一个</text><rect x="126" y="82" width="92" height="52" rx="10" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" /><rect x="266" y="82" width="92" height="52" rx="10" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" /><rect x="406" y="82" width="92" height="52" rx="10" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" /><rect x="546" y="82" width="92" height="52" rx="10" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="172" y="114" fill="var(--wb-ink,#344453)">✓ 可看</text><text x="312" y="114" fill="var(--wb-ink,#344453)">✓ 可看</text><text x="452" y="114" fill="var(--wb-ink,#344453)">✓ 可看</text><text x="592" y="114" fill="var(--wb-orange-ink,#944618)">正在猜</text><rect x="296" y="174" width="296" height="30" rx="8" fill="var(--wb-orange,#ffedd5)" /><text x="444" y="195" fill="var(--wb-orange-ink,#944618)">右边还不存在，所以绝不允许看</text></g></svg><figcaption>绿格是可用线索；橙格是正在预测的位置。训练和使用时都遵守同一条规则。</figcaption></figure>
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">生成就是一个小循环</h2>
+  <p>1. 读入已经写好的 token。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为下一个 token 给出概率表。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 选出一个 token，接到句子末尾。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 把新句子再送回去，继续下一步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>这解释了两个现象：</strong>它会慢慢往外吐字；而且前面生成错一个词，后面会顺着这个错误继续写。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_4">训练时其实不是一个字一个字算</h3>
+  <p>生成必须串行，但训练可以并行。训练样本例如“猫追老鼠很快”，会同时要求模型完成四道题：看“猫”猜“追”、看“猫追”猜“老鼠”、看“猫追老鼠”猜“很”……</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>因果遮罩保证每个位置只能使用自己及左边的信息，于是这些题可以在一张矩阵里同时算出来，又不会泄题。这就是为什么训练能把 GPU 跑得很满，而在线生成仍要等前一个 token 出来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_5">“选下一个词”也不是总选概率最高</h3>
+  <p>若每次都选最高概率，回答会更稳定，却很容易模板化和重复。实际生成还会使用 temperature、top-p 等规则：它们不是让模型突然更懂，而是在已经给出的概率分布里控制“保守还是多样”。这部分在推理优化的解码专题会细讲。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="decoder-only">为什么叫 Decoder-only</h2>
+  <p>“Decoder-only”不是说它没有理解能力，而是说整套网络都遵守左看规则。它用同一种结构完成两件事：读你的问题时根据前文更新向量；写回答时继续预测下一个 token。规模足够大后，这个简单目标会逼它学到语法、事实关联、代码模式和部分推理套路。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>早期还有 Encoder-only 和 Encoder-Decoder 两条常见路线。它们不是“错误版本”：Encoder 很适合理解、分类、抽取；Encoder-Decoder 很适合输入与输出结构明显不同的翻译、摘要等任务。Decoder-only 在通用聊天模型里流行，是因为它用一个统一的“续写”目标就能吸收各种文本和代码，也天然匹配开放式生成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="kv-cache">这和 KV Cache 有什么关系？</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig" data-fig="kv_cache_scale"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 772 358" role="img" aria-label="70B 模型在不同上下文长度下的 KV Cache 显存比较" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1"><defs><marker id="a4__f2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-orange-ink,#944618)" /></marker><marker id="a4l__f2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-blue-ink,#1e4b7a)" /></marker><marker id="a4d__f2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-pink-ink,#8f2d56)" /></marker></defs><path aria-hidden="true" d="M2 3 Q364.8 -2 758 3 L757 343 Q418 348 2 343 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text class="dia-t" x="360" y="31" font-size="14" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">假设 MHA 配置：长上下文的 KV 可能超过权重</text><text class="dia-t" x="34" y="87" font-size="12" text-anchor="start" fill="var(--wb-ink,#344453)" font-weight="600">模型权重（FP16）</text><rect x="265" y="70" width="430" height="28" rx="8" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="265" y="70" width="230" height="28" rx="8" fill="var(--wb-sub,#586878)" opacity=".82" /><text class="dia-t" x="710" y="89" font-size="12.5" text-anchor="end" fill="var(--wb-sub,#586878)" font-weight="700">140 GB</text><text class="dia-t" x="34" y="153" font-size="12" text-anchor="start" fill="var(--wb-ink,#344453)" font-weight="600">KV Cache · 10,000 token</text><rect x="265" y="136" width="430" height="28" rx="8" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="265" y="136" width="43" height="28" rx="8" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".82" /><text class="dia-t" x="710" y="155" font-size="12.5" text-anchor="end" fill="var(--wb-blue-ink,#1e4b7a)" font-weight="700">26 GB</text><text class="dia-t" x="34" y="219" font-size="12" text-anchor="start" fill="var(--wb-ink,#344453)" font-weight="600">KV Cache · 100,000 token</text><rect x="265" y="202" width="430" height="28" rx="8" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" /><rect x="265" y="202" width="430" height="28" rx="8" fill="var(--wb-orange-ink,#944618)" opacity=".82" /><text class="dia-t" x="710" y="221" font-size="12.5" text-anchor="end" fill="var(--wb-orange-ink,#944618)" font-weight="700">260 GB</text><text class="dia-t" x="360" y="282" font-size="13" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">100k token 时：KV Cache = 260 GB，已经是 FP16 权重的约 1.9 倍</text><text class="dia-t" x="360" y="303" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">GQA 的作用：让多个注意力头共享 K/V，把这块缓存显著缩小</text></svg><figcaption>这里是教学算例，假设 80 层、64 个 KV 头、头维 128、FP16（2 字节）、batch=1，不代表所有 70B 模型。每 token 缓存为 2×80×64×128×2 = 2,621,440 字节（约 2.62 MB）。这张图据此算账：上下文从 1 万涨到 10 万，KV Cache 从 26 GB 线性涨到 260 GB。GQA 让多个头共享 K/V，就是为了把这根最长的橙色条压下来。</figcaption></figure>
+
+
+
+
+
+
+
+<p>每次生成新 token 时，前面的内容没有变，没必要从头再算一遍。模型会把过去 token 的 K 和 V 暂存起来，这就是 KV Cache。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>好处：</strong>生成更快。代价：上下文越长，缓存越占显存。它是部署与长上下文问题的桥梁，等需要关心速度和显存时再深入。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>可以把一次请求分成两段：</strong>Prefill 是先读完整个问题并建立缓存，决定首字要等多久；Decode 是之后逐 token 生成，每一步只计算新 token，但都要读取越来越长的缓存，决定每秒能吐多少字。现代模型常用 GQA，让多个注意力头共享较少的 K/V 头，以减轻缓存压力；但“长上下文会吃显存”这条基本约束仍在。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>需要估算部署显存时，接着看 06 · 显存怎么估，把 KV 缓存、模型权重与运行开销分开计算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p><strong>因果遮罩的目的：</strong>防止训练时偷看右边答案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>自回归的意思：</strong>每次只预测一个 token，再把结果接回输入。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Decoder-only 的核心是“用同一个左看结构训练和生成”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">点开核对</h3>
+  <p>遮罩堵住右侧答案，模型才会练习预测；生成时把刚选出的 token 接到左边，再继续预测。这就是自回归循环。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">想再深一层，去哪一套</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">去哪</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">AI 基础设施 16 · KV Cache</th><td>这一页那个循环为什么必须缓存，以及缓存会吃掉多少显存；16-5 第 6 节让你算出自己能开多大 batch</td></tr><tr><th scope="row">ML 基础 附录C · 手撕代码速查</th><td>第 2 题就是「缩放点积注意力（含因果掩码）」—— 遮罩在代码里只是一行</td></tr><tr><th scope="row">06b · 解码策略</th><td>循环每一步「猜下一个 token」到底怎么猜：温度、top-p、beam 各自改了什么</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">本节回顾</h2>
+  <p>不必先背 BERT、Encoder-Decoder 的历史。先能解释“模型为什么一个词一个词输出”，就够了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>走神救援</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型只能看左边，所以只能猜下一个 token；猜出的 token 又会成为新的左边。这条简单循环，就是聊天模型生成回答的发动机。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>04-训练三阶段.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>原始资料：</strong>Attention Is All You Need（核对：2026-10-18；外链仅供追溯，正文可离线阅读）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-Transformer原理.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02</span>
+          <span class="chapter-card-title">模型怎样处理一句话</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-Tokenizer与上下文.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03</span>
+          <span class="chapter-card-title">文字怎样进入模型</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

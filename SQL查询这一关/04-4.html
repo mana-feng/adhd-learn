@@ -1,0 +1,1432 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-4 · 两套 NULL 语义；ORDER BY 里 NULL 排哪儿；COALESCE、NULLIF 与空串 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="04-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-4 · 两套 NULL 语义；ORDER BY 里 NULL 排哪儿；COALESCE、NULLIF 与空串</span>
+  <span class="prevnext"><a href="04-3.html" aria-label="上一页">←</a>
+  <a href="05-子查询的三种形状.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 04-4</p>
+  <h1 id="page-title">04-4 · 两套 NULL 语义；ORDER BY 里 NULL 排哪儿；COALESCE、NULLIF 与空串</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>SQL 里有两套 NULL 语义：普通等号得 UNKNOWN、无法配对，GROUP BY、DISTINCT、UNION 却把两个 NULL 当成相同。排序里 NULL 排在哪各库不同：SQLite 升序把 NULL 排最前，ORDER BY v LIMIT 1 返回 NULL，MIN(v) 却是 10。在 SQLite 中空串 '' 是长度为 0 的文本，不是 NULL：COALESCE 遇到空串昵称会原样返回，要先用 NULLIF(nick, '') 转成 NULL；NULLIF(0, 0) 把分母变成 NULL，避免除以零。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出等号、GROUP BY、DISTINCT、ORDER BY 各怎样处理两个 NULL，要让两个缺值配对时怎样写、会产生多少对；说出 MIN 和 ORDER BY … LIMIT 1 为什么给出不同答案，写出可移植的排序；用 COALESCE、NULLIF 写显示口径和安全除法。</p>
+  <p class="prereq"><strong>先修：</strong>04-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. SQL 里其实有两套 NULL 语义</a><a href="#s2">2. 需要让两个缺值也能配对时</a><a href="#s3">3. ORDER BY 里 NULL 排哪儿</a><a href="#s4">4. 日常工具：COALESCE / NULLIF / 空串与 NULL</a><a href="#s5">回顾与衔接</a><a href="#_5">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 GROUP BY 能把 NULL 归成一组，连接时两个 NULL 也能配上。普通等号对两个 NULL 仍是 UNKNOWN（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. SQL 里其实有两套 NULL 语义</h2>
+  <p>比较条件、分组、去重和排序有各自的规则。下例用两个城市缺值的用户观察分组与去重。输出中没有指定排序的查询，只比较结果内容。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>唯一约束（UNIQUE）用于防止重复写入同一个已知键，例如同一个邮箱。各数据库允许多少个缺值有自己的规则。下面在 SQLite 中分别插入重复邮箱和三个缺值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE u(id INTEGER PRIMARY KEY, city TEXT)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO u VALUES(?,?)"</span><span>, [(</span><span class="mi">1</span><span>, </span><span class="s2">"BJ"</span><span>), (</span><span class="mi">2</span><span>, </span><span class="k">None</span><span>), (</span><span class="mi">3</span><span>, </span><span class="k">None</span><span>), (</span><span class="mi">4</span><span>, </span><span class="s2">"SH"</span><span>)])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"GROUP BY :"</span><span>, db.execute(</span><span class="s2">"SELECT city, COUNT(*) FROM u GROUP BY city"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"DISTINCT :"</span><span>, db.execute(</span><span class="s2">"SELECT DISTINCT city FROM u"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"UNION    :"</span><span>, db.execute(</span><span class="s2">"SELECT city FROM u UNION SELECT city FROM u"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"NULL IS NULL / 1 IS NULL:"</span><span>, db.execute(</span><span class="s2">"SELECT (NULL IS NULL), (1 IS NULL)"</span><span>).fetchone())</span>
+
+<span>db.execute(</span><span class="s2">"CREATE TABLE uq(id INTEGER PRIMARY KEY, email TEXT UNIQUE)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"INSERT INTO uq VALUES(1, 'a@x.com')"</span><span>)</span>
+<span class="k">try</span><span>:</span>
+<span>    db.execute(</span><span class="s2">"INSERT INTO uq VALUES(2, 'a@x.com')"</span><span>)</span>
+<span class="k">except</span><span class="nb"> Exception</span><span class="k"> as</span><span> ex:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"重复字符串 ->"</span><span>, </span><span class="nb">type</span><span>(ex).__name__, </span><span class="s2">":"</span><span>, ex)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO uq VALUES(?,?)"</span><span>, [(</span><span class="mi">3</span><span>, </span><span class="k">None</span><span>), (</span><span class="mi">4</span><span>, </span><span class="k">None</span><span>), (</span><span class="mi">5</span><span>, </span><span class="k">None</span><span>)])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"UNIQUE 列里的三个 NULL:"</span><span>, db.execute(</span><span class="s2">"SELECT id, email FROM uq"</span><span>).fetchall())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">GROUP BY : [(None, 2), (&#39;BJ&#39;, 1), (&#39;SH&#39;, 1)]
+DISTINCT : [(&#39;BJ&#39;,), (None,), (&#39;SH&#39;,)]
+UNION    : [(None,), (&#39;BJ&#39;,), (&#39;SH&#39;,)]
+NULL IS NULL / 1 IS NULL: (1, 0)
+重复字符串 -&gt; IntegrityError : UNIQUE constraint failed: uq.email
+UNIQUE 列里的三个 NULL: [(1, &#39;a@x.com&#39;), (3, None), (4, None), (5, None)]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>唯一约束按数据库自身规则检查。SQLite 的例子拒绝重复的 'a@x.com'，接受三个 NULL。如果业务要求邮箱必填且唯一，就同时声明 NOT NULL 和 UNIQUE。PostgreSQL 15 起也可声明 UNIQUE NULLS NOT DISTINCT，让单列唯一约束最多接受一个缺值。PostgreSQL 15 唯一约束</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>缺值在不同操作中的处理</caption>
+  <thead><tr><th scope="col">操作</th><th scope="col">两个 NULL 的处理</th></tr></thead>
+  <tbody><tr><th scope="row">普通等号 =</th><td>比较结果是 UNKNOWN，ON 无法建立配对。</td></tr><tr><th scope="row">GROUP BY</th><td>分组时同一键位置的两个 NULL 视作相同。多列分组要求其余分组键也相同。</td></tr><tr><th scope="row">DISTINCT、UNION</th><td>其余列也相同时，去重只保留一行。</td></tr><tr><th scope="row">ORDER BY</th><td>在该排序键上并列，先后由后续排序键决定。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 GROUP BY city, channel 按城市和渠道一起分组时，两个 (NULL, 'web') 同组，(NULL, 'app') 另成一组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 需要让两个缺值也能配对时</h2>
+  <p>需要让两个缺值在连接中匹配时，要显式使用支持空值的相等判断。对普通标量列，SQLite 可写 a IS b，PostgreSQL 可写 a IS NOT DISTINCT FROM b，MySQL 提供 a &lt;=&gt; b。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果左表有两个缺值、右表有三个，这样匹配会产生 2 × 3 = 6 对。汇总前检查连接有没有把行数放大。SQLite 表达式 · PostgreSQL 比较谓词 · MySQL 比较运算符</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. ORDER BY 里 NULL 排哪儿</h2>
+  <p>五行的排序键 v 分别是 30、NULL、10、NULL、20。先预测升序的第一行，再从已知数字 30、10、20 中找出最小值。下面的默认排序样例展示 SQLite 的结果，v 相同时需要第二排序键才能指定先后。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"sqlite version:"</span><span>, sqlite3.sqlite_version)</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE t(id INTEGER PRIMARY KEY, v INTEGER)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO t VALUES(?,?)"</span><span>, [(</span><span class="mi">1</span><span>, </span><span class="mi">30</span><span>), (</span><span class="mi">2</span><span>, </span><span class="k">None</span><span>), (</span><span class="mi">3</span><span>, </span><span class="mi">10</span><span>), (</span><span class="mi">4</span><span>, </span><span class="k">None</span><span>), (</span><span class="mi">5</span><span>, </span><span class="mi">20</span><span>)])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"ORDER BY v          :"</span><span>, db.execute(</span><span class="s2">"SELECT id, v FROM t ORDER BY v"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"ORDER BY v DESC     :"</span><span>, db.execute(</span><span class="s2">"SELECT id, v FROM t ORDER BY v DESC"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"ORDER BY (v IS NULL), v :"</span><span>,</span>
+<span>      db.execute(</span><span class="s2">"SELECT id, v FROM t ORDER BY (v IS NULL), v"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"MIN(v)              ="</span><span>, db.execute(</span><span class="s2">"SELECT MIN(v) FROM t"</span><span>).fetchone()[</span><span class="mi">0</span><span>])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"ORDER BY v LIMIT 1  ="</span><span>, db.execute(</span><span class="s2">"SELECT v FROM t ORDER BY v LIMIT 1"</span><span>).fetchone()[</span><span class="mi">0</span><span>])</span>
+<span>order = </span><span class="s2">"CASE WHEN v IS NULL THEN 1 ELSE 0 END, v, id"</span>
+<span class="nb">print</span><span>(</span><span class="s2">"CASE 指定缺值在末尾:"</span><span>, db.execute(</span><span class="s2">"SELECT id, v FROM t ORDER BY "</span><span> + order).fetchall())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果（SQLite 3.50.4）</figcaption><pre class="xm-output-body">sqlite version: 3.50.4
+ORDER BY v          : [(2, None), (4, None), (3, 10), (5, 20), (1, 30)]
+ORDER BY v DESC     : [(1, 30), (5, 20), (3, 10), (2, None), (4, None)]
+ORDER BY (v IS NULL), v : [(3, 10), (5, 20), (1, 30), (2, None), (4, None)]
+MIN(v)              = 10
+ORDER BY v LIMIT 1  = None
+CASE 指定缺值在末尾: [(3, 10), (5, 20), (1, 30), (2, None), (4, None)]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MIN(v) 是 10，ORDER BY v LIMIT 1 是 NULL。两句在英语里都念作「最小的那个」，SQLite 上给出不同答案——因为 MIN 跳过 NULL（聚合的规则，03 章），而 ORDER BY 把它排在最前（排序的规则，上面那张表）。同一个 NULL，两套语义，两个答案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">库</th><th scope="col">ORDER BY x ASC 里 NULL 在</th><th scope="col">支持 NULLS FIRST/LAST</th><th scope="col">验证情况</th></tr></thead>
+  <tbody><tr><th scope="row">SQLite</th><td>最前（视为最小）</td><td>✅ 3.30+</td><td>实跑于 3.50.4</td></tr><tr><th scope="row">PostgreSQL</th><td>最后（视为最大）</td><td>✅</td><td>未实跑</td></tr><tr><th scope="row">MySQL 8.4</th><td>最前</td><td>无此语法</td><td>官方文档，未实跑</td></tr><tr><th scope="row">SQL Server</th><td>最前</td><td>无此语法</td><td>官方文档，未实跑</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这四种数据库的默认降序位置与升序相反。按更新时间降序取第一行时，SQLite 会先给出已知时间，PostgreSQL 默认可能先给出缺值行。SQLite 3.30 起及 PostgreSQL 可写 ORDER BY v ASC NULLS LAST, id。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>跨这四种数据库可以写 ORDER BY CASE WHEN v IS NULL THEN 1 ELSE 0 END, v, id。三个排序键按下列顺序使用：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 第一个键给已知值 0、缺值 1，把缺值排在末尾。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 第二个键按 v 升序排列已知值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 最后用 id 处理并列。本例得到编号 3、5、1、2、4。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原示例的 (v IS NULL) 排序键适用于 SQLite、PostgreSQL 和 MySQL。SQLite 排序 · PostgreSQL 排序 · MySQL 8.4 缺值 · SQL Server 排序</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>阶段回顾 · 核对计数、分组和排序</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>刚解决的问题 同一个缺值在聚合、分组和排序里会怎样处理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>关键规则 COUNT(*) 数行，COUNT(列) 数有值的行。先查哪些行进入聚合，再看哪列缺值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>容易混淆 两个缺值能分入同一组，普通等号仍得未知。SQLite 的升序首行可以缺值，MIN 则跳过缺值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节处理显示口径。昵称是空串或缺值时，报表该怎么选替代文本？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 日常工具：COALESCE / NULLIF / 空串与 NULL</h2>
+  <p>在 SQLite 中，空串 '' 是长度为 0 的文本，和 NULL 是两种情况。下面的例子使用 SQLite。Oracle Database 19c 将零长度字符值视为 NULL。Oracle 19c 缺值规则</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>缺值函数的用途</caption>
+  <thead><tr><th scope="col">函数</th><th scope="col">做什么</th><th scope="col">典型用途</th></tr></thead>
+  <tbody><tr><th scope="row">COALESCE(a, b, c)</th><td>返回第一个非 NULL 的参数；全为 NULL 时返回 NULL。</td><td>多级兜底，SQLite、MySQL 和 Oracle 都提供。SQLite 和 MySQL 的 IFNULL、Oracle 的 NVL 各写两个参数；跨库时另查类型和空串规则。</td></tr><tr><th scope="row">NULLIF(a, b)</th><td>两个参数按函数的比较规则相等时返回 NULL，否则返回 a。SQLite 函数规则</td><td>把分母 0 或约定的哨兵值变为缺值。例如 NULLIF(age, -999)。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先预测两次取值。COALESCE(NULL, '李雷') 继续查姓名，得到 '李雷'；COALESCE('', '韩梅') 遇到空串就停下。若业务把空串也当作未填，先用 NULLIF('', '') 把它变为 NULL，再选姓名。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE p(id INTEGER PRIMARY KEY, nick TEXT, name TEXT, note TEXT)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO p VALUES(?,?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="mi">1</span><span>, </span><span class="s2">"小明"</span><span>, </span><span class="s2">"王明"</span><span>, </span><span class="s2">"hi"</span><span>),</span>
+<span>    (</span><span class="mi">2</span><span>, </span><span class="k">None</span><span>,   </span><span class="s2">"李雷"</span><span>, </span><span class="s2">""</span><span>),      </span><span class="c1"># note 是空串</span>
+<span>    (</span><span class="mi">3</span><span>, </span><span class="s2">""</span><span>,     </span><span class="s2">"韩梅"</span><span>, </span><span class="k">None</span><span>),    </span><span class="c1"># nick 是空串</span>
+<span>    (</span><span class="mi">4</span><span>, </span><span class="k">None</span><span>,   </span><span class="k">None</span><span>,   </span><span class="k">None</span><span>),</span>
+<span>])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"COALESCE          :"</span><span>, db.execute(</span><span class="s2">"SELECT id, COALESCE(nick, name, '(匿名)') FROM p"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"套一层 NULLIF     :"</span><span>,</span>
+<span>      db.execute(</span><span class="s2">"SELECT id, COALESCE(NULLIF(nick,''), name, '(匿名)') FROM p"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"note = ''         :"</span><span>, db.execute(</span><span class="s2">"SELECT id FROM p WHERE note = ''"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"note IS NULL      :"</span><span>, db.execute(</span><span class="s2">"SELECT id FROM p WHERE note IS NULL"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"COUNT(note)       :"</span><span>, db.execute(</span><span class="s2">"SELECT COUNT(note) FROM p"</span><span>).fetchone()[</span><span class="mi">0</span><span>])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"length('') / length(NULL):"</span><span>, db.execute(</span><span class="s2">"SELECT length(''), length(NULL)"</span><span>).fetchone())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"拼接被吞          :"</span><span>, db.execute(</span><span class="s2">"SELECT id, '你好, ' || nick FROM p"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"NULLIF 防除零     :"</span><span>, db.execute(</span><span class="s2">"SELECT NULLIF(5,5), 10 / NULLIF(0,0)"</span><span>).fetchone())</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"SQLite 除法对照     :"</span><span>, db.execute(</span><span class="s2">"SELECT 10 / 0, 10 / NULLIF(0,0), 10 / NULLIF(2,0)"</span><span>).fetchone())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">COALESCE          : [(1, &#39;小明&#39;), (2, &#39;李雷&#39;), (3, &#39;&#39;), (4, &#39;(匿名)&#39;)]
+套一层 NULLIF     : [(1, &#39;小明&#39;), (2, &#39;李雷&#39;), (3, &#39;韩梅&#39;), (4, &#39;(匿名)&#39;)]
+note = &#39;&#39;         : [(2,)]
+note IS NULL      : [(3,), (4,)]
+COUNT(note)       : 2
+length(&#39;&#39;) / length(NULL): (0, None)
+拼接被吞          : [(1, &#39;你好, 小明&#39;), (2, None), (3, &#39;你好, &#39;), (4, None)]
+NULLIF 防除零     : (None, None)
+SQLite 除法对照     : (None, None, 5)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>先看「拼接被吞」那行：id=2 和 id=4 的 nick 是 NULL，'你好, ' || NULL 整体变成 NULL（04-1 第 5 节那条「字符串也被吞」）——你想拼一句问候语，拿到的是一个空值。而 id=3 的 nick 是空串，拼出来是 '你好, '：不是 NULL，只是少了个名字。这一行输出里同时藏着本节要讲的两件事。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>从筛选、计数和长度再核对一次。note IS NULL 找到 3、4，note = '' 找到 2。COUNT(note) 是 2，因为空串也被计入。length('') 是 0，length(NULL) 是 NULL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>除法对照中，NULLIF(0,0) 把分母改成 NULL，NULLIF(2,0) 保留 2，所以后者得 10 ÷ 2 = 5。SQLite 的 10 / 0 本来就返回 NULL；显式使用 NULLIF 是在查询中写出分母为 0 时结果缺失的口径。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>写入规则取决于业务含义。如果业务区分“明确填了空文本”和“未填写”，就分别保存空串和 NULL，并按需要检查两种情况。如果业务把两者都当作未填写，可以在写入时统一为 NULL。单独用 IS NULL 在 SQLite 中只会找到 NULL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>SQLite 把空串当作长度为 0 的文本。COALESCE 找第一个非 NULL 的值；只有业务把空串视为未填时，才先用 NULLIF(列, '') 把它转成 NULL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数据这一关 · 04 脏数据的十种形态｜为什么：比 NULL 更坏的是哨兵值（-999、&quot;N/A&quot;）——只查 IS NULL 的缺失率监控会漏掉哨兵值。第 4 节的 NULLIF(age, -999) 就是把它们转回 NULL 的那一步</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本章能判断缺值是否影响匹配和计数。下一章继续比较同一个存在性问题用 IN、EXISTS 或 JOIN 时，行数为何可能不同。05 · 子查询的三种形状</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">✅ 检查点</h2>
+  <p>1. 按城市和渠道一起分组时，(NULL, 'web') 和 (NULL, 'app') 同组吗？两个缺值城市键在普通等值连接中能配对吗？SQLite 的 MIN(v) 和 ORDER BY v LIMIT 1 为什么不同？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 在 SQLite 中，COALESCE(nick, name, '(匿名)') 遇到空串昵称会返回什么？业务若把空串当成未填，应如何改写？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 两行渠道不同，分到不同组。城市键都缺值时，普通等值连接的配对条件为未知，无法匹配。MIN(v) 在 30、10、20 中取 10，SQLite 默认升序把缺值放在最前。可用 CASE WHEN v IS NULL THEN 1 ELSE 0 END 作第一个排序键，把缺值排在末尾。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 在 SQLite 中得到空串。可用 COALESCE(NULLIF(nick, ''), name, '(匿名)') 先把空串转为 NULL，再找第一个有值的参数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-3</span>
+          <span class="chapter-card-title">反连接：找不到匹配时留谁；那些 NULL 行在哪一步没的</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05-子查询的三种形状.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05</span>
+          <span class="chapter-card-title">子查询的三种形状，和 IN / EXISTS / JOIN 选哪个</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

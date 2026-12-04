@@ -1,0 +1,1397 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-2 · SASRec：下一项预测、因果掩码与教学代码 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="09-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-2 · SASRec：下一项预测、因果掩码与教学代码</span>
+  <span class="prevnext"><a href="09-1.html" aria-label="上一页">←</a>
+  <a href="09-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 09-2</p>
+  <h1 id="page-title">09-2 · SASRec：下一项预测、因果掩码与教学代码</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>SASRec 让每个位置预测下一项：位置 2 已知 i₁、i₂，要预测 i₃，目标比输入向后移一项。因果掩码让每个位置只看自己和过去；padding mask 另外处理补齐的 0，两者都需要。注意力权重能帮助诊断，但不能直接当成推荐原因：两个 value 都是 [2, 1] 时，权重 [0.99, 0.01] 和 [0.01, 0.99] 输出相同。教学代码训练一步得到 loss 2.734558，只说明前向、反向和更新走通。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>用对齐表说出每个位置的输入和目标；读因果掩码表，说出为什么当前位置可以看自己；说出注意力权重能说明什么、不能推出什么；运行教学代码，说出各项检查在验证什么。</p>
+  <p class="prereq"><strong>先修：</strong>09-1；全景导论 02（位置编码、因果掩码与自注意力）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. SASRec 做的事</a><a href="#s2">2. 关键结构：因果掩码（Causal Mask）</a><a href="#s3">3. 注意力权重：能看出什么，不能推出什么</a><a href="#s4">4. 核心实现与最小运行检查</a><a href="#s5">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为预测 i₃ 时位置 3 不能看 i₃，所以因果掩码不该允许看自己。预测 i₃ 的是位置 2 的输出（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. SASRec 做的事</h2>
+  <p>SASRec = Self-Attentive Sequential Recommendation。这里先讲它的核心思路；后面的 PyTorch 代码是 SASRec-like 教学基线，不是作者实现的精确复刻。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  <caption>同一列：输入位置处理当前物品，输出负责预测下一物品</caption>
+  <thead><tr><th scope="col">位置</th><th scope="col">1</th><th scope="col">2</th><th scope="col">3</th><th scope="col">4</th></tr></thead>
+  <tbody><tr><th scope="row">输入</th><td>i₁</td><td>i₂</td><td>i₃</td><td>i₄</td></tr><tr><th scope="row">对应目标</th><td>i₂</td><td>i₃</td><td>i₄</td><td>i₅</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>看“位置 2”这一列：</strong>位置 2 已知 i₁、i₂，要预测 i₃。目标比输入向后移一项，这叫 next-item prediction。它与自回归语言模型的目标对齐方式相似，但损失和候选协议未必相同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 关键结构：因果掩码（Causal Mask）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  <caption>四个都是真实物品的位置；允许 = 可作为注意力的 key</caption>
+  <thead><tr><th scope="col">当前 query</th><th scope="col">key 1</th><th scope="col">key 2</th><th scope="col">key 3</th><th scope="col">key 4</th></tr></thead>
+  <tbody><tr><th scope="row">位置 1</th><td>允许</td><td>禁止</td><td>禁止</td><td>禁止</td></tr><tr><th scope="row">位置 2</th><td>允许</td><td>允许</td><td>禁止</td><td>禁止</td></tr><tr><th scope="row">位置 3</th><td>允许</td><td>允许</td><td>允许</td><td>禁止</td></tr><tr><th scope="row">位置 4</th><td>允许</td><td>允许</td><td>允许</td><td>允许</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>query 是“当前哪个位置在发问”，key 是“可以访问哪个历史位置”。表格的一行对应一个 query，一列对应一个 key；这里只比较位置能否互相访问。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每行只看自己及过去。这与“预测第 3 个物品时不能看 i₃”不矛盾：预测 i₃ 的是位置 2 的输出，不是位置 3 的输出。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>批量输入还可能含补齐长度的 0（padding）。因果 mask 处理“未来”，padding mask 处理“不是物品的位置”，两者都需要。下面代码还会避免 padding query 一整行全被遮住的数值陷阱。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 注意力权重：能看出什么，不能推出什么</h2>
+  <p>训练后可以查看某层、某个头、某个 query 的注意力分布，帮助诊断模型在访问什么。以下数字完全是人为教学示意，不是原模型输出，也不是本页代码训练得到的结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>一个假设的 attention 分布：其余历史合并展示，总和为 1</caption>
+  <thead><tr><th scope="col">历史时间</th><th scope="col">物品 / 位置集合</th><th scope="col">示意权重</th></tr></thead>
+  <tbody><tr><th scope="row">3 天前</th><td>机械键盘</td><td>0.42</td></tr><tr><th scope="row">1 周前</th><td>显示器</td><td>0.28</td></tr><tr><th scope="row">2 个月前</th><td>咖啡杯</td><td>0.05</td></tr><tr><th scope="row">1 年前</th><td>运动鞋</td><td>0.01</td></tr><tr><th scope="row">其他时间</th><td>其余未列出的历史位置合计</td><td>0.24</td></tr><tr><th scope="row">全部有效历史位置</th><td>1.00</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>看数值只能说：</strong>如果某个头出现这样的分布，它给键盘和显示器较大权重。不能从人为示意推出“模型已经学会近期 + 同品类”，也不能把 attention 权重直接当成推荐原因。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>一个小反例：</strong>两个 value 都是 [2, 1] 时，权重 [0.99, 0.01] 与 [0.01, 0.99] 得到同一个加权输出 [2, 1]。还需看 value、其他头和后续网络。相关边界可读注意力解释研究；那项研究并非本页 SASRec 的专属实验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 核心实现与最小运行检查</h2>
+  <p>复制下面整块代码即可跑一个 CPU 小例子：构造样本、训练一步、显式切到 eval 推理，再检查因果性、候选不足和错误输入。需要 Python、NumPy 和 PyTorch；不下载数据或模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原作者代码可在 SASRec 仓库对照。本例保留“物品与位置 embedding → 因果 Transformer → 点积打分”的思路，使用通用 TransformerEncoderLayer；层结构、训练数据、超参和训练预算不构成论文复现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>运行前先认清四个接口</caption>
+  <thead><tr><th scope="col">输入 / 输出</th><th scope="col">本例约定</th></tr></thead>
+  <tbody><tr><th scope="row">物品 ID</th><td>真实物品为 1…n_items；0 只用于模型输入的左 padding。原始 history 不含 0。</td></tr><tr><th scope="row">seq</th><td>torch.long，形状 (B, L)，1 ≤ L ≤ max_len；每行至少一个真实物品，最后位置必须真实。</td></tr><tr><th scope="row">训练样本</th><td>原始训练历史至少有两个有效 ID；pos 与 seq 对齐，0 目标不参加 loss。依据训练期已知历史排除已见物品，再从剩余目录采负项，不使用验证或测试反馈。</td></tr><tr><th scope="row">recommend</th><td>先调用 model.eval()。返回每用户的 (scores, IDs) 列表，允许不同用户返回不同数量。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>本例按“排除已见物品”策略推荐：</strong>默认只知道传入的窗口；可用 seen_histories 补充窗口外的完整已见历史。重复消费任务不一定采用这个策略，训练和评测要另行保持一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>左 padding 的坑：</strong>早期 padding query 的过去全是 padding，未来真实 key 又被因果 mask 禁止，可能形成全 masked 行并产生 NaN。这里让 padding query 仅看自身 dummy 项，随后把 padding 输出清零；有效 query 仍不能看未来或 padding key，也没有全局关闭 fastpath。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>样本与负项：</strong>右移一次：make_training_sample 生成对齐的 seq/pos；sample_negatives 排除提供的完整训练历史。短历史、非法 ID 和负项池耗尽明确报错。（代码第 141–169 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>forward：</strong>守住因果与 padding：有效 query 的可见 key 是非 padding 的过去和自己；padding query 只留自身 dummy。每层清零 padding，避免 NaN 进入下一层。（代码第 61–81 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>loss：</strong>只算有目标的位置：先用 valid 索引真实目标，再做稳定 BCEWithLogits。空目标批次拒绝执行，不除以 0。（代码第 83–103 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>recommend：</strong>不返回假候选：no_grad 不等于 eval。先检查隐藏状态和原始分数，NaN/Inf 明确报错；再排除已见项，真实候选不足时少返回或返回空 tensor。（代码第 106–138 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>demo：</strong>真的训练一步：固定两个随机种子、构造两个用户的样本，执行 backward 和 optimizer.step；随后用完整 toy 历史作前缀推理。（代码第 172–204 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>断言：</strong>检查边界，不测准确率：改未来不影响前缀；padding 输出为零；候选不足和耗尽返回 1/0；7 类非法调用都应被拒绝。（代码第 206–243 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="s2">"""SASRec-like 教学基线：仅做 CPU 一步训练与边界检查，不复现论文准确率。"""</span>
+<span class="k">import</span><span> numbers</span>
+<span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+<span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+<span class="k">import</span><span> torch.nn.functional </span><span class="k">as</span><span> F</span>
+
+
+<span class="k">def</span><span class="nf"> positive_int</span><span>(value, name):</span>
+<span class="k">    if</span><span class="nb"> isinstance</span><span>(value, </span><span class="nb">bool</span><span>) </span><span class="k">or</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(value, numbers.Integral) </span><span class="k">or</span><span> value &#x3C; </span><span class="mi">1</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{name}</span><span class="s2"> must be a positive integer"</span><span>)</span>
+<span class="k">    return</span><span class="nb"> int</span><span>(value)</span>
+
+
+<span class="k">def</span><span class="nf"> checked_history</span><span>(items, n_items, min_len=</span><span class="mi">1</span><span>):</span>
+<span>    history = </span><span class="nb">list</span><span>(items)</span>
+<span class="k">    if</span><span class="nb"> len</span><span>(history) &#x3C; min_len:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="k">f</span><span class="s2">"history needs at least </span><span>{min_len}</span><span class="s2"> valid item(s)"</span><span>)</span>
+<span class="k">    if</span><span class="nb"> any</span><span>(</span><span class="nb">isinstance</span><span>(i, </span><span class="nb">bool</span><span>) </span><span class="k">or</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(i, numbers.Integral)</span>
+<span class="k">           or</span><span class="k"> not</span><span class="mi"> 1</span><span> &#x3C;= i &#x3C;= n_items </span><span class="k">for</span><span> i </span><span class="k">in</span><span> history):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"history IDs must be integers in 1..n_items; no padding here"</span><span>)</span>
+<span class="k">    return</span><span> [</span><span class="nb">int</span><span>(i) </span><span class="k">for</span><span> i </span><span class="k">in</span><span> history]</span>
+
+
+<span class="k">class</span><span> SASRec(nn.Module):</span>
+<span class="s2">    """物品+位置 embedding、因果 Transformer、点积打分；不是作者实现的精确复刻。"""</span>
+<span class="k">    def</span><span> __init__(self, n_items, max_len=</span><span class="mi">50</span><span>, d=</span><span class="mi">64</span><span>, n_heads=</span><span class="mi">2</span><span>, n_blocks=</span><span class="mi">2</span><span>, dropout=</span><span class="mi">0.2</span><span>):</span>
+<span class="nb">        super</span><span>().__init__()</span>
+<span>        self.n_items = positive_int(n_items, </span><span class="s2">"n_items"</span><span>)</span>
+<span>        self.max_len = positive_int(max_len, </span><span class="s2">"max_len"</span><span>)</span>
+<span>        d = positive_int(d, </span><span class="s2">"d"</span><span>)</span>
+<span>        self.n_heads = positive_int(n_heads, </span><span class="s2">"n_heads"</span><span>)</span>
+<span>        n_blocks = positive_int(n_blocks, </span><span class="s2">"n_blocks"</span><span>)</span>
+<span class="k">        if</span><span> d % self.n_heads:</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"d must be divisible by n_heads"</span><span>)</span>
+<span>        self.item_emb = nn.Embedding(self.n_items + </span><span class="mi">1</span><span>, d, padding_idx=</span><span class="mi">0</span><span>)</span>
+<span>        self.pos_emb = nn.Embedding(self.max_len, d)</span>
+<span>        self.dropout = nn.Dropout(dropout)</span>
+<span>        self.blocks = nn.ModuleList([</span>
+<span>            nn.TransformerEncoderLayer(</span>
+<span>                d_model=d, nhead=self.n_heads, dim_feedforward=d * </span><span class="mi">4</span><span>,</span>
+<span>                dropout=dropout, batch_first=</span><span class="k">True</span><span>, norm_first=</span><span class="k">True</span><span>)</span>
+<span class="k">            for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(n_blocks)</span>
+<span>        ])</span>
+<span>        self.norm = nn.LayerNorm(d)</span>
+
+<span class="k">    def</span><span class="nf"> _check_seq</span><span>(self, seq):</span>
+<span class="k">        if</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(seq, torch.Tensor) </span><span class="k">or</span><span> seq.dtype != torch.long </span><span class="k">or</span><span> seq.ndim != </span><span class="mi">2</span><span>:</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"seq must be a torch.long tensor shaped (B, L)"</span><span>)</span>
+<span class="k">        if</span><span> seq.shape[</span><span class="mi">0</span><span>] &#x3C; </span><span class="mi">1</span><span class="k"> or</span><span class="k"> not</span><span class="mi"> 1</span><span> &#x3C;= seq.shape[</span><span class="mi">1</span><span>] &#x3C;= self.max_len:</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"require B >= 1 and 1 &#x3C;= L &#x3C;= max_len"</span><span>)</span>
+<span class="k">        if</span><span> seq.device != self.item_emb.weight.device:</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"seq and model must be on the same device"</span><span>)</span>
+<span class="k">        if</span><span> ((seq &#x3C; </span><span class="mi">0</span><span>) | (seq > self.n_items)).any():</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"seq IDs must be in 0..n_items"</span><span>)</span>
+<span class="k">        if</span><span class="k"> not</span><span> seq.ne(</span><span class="mi">0</span><span>).any(dim=</span><span class="mi">1</span><span>).all():</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"each row needs a real item; cold start needs another policy"</span><span>)</span>
+<span class="k">        if</span><span> (seq[:, :-</span><span class="mi">1</span><span>].ne(</span><span class="mi">0</span><span>) &#x26; seq[:, </span><span class="mi">1</span><span>:].eq(</span><span class="mi">0</span><span>)).any():</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"use left padding only; the final position must be real"</span><span>)</span>
+
+<span class="k">    def</span><span class="nf"> forward</span><span>(self, seq):</span>
+<span>        self._check_seq(seq)</span>
+<span>        batch, length = seq.shape</span>
+<span>        pad = seq.eq(</span><span class="mi">0</span><span>)</span>
+<span>        positions = torch.arange(length, device=seq.device).expand(batch, length)</span>
+<span>        x = self.item_emb(seq) * self.item_emb.embedding_dim ** </span><span class="mi">0.5</span>
+<span>        x = self.dropout(x + self.pos_emb(positions))</span>
+<span>        x = x.masked_fill(pad.unsqueeze(-</span><span class="mi">1</span><span>), </span><span class="mi">0</span><span>)</span>
+
+<span class="c1">        # 有效 query：仅看过去和当前位置的有效 key。</span>
+<span>        future = torch.triu(torch.ones(length, length, device=seq.device,</span>
+<span>                                       dtype=torch.bool), diagonal=</span><span class="mi">1</span><span>)</span>
+<span>        blocked = future.unsqueeze(</span><span class="mi">0</span><span>) | pad.unsqueeze(</span><span class="mi">1</span><span>)</span>
+<span class="c1">        # padding query：只看自身 dummy 项，避免全 masked 行；其输出随后丢弃。</span>
+<span>        self_only = ~torch.eye(length, device=seq.device, dtype=torch.bool).unsqueeze(</span><span class="mi">0</span><span>)</span>
+<span>        blocked = torch.where(pad.unsqueeze(-</span><span class="mi">1</span><span>), self_only, blocked)</span>
+<span>        mask = blocked.repeat_interleave(self.n_heads, dim=</span><span class="mi">0</span><span>)</span>
+<span class="k">        for</span><span> block </span><span class="k">in</span><span> self.blocks:</span>
+<span>            x = block(x, src_mask=mask)</span>
+<span>            x = x.masked_fill(pad.unsqueeze(-</span><span class="mi">1</span><span>), </span><span class="mi">0</span><span>)</span>
+<span class="k">        return</span><span> self.norm(x).masked_fill(pad.unsqueeze(-</span><span class="mi">1</span><span>), </span><span class="mi">0</span><span>)  </span><span class="c1"># (B, L, d)</span>
+
+<span class="k">    def</span><span class="nf"> loss</span><span>(self, seq, pos_items, neg_items):</span>
+<span>        self._check_seq(seq)</span>
+<span class="k">        for</span><span> targets </span><span class="k">in</span><span> (pos_items, neg_items):</span>
+<span class="k">            if</span><span> (</span><span class="k">not</span><span class="nb"> isinstance</span><span>(targets, torch.Tensor) </span><span class="k">or</span><span> targets.dtype != torch.long</span>
+<span class="k">                    or</span><span> targets.shape != seq.shape </span><span class="k">or</span><span> targets.device != seq.device):</span>
+<span class="k">                raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"targets must match seq shape/device and use torch.long"</span><span>)</span>
+<span class="k">            if</span><span> ((targets &#x3C; </span><span class="mi">0</span><span>) | (targets > self.n_items)).any():</span>
+<span class="k">                raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"target IDs must be in 0..n_items"</span><span>)</span>
+<span>        valid = pos_items.ne(</span><span class="mi">0</span><span>)</span>
+<span class="k">        if</span><span class="k"> not</span><span> valid.any():</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"no valid next-item targets in this batch"</span><span>)</span>
+<span class="k">        if</span><span> (valid &#x26; seq.eq(</span><span class="mi">0</span><span>)).any():</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"a padding query cannot carry a target"</span><span>)</span>
+<span class="k">        if</span><span> (valid &#x26; (neg_items.eq(</span><span class="mi">0</span><span>) | neg_items.eq(pos_items))).any():</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"valid negatives must be real items, different from positives"</span><span>)</span>
+<span>        h = self(seq)</span>
+<span>        pos_logits = (h * self.item_emb(pos_items)).sum(-</span><span class="mi">1</span><span>)[valid]</span>
+<span>        neg_logits = (h * self.item_emb(neg_items)).sum(-</span><span class="mi">1</span><span>)[valid]</span>
+<span class="c1">        # 先索引有效位置，再用稳定 logits loss；等价于两项之和/有效目标数。</span>
+<span class="k">        return</span><span> (F.binary_cross_entropy_with_logits(pos_logits, torch.ones_like(pos_logits))</span>
+<span>                + F.binary_cross_entropy_with_logits(neg_logits, torch.zeros_like(neg_logits)))</span>
+
+<span class="nf">    @torch.no_grad</span><span>()</span>
+<span class="k">    def</span><span class="nf"> recommend</span><span>(self, seq, k=</span><span class="mi">10</span><span>, seen_histories=</span><span class="k">None</span><span>):</span>
+<span class="s2">        """返回每用户的 (scores, IDs) 列表；不足 k 少返回，无候选返回空 tensor。</span>
+<span class="s2">        默认排除 seq 窗口；seen_histories 可补充窗口之外的完整已见历史。</span>
+<span class="s2">        这是“排除已见”的教学策略，重复消费任务要另定过滤协议。</span>
+<span class="s2">        """</span>
+<span class="k">        if</span><span> self.training:</span>
+<span class="k">            raise</span><span class="nb"> RuntimeError</span><span>(</span><span class="s2">"call model.eval() before recommend(); no_grad is not eval"</span><span>)</span>
+<span class="k">        if</span><span class="nb"> isinstance</span><span>(k, </span><span class="nb">bool</span><span>) </span><span class="k">or</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(k, numbers.Integral) </span><span class="k">or</span><span> k &#x3C; </span><span class="mi">0</span><span>:</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"k must be a nonnegative integer"</span><span>)</span>
+<span>        h = self(seq)[:, -</span><span class="mi">1</span><span>, :]</span>
+<span class="k">        if</span><span class="k"> not</span><span> torch.isfinite(h).all():</span>
+<span class="k">            raise</span><span class="nb"> FloatingPointError</span><span>(</span><span class="s2">"nonfinite hidden state; inspect model/input numerics"</span><span>)</span>
+<span>        scores = h @ self.item_emb.weight.T</span>
+<span class="k">        if</span><span class="k"> not</span><span> torch.isfinite(scores).all():</span>
+<span class="k">            raise</span><span class="nb"> FloatingPointError</span><span>(</span><span class="s2">"nonfinite raw scores; this is not candidate exhaustion"</span><span>)</span>
+<span>        scores[:, </span><span class="mi">0</span><span>] = -torch.inf</span>
+<span class="k">        if</span><span> seen_histories </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span class="k"> and</span><span class="nb"> len</span><span>(seen_histories) != </span><span class="nb">len</span><span>(seq):</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"seen_histories needs one history per user"</span><span>)</span>
+<span>        result = []</span>
+<span class="k">        for</span><span> row </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="nb">len</span><span>(seq)):</span>
+<span>            seen = </span><span class="nb">set</span><span>(seq[row].tolist()) - {</span><span class="mi">0</span><span>}</span>
+<span class="k">            if</span><span> seen_histories </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span>:</span>
+<span>                seen.update(checked_history(seen_histories[row], self.n_items, min_len=</span><span class="mi">0</span><span>))</span>
+<span class="k">            if</span><span> seen:</span>
+<span>                scores[row, </span><span class="nb">list</span><span>(seen)] = -torch.inf</span>
+<span>            allowed = torch.nonzero(torch.isfinite(scores[row]), as_tuple=</span><span class="k">True</span><span>)[</span><span class="mi">0</span><span>]</span>
+<span>            count = </span><span class="nb">min</span><span>(</span><span class="nb">int</span><span>(k), allowed.numel())</span>
+<span class="k">            if</span><span> count == </span><span class="mi">0</span><span>:</span>
+<span>                result.append((scores[row, :</span><span class="mi">0</span><span>], allowed[:</span><span class="mi">0</span><span>]))</span>
+<span class="k">                continue</span>
+<span>            values, order = scores[row, allowed].topk(count)</span>
+<span>            result.append((values, allowed[order]))</span>
+<span class="k">        return</span><span> result</span>
+
+
+<span class="k">def</span><span class="nf"> make_training_sample</span><span>(user_seq, max_len=</span><span class="mi">50</span><span>, *, n_items):</span>
+<span class="s2">    """历史至少两个有效 ID；左 padding，pos 是每个有效位置的下一物品。"""</span>
+<span>    n_items = positive_int(n_items, </span><span class="s2">"n_items"</span><span>)</span>
+<span>    max_len = positive_int(max_len, </span><span class="s2">"max_len"</span><span>)</span>
+<span>    history = checked_history(user_seq, n_items, min_len=</span><span class="mi">2</span><span>)</span>
+<span>    seq = np.zeros(max_len, dtype=np.int64)</span>
+<span>    pos = np.zeros(max_len, dtype=np.int64)</span>
+<span>    kept = </span><span class="nb">min</span><span>(max_len, </span><span class="nb">len</span><span>(history) - </span><span class="mi">1</span><span>)</span>
+<span>    seq[-kept:] = history[-kept - </span><span class="mi">1</span><span>:-</span><span class="mi">1</span><span>]</span>
+<span>    pos[-kept:] = history[-kept:]</span>
+<span class="k">    return</span><span> seq, pos</span>
+
+
+<span class="k">def</span><span class="nf"> sample_negatives</span><span>(pos, history, n_items, rng):</span>
+<span class="s2">    """单个用户，均匀有放回抽负项；排除提供的完整训练历史与 padding。"""</span>
+<span>    n_items = positive_int(n_items, </span><span class="s2">"n_items"</span><span>)</span>
+<span>    known = </span><span class="nb">set</span><span>(checked_history(history, n_items, min_len=</span><span class="mi">2</span><span>))</span>
+<span>    pos = np.asarray(pos)</span>
+<span class="k">    if</span><span> pos.ndim != </span><span class="mi">1</span><span class="k"> or</span><span> pos.dtype.kind </span><span class="k">not</span><span class="k"> in</span><span class="s2"> "iu"</span><span class="k"> or</span><span> ((pos &#x3C; </span><span class="mi">0</span><span>) | (pos > n_items)).any():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"pos must be a 1D integer array in 0..n_items"</span><span>)</span>
+<span>    valid = pos != </span><span class="mi">0</span>
+<span class="k">    if</span><span class="k"> not</span><span> valid.any() </span><span class="k">or</span><span class="k"> not</span><span class="nb"> set</span><span>(pos[valid].tolist()).issubset(known):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"valid positive targets must belong to the training history"</span><span>)</span>
+<span>    pool = np.array([i </span><span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1</span><span>, n_items + </span><span class="mi">1</span><span>) </span><span class="k">if</span><span> i </span><span class="k">not</span><span class="k"> in</span><span> known], dtype=np.int64)</span>
+<span class="k">    if</span><span> pool.size == </span><span class="mi">0</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"no unobserved item available for this negative-sampling policy"</span><span>)</span>
+<span>    neg = np.zeros_like(pos, dtype=np.int64)</span>
+<span>    neg[valid] = rng.choice(pool, size=</span><span class="nb">int</span><span>(valid.sum()), replace=</span><span class="k">True</span><span>)</span>
+<span class="k">    return</span><span> neg</span>
+
+
+<span class="k">def</span><span class="nf"> demo</span><span>():</span>
+<span>    torch.set_num_threads(</span><span class="mi">1</span><span>)</span>
+<span>    torch.manual_seed(</span><span class="mi">20260911</span><span>)</span>
+<span>    rng = np.random.default_rng(</span><span class="mi">20260911</span><span>)</span>
+<span>    histories = [[</span><span class="mi">3</span><span>, </span><span class="mi">7</span><span>, </span><span class="mi">12</span><span>, </span><span class="mi">45</span><span>, </span><span class="mi">9</span><span>], [</span><span class="mi">5</span><span>, </span><span class="mi">3</span><span>, </span><span class="mi">7</span><span>]]</span>
+<span>    samples = [make_training_sample(h, max_len=</span><span class="mi">6</span><span>, n_items=</span><span class="mi">50</span><span>) </span><span class="k">for</span><span> h </span><span class="k">in</span><span> histories]</span>
+<span>    seq = torch.from_numpy(np.stack([s </span><span class="k">for</span><span> s, _ </span><span class="k">in</span><span> samples]))</span>
+<span>    pos = torch.from_numpy(np.stack([p </span><span class="k">for</span><span> _, p </span><span class="k">in</span><span> samples]))</span>
+<span>    neg = torch.from_numpy(np.stack([</span>
+<span>        sample_negatives(p, h, </span><span class="mi">50</span><span>, rng) </span><span class="k">for</span><span> (_, p), h </span><span class="k">in</span><span class="nb"> zip</span><span>(samples, histories)]))</span>
+<span class="k">    assert</span><span> seq[</span><span class="mi">0</span><span>].tolist() == [</span><span class="mi">0</span><span>, </span><span class="mi">0</span><span>, </span><span class="mi">3</span><span>, </span><span class="mi">7</span><span>, </span><span class="mi">12</span><span>, </span><span class="mi">45</span><span>]</span>
+<span class="k">    assert</span><span> pos[</span><span class="mi">0</span><span>].tolist() == [</span><span class="mi">0</span><span>, </span><span class="mi">0</span><span>, </span><span class="mi">7</span><span>, </span><span class="mi">12</span><span>, </span><span class="mi">45</span><span>, </span><span class="mi">9</span><span>]</span>
+
+<span>    model = SASRec(</span><span class="mi">50</span><span>, max_len=</span><span class="mi">6</span><span>, d=</span><span class="mi">8</span><span>, n_heads=</span><span class="mi">2</span><span>, n_blocks=</span><span class="mi">2</span><span>)</span>
+<span>    optimizer = torch.optim.Adam(model.parameters(), lr=</span><span class="mi">1e-3</span><span>)</span>
+<span>    model.train()</span>
+<span>    optimizer.zero_grad()</span>
+<span>    loss = model.loss(seq, pos, neg)</span>
+<span class="k">    assert</span><span> torch.isfinite(loss)</span>
+<span>    loss.backward()</span>
+<span class="k">    assert</span><span class="nb"> all</span><span>(torch.isfinite(p.grad).all() </span><span class="k">for</span><span> p </span><span class="k">in</span><span> model.parameters() </span><span class="k">if</span><span> p.grad </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span>)</span>
+<span>    optimizer.step()</span>
+
+<span>    model.eval()</span>
+<span class="c1">    # 现在把完整 toy 历史当成已知前缀，预测它之后的物品，不评估准确率。</span>
+<span>    infer = torch.zeros((</span><span class="mi">2</span><span>, </span><span class="mi">6</span><span>), dtype=torch.long)</span>
+<span class="k">    for</span><span> row, history </span><span class="k">in</span><span class="nb"> enumerate</span><span>(histories):</span>
+<span>        infer[row, -</span><span class="nb">len</span><span>(history):] = torch.tensor(history)</span>
+<span>    recommendations = model.recommend(infer, k=</span><span class="mi">3</span><span>, seen_histories=histories)</span>
+<span class="k">    assert</span><span class="nb"> all</span><span>(</span><span class="nb">len</span><span>(ids) == </span><span class="mi">3</span><span class="k"> and</span><span> torch.isfinite(scores).all()</span>
+<span class="k">               for</span><span> scores, ids </span><span class="k">in</span><span> recommendations)</span>
+<span class="k">    assert</span><span class="nb"> all</span><span>(</span><span class="k">not</span><span class="nb"> set</span><span>(ids.tolist()) &#x26; </span><span class="nb">set</span><span>(h)</span>
+<span class="k">               for</span><span> (_, ids), h </span><span class="k">in</span><span class="nb"> zip</span><span>(recommendations, histories))</span>
+
+<span class="c1">    # 改未来两项，较早有效 query 的输出应保持不变。</span>
+<span>    a = torch.tensor([[</span><span class="mi">0</span><span>, </span><span class="mi">0</span><span>, </span><span class="mi">3</span><span>, </span><span class="mi">7</span><span>, </span><span class="mi">12</span><span>, </span><span class="mi">45</span><span>]])</span>
+<span>    b = torch.tensor([[</span><span class="mi">0</span><span>, </span><span class="mi">0</span><span>, </span><span class="mi">3</span><span>, </span><span class="mi">7</span><span>, </span><span class="mi">20</span><span>, </span><span class="mi">21</span><span>]])</span>
+<span class="k">    with</span><span> torch.no_grad():</span>
+<span>        ya, yb = model(a), model(b)</span>
+<span class="k">    assert</span><span> torch.isfinite(ya).all() </span><span class="k">and</span><span> (ya[a == </span><span class="mi">0</span><span>] == </span><span class="mi">0</span><span>).all()</span>
+<span>    prefix_error = </span><span class="nb">float</span><span>((ya[:, </span><span class="mi">2</span><span>:</span><span class="mi">4</span><span>] - yb[:, </span><span class="mi">2</span><span>:</span><span class="mi">4</span><span>]).abs().max())</span>
+<span class="k">    assert</span><span> prefix_error &#x3C; </span><span class="mi">1e-6</span>
+
+<span>    tiny = SASRec(</span><span class="mi">3</span><span>, max_len=</span><span class="mi">3</span><span>, d=</span><span class="mi">8</span><span>, n_heads=</span><span class="mi">2</span><span>, n_blocks=</span><span class="mi">2</span><span>).eval()</span>
+<span>    fewer = tiny.recommend(torch.tensor([[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>]]), k=</span><span class="mi">10</span><span>)[</span><span class="mi">0</span><span>][</span><span class="mi">1</span><span>]</span>
+<span>    empty = tiny.recommend(torch.tensor([[</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>]]), k=</span><span class="mi">10</span><span>)[</span><span class="mi">0</span><span>][</span><span class="mi">1</span><span>]</span>
+<span class="k">    assert</span><span> fewer.tolist() == [</span><span class="mi">3</span><span>] </span><span class="k">and</span><span> empty.numel() == </span><span class="mi">0</span>
+
+<span>    rejected = </span><span class="mi">0</span>
+<span>    bad_calls = [</span>
+<span class="k">        lambda</span><span>: make_training_sample([</span><span class="mi">3</span><span>], max_len=</span><span class="mi">6</span><span>, n_items=</span><span class="mi">50</span><span>),</span>
+<span class="k">        lambda</span><span>: make_training_sample([</span><span class="mi">0</span><span>, </span><span class="mi">3</span><span>], max_len=</span><span class="mi">6</span><span>, n_items=</span><span class="mi">50</span><span>),</span>
+<span class="k">        lambda</span><span>: make_training_sample([</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>], max_len=</span><span class="mi">0</span><span>, n_items=</span><span class="mi">50</span><span>),</span>
+<span class="k">        lambda</span><span>: model(torch.tensor([[</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">0</span><span>]])),  </span><span class="c1"># 右 padding</span>
+<span class="k">        lambda</span><span>: model.loss(seq, torch.zeros_like(pos), neg),</span>
+<span class="k">        lambda</span><span>: sample_negatives(np.array([</span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>]), [</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>], </span><span class="mi">3</span><span>, rng),</span>
+<span class="k">        lambda</span><span>: tiny.train().recommend(torch.tensor([[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>]])),</span>
+<span>    ]</span>
+<span class="k">    for</span><span> call </span><span class="k">in</span><span> bad_calls:</span>
+<span class="k">        try</span><span>:</span>
+<span>            call()</span>
+<span class="k">        except</span><span> (</span><span class="nb">ValueError</span><span>, </span><span class="nb">RuntimeError</span><span>):</span>
+<span>            rejected += </span><span class="mi">1</span>
+<span class="k">    assert</span><span> rejected == </span><span class="nb">len</span><span>(bad_calls)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"torch:"</span><span>, torch.__version__)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"seq[0]:"</span><span>, seq[</span><span class="mi">0</span><span>].tolist())</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"pos[0]:"</span><span>, pos[</span><span class="mi">0</span><span>].tolist())</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"training loss:"</span><span>, </span><span class="nb">round</span><span>(</span><span class="nb">float</span><span>(loss.detach()), </span><span class="mi">6</span><span>), </span><span class="s2">"; gradients finite"</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"recommendation counts:"</span><span>, [</span><span class="nb">len</span><span>(ids) </span><span class="k">for</span><span> _, ids </span><span class="k">in</span><span> recommendations])</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"causal prefix error:"</span><span>, prefix_error)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"candidate boundary counts:"</span><span>, fewer.numel(), empty.numel())</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"expected invalid inputs rejected:"</span><span>, rejected)</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    demo()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这份代码在 Python 3.12.14 / NumPy 2.3.5 / PyTorch 2.14.0+cpu 上的实际输出：浮点末位可能随版本和内核变化，下面的形状、有限性和边界断言才是检查目标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>固定种子的教学运行结果，不是推荐质量成绩</caption>
+  <thead><tr><th scope="col">观察项</th><th scope="col">实际结果</th><th scope="col">说明什么</th></tr></thead>
+  <tbody><tr><th scope="row">第一行 seq / pos</th><td>[0, 0, 3, 7, 12, 45] [0, 0, 7, 12, 45, 9]</td><td>左 padding 与下一项对齐正确。</td></tr><tr><th scope="row">training loss</th><td>2.734558；梯度全部有限</td><td>前向/反向/更新走通；没有证明准确率提高。</td></tr><tr><th scope="row">每用户推荐数量</th><td>[3, 3]</td><td>两个用户都有至少 3 个有限、允许候选。</td></tr><tr><th scope="row">改变未来后的前缀误差</th><td>0.0</td><td>本测试的早期有效输出没有偷看未来。</td></tr><tr><th scope="row">候选不足 / 耗尽</th><td>返回 1 / 0 个</td><td>不把 -inf 的 padding 或已见项硬塞进 top-k。</td></tr><tr><th scope="row">预期非法输入</th><td>7 / 7 被拒绝</td><td>包含短历史、非法 ID、错误长度、右 padding、空目标、空负项池和忘记 eval。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果要继续做真正项目，还需要训练/验证/测试划分、批量数据管线、验证选参、多轮训练和评测。这里的随机负项也不代表用户真实讨厌这些物品，只是给定训练损失下的采样对象。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>因果掩码让训练位置只能使用过去和当前位置的信息，与下一项预测对应。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>全景导论 02｜为什么：</strong>理解位置编码、因果掩码与自注意力。SASRec-like 代码用了这些部件，但推荐损失不必等于语言模型损失。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-3 比较 BERT4Rec 的另一条路，再看序列推荐的四个实战难题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. SASRec 的因果掩码是干什么的？为什么当前位置可以看自己？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 禁止位置 t 访问 t 之后的输入，避免偷看未来。位置 t 的输出预测 t+1，所以可看当前物品；padding 的处理还要单独保证数值有效。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-1</span>
+          <span class="chapter-card-title">顺序多提供了什么线索；下一物品任务与模型演进</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-3</span>
+          <span class="chapter-card-title">BERT4Rec 与序列推荐的四个实战难题</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

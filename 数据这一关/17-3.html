@@ -1,0 +1,942 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>17-3 · 三道检查各抓什么？SQLite 示例与只存代码的两种死法 · 数据这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="数据这一关" data-progress-key="data-progress" data-progress-file="17-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">17-3 · 三道检查各抓什么？SQLite 示例与只存代码的两种死法</span>
+  <span class="prevnext"><a href="17-2.html" aria-label="上一页">←</a>
+  <a href="17-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">数据这一关 · 17-3</p>
+  <h1 id="page-title">17-3 · 三道检查各抓什么？SQLite 示例与只存代码的两种死法</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>检查的预期要从另存的原始夹具独立计算，被测的账本或 SQL 出错时预期才不会跟着变。只存代码不存数据有两种死法：上游数据被覆盖或过期；表名、行数、schema 都相同，内容口径却变了，比如修好后原地回填历史，当前报表更准，旧模型的训练依据却没了。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出三道检查各抓哪一类错误、预期为什么要独立计算；在本地跑通 SQLite 示例；说出只存代码不存数据的两种死法，以及怎样保住旧版。</p>
+  <p class="prereq"><strong>先修：</strong>17-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 三道检查各抓什么？</a><a href="#s2">2. 工程验证：运行 SQLite 示例</a><a href="#s3">3. 只存代码不存数据的两种死法</a><a href="#s4">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>用被测的同一段 SQL 去算预期。它错了，预期也跟着错，检查永远通过（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 三道检查各抓什么？</h2>
+  <p class="xm-labeled-paragraph"><strong>预期独立从另存的原始夹具计算：</strong>先按事件键取首次事实，再用事件日与符号约定手算或用独立程序求和。这样，被测的账本或 SQL 出错时，预期不会跟着变化。表内的向右箭头表示同键同版本下「预期 → 实际」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>三类检查，给出实际观察的失败行</caption>
+  <thead><tr><th scope="col">检查层次</th><th scope="col">键／版本</th><th scope="col">注入故障时的预期 → 实际</th></tr></thead>
+  <tbody><tr><th scope="row">转换单测</th><td>refund-030 / V2</td><td>退款符号反转：−30 → +30 元。</td></tr><tr><th scope="row">装载到报表对账</th><td>D / pay-100 / V2</td><td>汇总原始消息漏去重：120 元、3 条 → 220 元、4 条（100 + 50 + 100 − 30）。</td></tr><tr><th scope="row">装载冲突回滚</th><td>pay-100 / 尝试提交 V3</td><td>同 ID 本应 +100 元，冲突载荷是 +101 元，本批拒绝。已插入的 before-conflict 回滚后也查不到，V3 未提交。随后把原 V2 整批重投到 V3，旧行和首次版本相同，报表仍是 120 元、40 元。</td></tr><tr><th scope="row">回填回归</th><td>D、D+1 / refund-030 / V2</td><td>误按到达日归并：D 日 120 元、3 条 → 150 元、2 条；D+1 本应无行 → −30 元、1 条。</td></tr><tr><th scope="row">回填回归</th><td>D / pay-100 / V1</td><td>故意改写旧输入 +100 → +101 元；V1 整行指纹随之改变，旧报表 150 元、2 条 → 151 元、2 条。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>转换单测用固定输入检查单步逻辑，数据测试在装载后检查事件唯一性与汇总是否对得上，回填回归用冻结的旧版本结果检查历史有没有受影响。依据：dbt 单元测试、dbt 数据测试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 工程验证：运行 SQLite 示例</h2>
+  <p>SQLite 本地模拟。Delta 回溯依赖历史日志和文件；dbt 的单测与数据测试按不同范围执行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>保存下面整段为 replay.py，运行 python replay.py。用 Python 标准库在内存创建一个 SQLite 账本，并另存一份原始输入与 V1 凭证到临时目录。实际发布时，要将凭证和所引用的输入固定保存到产出目录或受保留期管理的位置。SQLite 模拟的是追加、事务和版本过滤。Delta Lake 的时间旅行依赖实际日志与数据文件留存，它的 txnAppId/txnVersion 识别提交级重试，事件 ID 比较则处理这里的业务重投。这个例子无需部署 Delta 或 dbt。依据：Delta Lake 幂等写入、Python SQLite 事务控制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. append_batch 用写事务比较载荷，只插新键。冲突抛错时，先前插入的事件与批次记录一并撤回。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. replay 用 first_version &lt;= V 筛出当时可见的事件，再按日期求金额和行数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. oracle 读取另存夹具独立求预期。每行检查都会打印键、版本、预期和实际；FAIL (injected) 表示故意注入的错误已被断言抓住。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">SQLite 完整验证脚本</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> json</span>
+<span class="k">import</span><span> sqlite3</span>
+<span class="k">from</span><span> hashlib </span><span class="k">import</span><span> sha256</span>
+<span class="k">from</span><span> contextlib </span><span class="k">import</span><span> closing</span>
+<span class="k">from</span><span> pathlib </span><span class="k">import</span><span> Path</span>
+<span class="k">from</span><span> tempfile </span><span class="k">import</span><span> TemporaryDirectory</span>
+
+<span>D0, D, D2 = </span><span class="s2">"2026-01-01"</span><span>, </span><span class="s2">"2026-01-02"</span><span>, </span><span class="s2">"2026-01-03"</span>
+<span class="c1"># 每条输入：事件 ID、事件日、类型、无符号金额（整数元）、到达日。</span>
+<span>RAW_INPUT = </span><span class="s2">"""{</span>
+<span class="s2">  "1": [</span>
+<span class="s2">    ["pay-100", "2026-01-02", "pay", 100, "2026-01-02"],</span>
+<span class="s2">    ["pay-050", "2026-01-02", "pay", 50, "2026-01-02"],</span>
+<span class="s2">    ["pay-040", "2026-01-01", "pay", 40, "2026-01-01"]</span>
+<span class="s2">  ],</span>
+<span class="s2">  "2": [</span>
+<span class="s2">    ["pay-100", "2026-01-02", "pay", 100, "2026-01-03"],</span>
+<span class="s2">    ["refund-030", "2026-01-02", "refund", 30, "2026-01-03"]</span>
+<span class="s2">  ]</span>
+<span class="s2">}"""</span>
+
+
+<span class="k">def</span><span class="nf"> signed_amount</span><span>(kind, amount):</span>
+<span class="k">    return</span><span> -amount </span><span class="k">if</span><span> kind == </span><span class="s2">"refund"</span><span class="k"> else</span><span> amount</span>
+
+
+<span class="k">def</span><span class="nf"> append_batch</span><span>(db, version, rows):</span>
+<span>    db.execute(</span><span class="s2">"BEGIN IMMEDIATE"</span><span>)</span>
+<span class="k">    try</span><span>:</span>
+<span>        latest = db.execute(</span><span class="s2">"SELECT coalesce(max(version), 0) FROM batches"</span><span>).fetchone()[</span><span class="mi">0</span><span>]</span>
+<span class="k">        if</span><span> version &#x3C;= latest:</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="k">f</span><span class="s2">"version=</span><span>{version}</span><span class="s2"> must exceed </span><span>{latest}</span><span class="s2">"</span><span>)</span>
+<span>        db.execute(</span><span class="s2">"INSERT INTO batches VALUES (?)"</span><span>, (version,))</span>
+<span>        inserted = []</span>
+<span class="k">        for</span><span> event_id, day, kind, amount, arrival </span><span class="k">in</span><span> rows:</span>
+<span>            payload = (day, kind, signed_amount(kind, amount))</span>
+<span>            old = db.execute(</span>
+<span class="s2">                "SELECT event_day, kind, amount FROM ledger WHERE event_id = ?"</span><span>,</span>
+<span>                (event_id,),</span>
+<span>            ).fetchone()</span>
+<span class="k">            if</span><span> old </span><span class="k">is</span><span class="k"> None</span><span>:</span>
+<span>                db.execute(</span><span class="s2">"INSERT INTO ledger VALUES (?, ?, ?, ?, ?, ?)"</span><span>,</span>
+<span>                           (event_id, *payload, arrival, version))</span>
+<span>                inserted.append(event_id)</span>
+<span class="k">            elif</span><span> old != payload:</span>
+<span class="k">                raise</span><span class="nb"> ValueError</span><span>((event_id, version, old, payload, </span><span class="nb">tuple</span><span>(inserted)))</span>
+<span>        db.execute(</span><span class="s2">"COMMIT"</span><span>)</span>
+<span class="k">    except</span><span class="nb"> Exception</span><span>:</span>
+<span>        db.execute(</span><span class="s2">"ROLLBACK"</span><span>)</span>
+<span class="k">        raise</span>
+
+
+<span class="k">def</span><span class="nf"> replay</span><span>(db, version, by_arrival=</span><span class="k">False</span><span>):</span>
+<span class="k">    if</span><span> db.execute(</span><span class="s2">"SELECT 1 FROM batches WHERE version = ?"</span><span>, (version,)).fetchone() </span><span class="k">is</span><span class="k"> None</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="k">f</span><span class="s2">"V</span><span>{version}</span><span class="s2"> 未提交"</span><span>)</span>
+<span class="c1">    # 只允许在下列两个预先定义的列名里选择。</span>
+<span>    day = </span><span class="s2">"arrival_day"</span><span class="k"> if</span><span> by_arrival </span><span class="k">else</span><span class="s2"> "event_day"</span>
+<span class="k">    return</span><span class="nb"> dict</span><span>((key, (amount, count)) </span><span class="k">for</span><span> key, amount, count </span><span class="k">in</span><span> db.execute(</span><span class="k">f</span><span class="s2">"""</span>
+<span class="s2">        SELECT </span><span>{day}</span><span class="s2">, SUM(amount), COUNT(*)</span>
+<span class="s2">        FROM ledger WHERE first_version &#x3C;= ?</span>
+<span class="s2">        GROUP BY </span><span>{day}</span>
+<span class="s2">    """</span><span>, (version,)))</span>
+
+
+<span class="k">def</span><span class="nf"> fingerprint</span><span>(rows):</span>
+<span class="c1">    # 这是一套固定字段、固定顺序、只有字符串和整数的夹具。</span>
+<span>    payload = json.dumps(</span><span class="nb">sorted</span><span>(rows), separators=(</span><span class="s2">","</span><span>, </span><span class="s2">":"</span><span>)).encode(</span><span class="s2">"utf-8"</span><span>)</span>
+<span class="k">    return</span><span> sha256(payload).hexdigest()</span>
+
+
+<span class="k">def</span><span class="nf"> snapshot</span><span>(db, version):</span>
+<span>    rows = db.execute(</span><span class="s2">"SELECT * FROM ledger WHERE first_version &#x3C;= ?"</span><span>, (version,))</span>
+<span class="k">    return</span><span> fingerprint(rows)</span>
+
+
+<span class="k">def</span><span class="nf"> oracle</span><span>(frozen, version):</span>
+<span class="c1">    # 只读另存原始数据，用 Python 按事件 ID 选首次出现，再分组。</span>
+<span class="c1">    # 这里不调用装载、符号转换或重放函数。</span>
+<span>    unique = {}</span>
+<span class="k">    for</span><span> batch </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1</span><span>, version + </span><span class="mi">1</span><span>):</span>
+<span class="k">        for</span><span> key, day, kind, unsigned, _arrival </span><span class="k">in</span><span> frozen[</span><span class="nb">str</span><span>(batch)]:</span>
+<span>            unique.setdefault(key, (day, unsigned * {</span><span class="s2">"pay"</span><span>: </span><span class="mi">1</span><span>, </span><span class="s2">"refund"</span><span>: -</span><span class="mi">1</span><span>}[kind]))</span>
+<span>    groups = {}</span>
+<span class="k">    for</span><span> day, amount </span><span class="k">in</span><span> unique.values():</span>
+<span>        groups.setdefault(day, []).append(amount)</span>
+<span class="k">    return</span><span> {day: (</span><span class="nb">sum</span><span>(amounts), </span><span class="nb">len</span><span>(amounts)) </span><span class="k">for</span><span> day, amounts </span><span class="k">in</span><span> groups.items()}</span>
+
+
+<span class="k">def</span><span class="nf"> check</span><span>(label, key, version, expected, actual):</span>
+<span>    row = </span><span class="k">f</span><span class="s2">"</span><span>{label}</span><span class="s2"> key=</span><span>{key}</span><span class="s2"> V</span><span>{version}</span><span class="s2"> expected=</span><span>{expected}</span><span class="s2"> actual=</span><span>{actual}</span><span class="s2">"</span>
+<span class="k">    if</span><span> actual != expected:</span>
+<span class="k">        raise</span><span class="nb"> AssertionError</span><span>(row)</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"PASS </span><span>{row}</span><span class="s2">"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> expect_failure</span><span>(label, key, version, expected, actual):</span>
+<span class="k">    try</span><span>:</span>
+<span>        check(label, key, version, expected, actual)</span>
+<span class="k">    except</span><span class="nb"> AssertionError</span><span class="k"> as</span><span> error:</span>
+<span class="nb">        print</span><span>(</span><span class="k">f</span><span class="s2">"FAIL (injected) </span><span>{error}</span><span class="s2">"</span><span>)</span>
+<span class="k">    else</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> AssertionError</span><span>(</span><span class="k">f</span><span class="s2">"故障未被检出：</span><span>{label}</span><span class="s2">"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> check_report</span><span>(version, expected, actual):</span>
+<span class="k">    for</span><span> day </span><span class="k">in</span><span class="nb"> sorted</span><span>(expected.keys() | actual.keys()):</span>
+<span>        check(</span><span class="s2">"replay"</span><span>, day, version, expected.get(day), actual.get(day))</span>
+
+
+<span class="k">def</span><span class="nf"> main</span><span>(original_path):</span>
+<span class="c1">    # 测试数据源与被测数据库隔离。夹具由 RAW_INPUT 固定，保存后只读。</span>
+<span>    original_path.write_text(RAW_INPUT, encoding=</span><span class="s2">"utf-8"</span><span>)</span>
+<span>    frozen = json.loads(original_path.read_text(encoding=</span><span class="s2">"utf-8"</span><span>))</span>
+<span>    batches = json.loads(RAW_INPUT)</span>
+<span>    expected_v1, expected_v2 = oracle(frozen, </span><span class="mi">1</span><span>), oracle(frozen, </span><span class="mi">2</span><span>)</span>
+<span class="k">    with</span><span> closing(sqlite3.connect(</span><span class="s2">":memory:"</span><span>, isolation_level=</span><span class="k">None</span><span>)) </span><span class="k">as</span><span> db:</span>
+<span>        db.executescript(</span><span class="s2">"""</span>
+<span class="s2">            CREATE TABLE batches (version INTEGER PRIMARY KEY);</span>
+<span class="s2">            CREATE TABLE ledger (</span>
+<span class="s2">                event_id TEXT NOT NULL PRIMARY KEY,</span>
+<span class="s2">                event_day TEXT NOT NULL, kind TEXT NOT NULL, amount INTEGER NOT NULL,</span>
+<span class="s2">                arrival_day TEXT NOT NULL, first_version INTEGER NOT NULL</span>
+<span class="s2">            );</span>
+<span class="s2">        """</span><span>)</span>
+<span>        refund = </span><span class="nb">next</span><span>(row </span><span class="k">for</span><span> row </span><span class="k">in</span><span> frozen[</span><span class="s2">"2"</span><span>] </span><span class="k">if</span><span> row[</span><span class="mi">0</span><span>] == </span><span class="s2">"refund-030"</span><span>)</span>
+<span>        expected_refund = -refund[</span><span class="mi">3</span><span>]</span>
+<span>        actual_refund = signed_amount(refund[</span><span class="mi">2</span><span>], refund[</span><span class="mi">3</span><span>])</span>
+<span>        check(</span><span class="s2">"refund-sign"</span><span>, refund[</span><span class="mi">0</span><span>], </span><span class="mi">2</span><span>, expected_refund, actual_refund)</span>
+<span class="k">        def</span><span class="nf"> broken_transform</span><span>(kind, amount):</span>
+<span class="k">            return</span><span> -signed_amount(kind, amount)</span>
+
+<span>        expect_failure(</span><span class="s2">"refund-sign"</span><span>, refund[</span><span class="mi">0</span><span>], </span><span class="mi">2</span><span>, expected_refund,</span>
+<span>                       broken_transform(refund[</span><span class="mi">2</span><span>], refund[</span><span class="mi">3</span><span>]))</span>
+
+<span>        append_batch(db, </span><span class="mi">1</span><span>, batches[</span><span class="s2">"1"</span><span>])</span>
+<span>        check_report(</span><span class="mi">1</span><span>, expected_v1, replay(db, </span><span class="mi">1</span><span>))</span>
+<span>        original_v1 = [(key, day, kind, amount, arrival, </span><span class="mi">1</span><span>)</span>
+<span class="k">                       for</span><span> key, day, kind, amount, arrival </span><span class="k">in</span><span> frozen[</span><span class="s2">"1"</span><span>]]</span>
+<span>        expected_hash = fingerprint(original_v1)  </span><span class="c1"># V1 三行都是正金额支付。</span>
+<span>        check(</span><span class="s2">"input fingerprint"</span><span>, </span><span class="s2">"ledger"</span><span>, </span><span class="mi">1</span><span>, expected_hash, snapshot(db, </span><span class="mi">1</span><span>))</span>
+<span>        receipt = original_path.with_name(</span><span class="s2">"v1-receipt.json"</span><span>)</span>
+<span>        receipt.write_text(json.dumps({</span><span class="s2">"version"</span><span>: </span><span class="mi">1</span><span>, </span><span class="s2">"rule"</span><span>: </span><span class="s2">"event-day-v1"</span><span>,</span>
+<span class="s2">                                       "input_sha256"</span><span>: expected_hash,</span>
+<span class="s2">                                       "report"</span><span>: expected_v1}), encoding=</span><span class="s2">"utf-8"</span><span>)</span>
+<span>        append_batch(db, </span><span class="mi">2</span><span>, batches[</span><span class="s2">"2"</span><span>])</span>
+<span>        check_report(</span><span class="mi">2</span><span>, expected_v2, replay(db, </span><span class="mi">2</span><span>))</span>
+<span>        released = json.loads(receipt.read_text(encoding=</span><span class="s2">"utf-8"</span><span>))</span>
+<span>        old_report = {day: </span><span class="nb">tuple</span><span>(value) </span><span class="k">for</span><span> day, value </span><span class="k">in</span><span> released[</span><span class="s2">"report"</span><span>].items()}</span>
+<span>        check_report(</span><span class="mi">1</span><span>, old_report, replay(db, </span><span class="mi">1</span><span>))</span>
+<span>        check(</span><span class="s2">"input fingerprint"</span><span>, </span><span class="s2">"ledger"</span><span>, </span><span class="mi">1</span><span>, released[</span><span class="s2">"input_sha256"</span><span>], snapshot(db, </span><span class="mi">1</span><span>))</span>
+
+<span class="c1">        # V2 重投到达日变了。首次到达日期和首次版本仍来自独立的原始 V1。</span>
+<span>        first_arrival = frozen[</span><span class="s2">"1"</span><span>][</span><span class="mi">0</span><span>][</span><span class="mi">4</span><span>]</span>
+<span>        first_ingest = db.execute(</span>
+<span class="s2">            "SELECT arrival_day, first_version FROM ledger WHERE event_id = ?"</span><span>,</span>
+<span>            (</span><span class="s2">"pay-100"</span><span>,),</span>
+<span>        ).fetchone()</span>
+<span>        check(</span><span class="s2">"retry first ingest"</span><span>, </span><span class="s2">"pay-100"</span><span>, </span><span class="mi">2</span><span>, (first_arrival, </span><span class="mi">1</span><span>), first_ingest)</span>
+
+<span class="c1">        # 错误路径越过去重账本，直接汇总 V1/V2 的原始入站行。</span>
+<span>        duplicated = [signed_amount(kind, amount)</span>
+<span class="k">                      for</span><span> batch </span><span class="k">in</span><span> batches.values()</span>
+<span class="k">                      for</span><span> _key, day, kind, amount, _arrival </span><span class="k">in</span><span> batch </span><span class="k">if</span><span> day == D]</span>
+<span>        expect_failure(</span><span class="s2">"no dedup"</span><span>, </span><span class="k">f</span><span class="s2">"</span><span>{D}</span><span class="s2">/pay-100"</span><span>, </span><span class="mi">2</span><span>, expected_v2[D],</span>
+<span>                       (</span><span class="nb">sum</span><span>(duplicated), </span><span class="nb">len</span><span>(duplicated)))</span>
+
+<span class="c1">        # 错误回填按到达日分组。比较键的并集，新增的空预期日期也会报警。</span>
+<span>        wrong_days = replay(db, </span><span class="mi">2</span><span>, by_arrival=</span><span class="k">True</span><span>)</span>
+<span class="k">        for</span><span> day </span><span class="k">in</span><span class="nb"> sorted</span><span>(expected_v2.keys() | wrong_days.keys()):</span>
+<span>            expected, actual = expected_v2.get(day), wrong_days.get(day)</span>
+<span class="k">            if</span><span> day == D0:</span>
+<span>                check(</span><span class="s2">"arrival unaffected"</span><span>, day, </span><span class="mi">2</span><span>, expected, actual)</span>
+<span class="k">            else</span><span>:</span>
+<span>                expect_failure(</span><span class="s2">"arrival grouping"</span><span>, </span><span class="k">f</span><span class="s2">"</span><span>{day}</span><span class="s2">/refund-030"</span><span>,</span>
+<span class="mi">                               2</span><span>, expected, actual)</span>
+
+<span class="c1">        # V3 在插入新事件后遇到冲突，整批回滚。</span>
+<span>        bad_batch = [(</span><span class="s2">"before-conflict"</span><span>, D, </span><span class="s2">"pay"</span><span>, </span><span class="mi">10</span><span>, D2),</span>
+<span>                     (</span><span class="s2">"pay-100"</span><span>, D, </span><span class="s2">"pay"</span><span>, </span><span class="mi">101</span><span>, D2)]</span>
+<span>        all_rows = </span><span class="s2">"SELECT * FROM ledger ORDER BY event_id"</span>
+<span>        before = db.execute(all_rows).fetchall()</span>
+<span class="k">        try</span><span>:</span>
+<span>            append_batch(db, </span><span class="mi">3</span><span>, bad_batch)</span>
+<span class="k">        except</span><span class="nb"> ValueError</span><span class="k"> as</span><span> error:</span>
+<span>            conflict, version, saved, incoming, staged = error.args[</span><span class="mi">0</span><span>]</span>
+<span>            pay = frozen[</span><span class="s2">"1"</span><span>][</span><span class="mi">0</span><span>]</span>
+<span>            check(</span><span class="s2">"conflicting event"</span><span>, conflict, version,</span>
+<span>                  (pay[</span><span class="mi">1</span><span>], pay[</span><span class="mi">2</span><span>], pay[</span><span class="mi">3</span><span>]), saved)</span>
+<span class="nb">            print</span><span>(</span><span class="k">f</span><span class="s2">"REJECT key=</span><span>{conflict}</span><span class="s2"> V</span><span>{version}</span><span class="s2"> expected=</span><span>{saved}</span><span class="s2"> actual=</span><span>{incoming}</span><span class="s2">"</span><span>)</span>
+<span>            check(</span><span class="s2">"staged before conflict"</span><span>, conflict, version, (</span><span class="s2">"before-conflict"</span><span>,), staged)</span>
+<span class="k">        else</span><span>:</span>
+<span class="k">            raise</span><span class="nb"> AssertionError</span><span>(</span><span class="s2">"异载荷批次错误提交"</span><span>)</span>
+<span>        remaining = db.execute(</span>
+<span class="s2">            "SELECT event_id FROM ledger WHERE event_id = ?"</span><span>, (</span><span class="s2">"before-conflict"</span><span>,)</span>
+<span>        ).fetchone()</span>
+<span>        check(</span><span class="s2">"rollback new event"</span><span>, </span><span class="s2">"before-conflict"</span><span>, </span><span class="mi">3</span><span>, </span><span class="k">None</span><span>, remaining)</span>
+<span>        check(</span><span class="s2">"rollback entire ledger"</span><span>, </span><span class="s2">"all events"</span><span>, </span><span class="mi">3</span><span>, before, db.execute(all_rows).fetchall())</span>
+<span>        check(</span><span class="s2">"rollback version"</span><span>, </span><span class="s2">"batches"</span><span>, </span><span class="mi">3</span><span>, [(</span><span class="mi">1</span><span>,), (</span><span class="mi">2</span><span>,)],</span>
+<span>              db.execute(</span><span class="s2">"SELECT version FROM batches ORDER BY version"</span><span>).fetchall())</span>
+
+<span class="c1">        # 再把 V2 的原始事件完整投递到下一批，账本和报表保持原样。</span>
+<span class="k">        try</span><span>:</span>
+<span>            replay(db, </span><span class="mi">3</span><span>)</span>
+<span class="k">        except</span><span class="nb"> ValueError</span><span class="k"> as</span><span> error:</span>
+<span>            check(</span><span class="s2">"uncommitted version"</span><span>, </span><span class="s2">"batches"</span><span>, </span><span class="mi">3</span><span>, </span><span class="s2">"V3 未提交"</span><span>, </span><span class="nb">str</span><span>(error))</span>
+<span class="k">        else</span><span>:</span>
+<span class="k">            raise</span><span class="nb"> AssertionError</span><span>(</span><span class="s2">"回放误读了未提交的 V3"</span><span>)</span>
+<span>        append_batch(db, </span><span class="mi">3</span><span>, batches[</span><span class="s2">"2"</span><span>])</span>
+<span>        check(</span><span class="s2">"whole-batch retry"</span><span>, </span><span class="s2">"all events"</span><span>, </span><span class="mi">3</span><span>, before, db.execute(all_rows).fetchall())</span>
+<span>        check_report(</span><span class="mi">3</span><span>, expected_v2, replay(db, </span><span class="mi">3</span><span>))</span>
+
+<span class="c1">        # 只在演示尾部故意绕开追加纪律，改写旧输入后再次检查历史凭证。</span>
+<span>        db.execute(</span><span class="s2">"UPDATE ledger SET amount = 101 WHERE event_id = ?"</span><span>, (</span><span class="s2">"pay-100"</span><span>,))</span>
+<span>        amount = db.execute(</span>
+<span class="s2">            "SELECT amount FROM ledger WHERE event_id = ?"</span><span>, (</span><span class="s2">"pay-100"</span><span>,)</span>
+<span>        ).fetchone()[</span><span class="mi">0</span><span>]</span>
+<span>        expect_failure(</span><span class="s2">"overwritten input"</span><span>, </span><span class="s2">"pay-100"</span><span>, </span><span class="mi">1</span><span>, frozen[</span><span class="s2">"1"</span><span>][</span><span class="mi">0</span><span>][</span><span class="mi">3</span><span>], amount)</span>
+<span>        expect_failure(</span><span class="s2">"overwritten fingerprint"</span><span>, </span><span class="s2">"ledger/pay-100"</span><span>, </span><span class="mi">1</span><span>,</span>
+<span>                       released[</span><span class="s2">"input_sha256"</span><span>], snapshot(db, </span><span class="mi">1</span><span>))</span>
+<span>        expect_failure(</span><span class="s2">"overwritten report"</span><span>, </span><span class="k">f</span><span class="s2">"</span><span>{D}</span><span class="s2">/pay-100"</span><span>, </span><span class="mi">1</span><span>,</span>
+<span>                       old_report[D], replay(db, </span><span class="mi">1</span><span>)[D])</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span class="k">    with</span><span> TemporaryDirectory() </span><span class="k">as</span><span> folder:</span>
+<span>        main(Path(folder) / </span><span class="s2">"frozen-input.json"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 只存代码不存数据的两种死法</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">什么变了</th><th scope="col">怎样保住旧版</th></tr></thead>
+  <tbody><tr><th scope="row">上游被覆盖或过期</th><td>INSERT OVERWRITE 或 90 天保留期都可能令旧数据消失。让产出所用版本的保留期覆盖追溯窗口，确认历史文件也留存。</td></tr><tr><th scope="row">表名、行数、schema 都相同，内容口径变了</th><td>检查整行指纹与口径版本。修正历史数据时写新分区或新版本，冻结旧分区与审计记录。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如“income_verified 算错了，已经修好并回填历史”。变更可能让当前报表更准，原地写回却会破坏旧模型的训练依据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>预期从原始夹具独立算；修复并回填历史之前，先把旧版本和当时的规则保留下来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>数据泄漏的七种来源｜为什么：</strong>「数据截止时间 vs 任务运行时间」混淆，在那一章里是一种泄漏，在这一章里是一种不可复现</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>17-4 复盘一次无法复现的信贷模型事故，再看本章和《模型上线之后 17》的分工、按团队规模分级实施。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 只存代码不存数据的两种死法是什么？为什么说 backfill &quot;长得像修 bug&quot;？纪律是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. A：上游被覆盖（OVERWRITE 或保留期到期），连&quot;当时是什么&quot;都拿不到；B：上游还在但语义变了（口径改动 + 回填历史），分区名/行数/schema 全没变，没有指纹的话这个问题无法被发现也无法被证明。backfill 长得像修 bug 是因为它的说法是&quot;我们发现算错了，已修好并回填历史&quot; —— 听起来完全正确，但它同时静默改写了所有历史模型的训练数据。纪律：任何 backfill 必须写新分区或新版本号，永不原地改写。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="17-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">17-2</span>
+          <span class="chapter-card-title">血缘要记什么？同一份账本重放 V1 与 V2</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="17-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">17-4</span>
+          <span class="chapter-card-title">事故情景、和《模型上线之后 17》的分工、分级实施</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

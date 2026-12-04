@@ -1,0 +1,1165 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-3 · 超时怎么设，哪些失败能重试？ · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="04-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-3 · 超时怎么设，哪些失败能重试？</span>
+  <span class="prevnext"><a href="04-2.html" aria-label="上一页">←</a>
+  <a href="04-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 04-3</p>
+  <h1 id="page-title">04-3 · 超时怎么设，哪些失败能重试？</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>连接超时卡建立连接的等待，读取超时卡等待下一批数据，流式下它是两段数据之间的间隔上限，要大于一次合法的静默。重试只对白名单里的错误进行（临时限流、暂时的上游故障、发送前的连接失败），退避要加抖动，有副作用的操作用同一个操作 ID 去重。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>分别设定连接超时和读取超时，说出流式下读取超时的含义；判断一个错误该不该重试；解释退避为什么要加抖动；提交后读取超时时，先查什么再决定能否重放。</p>
+  <p class="prereq"><strong>先修：</strong>04-1；03c 幂等与条件请求。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 把连接超时和读取超时分开</a><a href="#s2">2. 重试：用白名单，不是黑名单</a><a href="#s3">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>用 except Exception: retry 重试所有错误。400 这类确定性错误重试三次也不会好，只会多烧钱（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 把连接超时和读取超时分开</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">超时</th><th scope="col">卡的是什么</th><th scope="col">该设多大</th></tr></thead>
+  <tbody><tr><th scope="row">连接超时</th><td>TCP + TLS 握手，请求还没发出去</td><td>短，几秒。连不上就是连不上</td></tr><tr><th scope="row">读取超时</th><td>发出请求后，多久没收到新字节</td><td>这个最容易设错，见下</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一个读取超时，在两种响应里碰到的静默不同。它限制客户端等待下一批数据的时间，整体截止时间则限制整次业务请求，包括重试和等待。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>非流式：</strong>通常要等上游生成完整正文。若上游在这段时间里没有发送数据，读取超时过短就会打断原本能完成的请求。按可接受的等待时间和观测到的延迟设定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>流式：</strong>字一段一段回来，它的实际含义变成 「等待下一批数据的时间上限」。每次及时收到数据都会继续等待，总时长需另设上限。但绝不能按普通 API 的直觉设成几秒：模型在长上下文、工具调用中「想」的时候，连接上几十秒没有任何字节是正常的（05-3 第 1 节）。设成 5 秒，砍掉的不是故障，是你自己正常的请求——而且专挑最贵、最慢的那类砍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据：</strong>读取超时要大于「一次合法的静默能有多长」，这个长度会受生成、工具调用和代理缓冲影响。设得过小会截断正常请求，设得过大会占住连接和并发名额。上游若在静默期发保活帧，字节到达会让客户端继续等。保活只说明这段链路还能收到数据。判断模型是否继续工作，要观察实际内容或进度事件，并用整体截止时间限制等待。自己往前端发的 ping 注释帧（05 章）只验证下游这一段。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>不设超时的下场：</strong>连接永远挂着不释放，进程里的连接数只增不减。症状是「服务跑几天越来越慢，重启一下就好」——这个症状太温和，通常拖很久才有人去查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 🗓️ 未实跑 —— 需要 httpx 和真实网络。要看的是【形状】：两个数分开设。</span>
+<span class="k">import</span><span> httpx</span>
+
+<span class="c1"># ⚠️ read 这个数按【最长的一次合法静默】定，不是拍脑袋：流式 + 工具调用时它可能是几十秒</span>
+<span>timeout = httpx.Timeout(connect=</span><span class="mi">5.0</span><span>, read=</span><span class="mi">60.0</span><span>, write=</span><span class="mi">10.0</span><span>, pool=</span><span class="mi">5.0</span><span>)   </span><span class="c1"># ⭐ 分开设</span>
+<span>client = httpx.Client(timeout=timeout, limits=httpx.Limits(max_connections=</span><span class="mi">100</span><span>))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>形状不过期，参数名会：有的库把两者塞进一个参数，那种库你得自己在外面再补一层。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 重试：用白名单，不是黑名单</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">可进入重试判断</th><th scope="col">原样再试也解决不了</th></tr></thead>
+  <tbody><tr><th scope="row">429 临时限流。按上游协议等待，若提供 Retry-After 就在剩余预算内遵守。额度耗尽要先恢复额度。</th><td>400 / 422 参数错、超长：重试一万次还是 400</td></tr><tr><th scope="row">部分 5xx 暂时故障，例如 503。还要核对请求能否安全重放。</th><td>401 / 403：Key 不会因为多试一次就变对</td></tr><tr><th scope="row">已确认请求未发出的连接故障</th><td>内容策略拒绝：这是判断结果，不是故障</td></tr><tr><th scope="row">注意：发送后读取超时或连接中断：原请求结果未知，重放可能多计费或重复执行。</th></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>必须写成白名单：</strong>except Exception: retry 会把「prompt 超长」这种确定性错误也重试三遍，让本该 0.2 秒返回的 400 变成 8 秒——而且日志里看起来像上游在抖。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>做两次判断。先问错误是否可能短暂，再问重复执行是否可接受。收到 503 只能回答第一问。发送后超时连第一份结果都不知道：只读摘要重发仍可能生成两次、收两笔费用；若工具会建工单，两次提交还可能建出两张工单。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>幂等（Idempotency）解决后一个问题。复用 03c 的操作 ID 和服务端去重：同一次「提交合同复核」沿用同一个业务操作 ID；服务端须持久记录操作与结果、原子防重，并拒绝同一个 ID 携带不同输入。请求追踪编号用来查日志，发送一个自定义请求头也只有在服务端明确支持并落实去重时才有效。外部副作用由实际执行方支持查询或去重；结果不明且无法确认时，转入待核对状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>等待时间也要有预算。示例的第一次重试等 0～0.5 秒，第二次等 0～1 秒，第三次等 0～2 秒。每多失败一次，上限乘 2，到 8 秒封顶；从 0 到当前上限随机选等待时长叫全抖动（Full Jitter）。例如第二次失败用 min(8, 0.5 × 2¹) = 1 秒作为上限。本例只演练按次数退避，实际要另设整体截止时间，识别服务端等待提示，并与 SDK 的内置重试统一，避免两层重试相乘。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># retry.py —— 哪些错该重试、退避怎么算（可直接跑，看得见退避序列）</span>
+<span class="k">import</span><span> random</span>
+<span class="k">import</span><span> time</span>
+
+
+<span class="k">class</span><span> RateLimited(</span><span class="nb">Exception</span><span>):    </span><span class="c1"># 已分类为临时限流且允许重放的 429</span>
+<span class="k">    pass</span>
+
+
+<span class="k">class</span><span> UpstreamError(</span><span class="nb">Exception</span><span>):  </span><span class="c1"># 调用方已确认可重放的暂时上游故障</span>
+<span class="k">    pass</span>
+
+
+<span class="k">class</span><span> BadRequest(</span><span class="nb">Exception</span><span>):     </span><span class="c1"># 400：参数错、超长、被内容策略拒绝</span>
+<span class="k">    pass</span>
+
+
+<span class="k">class</span><span> ConnectFailedBeforeSend(</span><span class="nb">Exception</span><span>):</span>
+<span class="k">    pass</span>
+
+
+<span class="c1"># 仅映射可重放的故障。读取超时和结果未知的断连留给业务处理。</span>
+<span>RETRIABLE = (RateLimited, UpstreamError, ConnectFailedBeforeSend)</span>
+
+
+<span class="k">def</span><span class="nf"> call_with_retry</span><span>(fn, tries=</span><span class="mi">4</span><span>, base=</span><span class="mi">0.5</span><span>, cap=</span><span class="mi">8.0</span><span>, sleep=time.sleep, rng=</span><span class="k">None</span><span>):</span>
+<span>    rng = rng </span><span class="k">if</span><span> rng </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span class="k"> else</span><span> random.Random()</span>
+<span class="k">    for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(tries):</span>
+<span class="k">        try</span><span>:</span>
+<span class="k">            return</span><span> fn()</span>
+<span class="k">        except</span><span> RETRIABLE </span><span class="k">as</span><span> e:</span>
+<span class="k">            if</span><span> i == tries - </span><span class="mi">1</span><span>:</span>
+<span class="k">                raise</span>
+<span>            wait = rng.uniform(</span><span class="mi">0</span><span>, </span><span class="nb">min</span><span>(cap, base * </span><span class="mi">2</span><span> ** i))     </span><span class="c1"># ⭐ 全抖动，别让大家一起回来</span>
+<span class="nb">            print</span><span>(</span><span class="s2">"  第 %d 次失败(%s)，等 %.2f 秒"</span><span> % (i + </span><span class="mi">1</span><span>, </span><span class="nb">type</span><span>(e).__name__, wait))</span>
+<span>            sleep(wait)</span>
+<span class="c1">        # ⭐ 白名单之外的异常（如 BadRequest）根本不进 except，直接往上抛</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    n = [</span><span class="mi">0</span><span>]</span>
+
+<span class="k">    def</span><span class="nf"> flaky</span><span>():                      </span><span class="c1"># 第一次被限流，第二次上游 5xx —— 两类都在白名单里</span>
+<span>        n[</span><span class="mi">0</span><span>] += </span><span class="mi">1</span>
+<span class="k">        if</span><span> n[</span><span class="mi">0</span><span>] == </span><span class="mi">1</span><span>:</span>
+<span class="k">            raise</span><span> RateLimited(</span><span class="s2">"429"</span><span>)</span>
+<span class="k">        if</span><span> n[</span><span class="mi">0</span><span>] == </span><span class="mi">2</span><span>:</span>
+<span class="k">            raise</span><span> UpstreamError(</span><span class="s2">"503 上游故障"</span><span>)</span>
+<span class="k">        return</span><span class="s2"> "第 %d 次成功"</span><span> % n[</span><span class="mi">0</span><span>]</span>
+
+<span class="k">    def</span><span class="nf"> always_400</span><span>():</span>
+<span class="k">        raise</span><span> BadRequest(</span><span class="s2">"400 prompt 超长"</span><span>)</span>
+
+<span class="nb">    print</span><span>(</span><span class="s2">"可重试："</span><span>, call_with_retry(flaky, sleep=</span><span class="k">lambda</span><span> s: </span><span class="k">None</span><span>, rng=random.Random(</span><span class="mi">0</span><span>)))   </span><span class="c1"># 演示时不真睡</span>
+<span class="k">    try</span><span>:</span>
+<span>        call_with_retry(always_400, sleep=</span><span class="k">lambda</span><span> s: </span><span class="k">None</span><span>)</span>
+<span class="k">    except</span><span> BadRequest </span><span class="k">as</span><span> e:</span>
+<span class="nb">        print</span><span>(</span><span class="s2">"不可重试，一次就抛出来："</span><span>, e)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>为什么一定要有抖动：</strong>上游抖一下，所有客户端在同一瞬间失败，也就在同一瞬间重试——第二波比第一波更集中，把刚要缓过来的上游又打回去。这叫重试风暴，rng.uniform(0, 退避上限) 就是解药：把大家回来的时间摊开。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>三条容易漏的：</strong>① 次数要有上限（三四次）；② 重试烧的 token 也是钱，所以 04-4 的记账表里有 retries；③ 流式首字发出去之后不能再静默重试——用户已经看见字了，重来一遍就是当着他的面推翻自己（05-4 第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>HTTP 的自动重放条件见 RFC 9110 §9.2.2。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p><strong>分开设超时：</strong>连接超时卡建立连接，读取超时卡等待下一批数据，整体截止时间限制本次业务操作等待多久。流式仍可能有较长静默，但不能按普通 API 的直觉设成几秒——长上下文和工具调用中几十秒没有字节是正常的，设太短砍掉的不是故障，是你自己最贵最慢的那些正常请求。不设超时的症状是「跑几天越来越慢，重启就好」——太温和，所以没人查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>重试用白名单：</strong>临时限流、暂时上游故障、发送前连接失败可以进入判断。再检查重放是否安全；400、401 或内容拒绝需要各自的处理路径——except Exception: retry 会把 0.2 秒的错拖成好几秒，还伪装成上游在抖。退避要指数加抖动：否则上游抖一下，所有客户端同时失败、同时重试，第二波比第一波更集中。而且首字发出去之后不能静默重试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>05 · 流式输出｜为什么：</strong>本章 complete() 返回一整段；改成边看边等之后，超时、重试、缓存三件事的含义全都变了</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AI基础设施 20 · 推理服务化｜为什么：你重试的那个 429，在对面是排队与批处理策略的结果</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>04-4 讲成本怎么记，以及缓存在 AI 应用里为什么更难。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 连接超时和读取超时分别卡什么？非流式和流式通常各在哪段等待数据？整体截止时间管什么？一直不结束的请求会占用哪些资源？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么重试要写成白名单？except Exception: retry 会造成什么后果？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 退避为什么要加抖动？不加会发生什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 提交复核工单后读取超时。先查什么？什么条件下才能重放同一操作？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 连接超时限制建立连接的等待，读取超时限制等待下一批数据。非流式通常等完整正文，流式在每一段数据之间也可能遇到静默。整体截止时间从业务请求开始算，限制包括重试和退避在内的总等待。一直挂着的请求会占住连接和并发名额。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 黑名单会漏。except Exception: retry 会把 400 这类确定性错误也重试三遍，把本该 0.2 秒的错拖成 8 秒，而且日志里看起来像上游在抖。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 上游抖一下，所有客户端同一瞬间失败、同一瞬间重试，第二波更集中，把刚缓过来的上游又打回去（重试风暴）。抖动把大家回来的时间摊开。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 用同一操作 ID 查业务服务的结果。能确认尚未执行，或执行方能用同一操作 ID 去重并返回已知结果，才考虑重放；结果不明时先核对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-2</span>
+          <span class="chapter-card-title">返回 200 就算成功了吗？让代码读懂模型的结果</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-4</span>
+          <span class="chapter-card-title">成本怎么记，缓存为什么更难？</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

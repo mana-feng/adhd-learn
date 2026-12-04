@@ -1,0 +1,1189 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>11-选读 · 定时任务的可靠性、零点集中到期与租约 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="11-选读.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">11-选读 · 定时任务的可靠性、零点集中到期与租约</span>
+  <span class="prevnext"><a href="11-3.html" aria-label="上一页">←</a>
+  <a href="12-限流配额与成本护栏.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 11-选读</p>
+  <h1 id="page-title">11-选读 · 定时任务的可靠性、零点集中到期与租约</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>「不丢」要写清在哪个持久化点之后才承诺；集中到期先算 N ÷ W 的认领速率；认领之后锁早已释放，旧 worker 仍可能动手，要靠代次（fencing）或幂等拦住。</p>
+  
+  
+  <p class="prereq"><strong>先修：</strong>11-1 到 11-3。这一页是选读，不读不影响主线。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 3 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 用设备心跳与百万定时任务检查可靠性条件</a><a href="#s2">2. 零点集中到期时，怎样分片、恢复和看状态？</a><a href="#s3">3. 认领之后，谁还有权完成任务？</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="s1">1. 用设备心跳与百万定时任务检查可靠性条件</h2>
+  <p><strong>结论：</strong>端到端不丢必须写明故障模型和持久化边界，一张队列图推不出来；重试次数要在持久状态里计数，重启不清零。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>算例（教学假设）：</strong>1000 万台设备，每台每 60 秒一条、每条 200 字节，平均约 16.67 万条/秒、33.3 MB/秒。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这只是平均值，没算重连时的集中发送、协议头和复制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每条心跳带设备 ID 和启动代次 / 序号，确认丢失时同 ID 重传，服务端去重。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>设备还没落盘就断电，或离线时间超过本地缓冲，队列再可靠也找不回来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>验证时在「设备落盘前后、服务端确认前后、消费副作用前后」注入断电，恢复后按序号对账；总数相等不代表逐条不缺。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>百万定时任务用稳定 ID 和固定分片：</strong>64 个逻辑分片时，100 万条平均每片 15625 条，但集中到期时峰值会高得多。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>「失败重试 3 次」在本例定义为初次 + 最多 3 次重试，也就是最多 4 次尝试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>认领时持久地给 attempt 加一，第 4 次失败就转最终失败；SDK 内部重试和人工重放也要计入同一套规则。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>范围：</strong>这里只给验证计划，没有做真实设备或分区的故障注入。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 零点集中到期时，怎样分片、恢复和看状态？</h2>
+  <p><strong>结论：</strong>100 万条要在零点后 600 秒内启动，平均认领速率至少约 1667 条/秒；并发不够时，要排队并暴露逾期，不能承诺「零点全部立即执行」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每条平均占用 2 秒时，理想并发下界约 3334。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>128 个 worker × 32 并发 = 4096，理想吞吐 2048 条/秒，够；64 × 32 只有 1024 条/秒，不够。这些都是容量筛选算例，不是实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>认领：</strong>事务里用 FOR UPDATE SKIP LOCKED 取一小批到期任务，写入 running、唯一的 claim_token、租约和 attempt + 1，然后提交，不长期占着行锁。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>故障轨迹：</strong>A 持有片 0、代次 42，租约到 t=10，t=8 暂停。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>t=11，B 确认租约已过期，接管片 0，代次变成 43；跳过已完成的子任务，重新认领 j，attempt 从 1 变成 2。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>t=12，A 恢复：它的续租、确认和写结果都带着旧代次 42 和旧 token，全部被拒绝。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>拒绝本地写入撤不回已经发出的外部调用，外部服务仍要支持 fencing 或按稳定业务 ID 幂等。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 4 次尝试结果未知时，只查询和对账，或转 needs_review，不能凭超时再执行一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>父任务按入队时冻结的子任务清单核对：</strong>全部 succeeded 才算成功，有 dead 就标失败或部分完成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>监控看权威状态：</strong>到期到开始的延迟分位数、最老的逾期任务、重试率和未知结果积压。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>PostgreSQL 17 的事务、行锁与 SKIP LOCKED 文档。这是有限的参考设计，没有实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 认领之后，谁还有权完成任务？</h2>
+  <p><strong>结论：</strong>数据库行锁只保护认领那一刻；任务执行时锁早已释放，所以要用有期限的租约，并在每次写入时核对所有者或代次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Redis 单实例上，SET lock:job1 owner_A NX PX 10000 一条命令完成「没锁才设、记下所有者、10 秒到期」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>释放时必须原子地「比较所有者再删除」，不能先 GET 再 DEL：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="lua"><pre><code><span class="c1">-- Redis 7.2.0的所有者比较释放形状；未实跑</span>
+<span class="k">if</span><span> redis.call(</span><span class="s2">'get'</span><span>, KEYS[</span><span class="mi">1</span><span>]) == ARGV[</span><span class="mi">1</span><span>] </span><span class="k">then</span>
+<span class="k">    return</span><span> redis.call(</span><span class="s2">'del'</span><span>, KEYS[</span><span class="mi">1</span><span>])</span>
+<span class="k">end</span>
+<span class="k">return</span><span class="mi"> 0</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>t=0：A取得10秒租约，owner_A，操作代次42</span>
+<span>t=8：A暂停（进程仍活着，不等于租约会续期）</span>
+<span>t=10：A租约到期；t=11：B取得新租约owner_B，代次43并完成写入</span>
+<span>t=12：A恢复：旧owner不能删除B的锁，但旧A仍可能继续写外部系统</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>所有者 token 只防误删别人的锁；要挡住旧 worker 的写入，存储端要拒绝比已见代次更小的请求（42 &lt; 43），或下游按业务 ID 幂等。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>单实例 Redis 锁解决不了切主丢锁和长暂停，不要把它扩大成跨系统的恰好一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>延迟队列：</strong>run_after 是绝对时间。now = 1000、退避 2.69 秒，应写 1002.69；误写成 2.69 会被立刻当成已到期。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本章原例 MAX_ATTEMPTS=5 是总共 5 次；需求若是「重试 3 次」，通常是总共 4 次，要在合同里写清。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">在哪里崩溃</th><th scope="col">风险</th><th scope="col">要补的协议</th></tr></thead>
+  <tbody><tr><th scope="row">业务库提交后、发消息前</th><td>有意图，没消息</td><td>同库事务写 outbox，后台可靠投递</td></tr><tr><th scope="row">broker 已收下、生产者没收到确认</th><td>重发会重复</td><td>生产确认 + 可追踪的消息 ID</td></tr><tr><th scope="row">消费者先确认、再做副作用时崩溃</th><td>broker 以为完成，业务没完成</td><td>确认放在业务完成之后</td></tr><tr><th scope="row">副作用成功、确认前崩溃</th><td>重投后副作用重复</td><td>去重表或下游按稳定 ID 幂等</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>推送模式要用有限的预取控制在途量；拉取模式由消费者决定取多少，两者都不等于可靠或不可靠。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Kafka 只在分区内有序；偏移 10、11 交给两个并行 worker，11 也可能先完成，需要按业务 key 串行或校验序号。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>Redis 分布式锁文档、RabbitMQ 4.1 确认机制、Kafka 4.0 消费设计。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="11-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11-3</span>
+          <span class="chapter-card-title">任务重复执行和反复失败：幂等、重试与死信</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="12-限流配额与成本护栏.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12</span>
+          <span class="chapter-card-title">限流、配额与成本护栏</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

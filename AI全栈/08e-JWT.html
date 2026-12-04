@@ -1,0 +1,2239 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08e · JWT：三段结构、四种绕过，和吊销这件难事 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="08e-JWT.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">08e · JWT：三段结构、四种绕过，和吊销这件难事</span>
+  <span class="prevnext"><a href="08d-OAuth2与OIDC.html" aria-label="上一页">←</a>
+  <a href="09-最小可用前端.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 / 08e</p>
+  <h1 id="page-title">08e · JWT：三段结构、四种绕过，和吊销这件难事</h1>
+  <p class="question">JWT 能验签，为什么仍可能被绕过？</p>
+  
+  
+  <p class="dek">先拆开令牌结构，再检查验证规则与撤销策略。</p><p class="dek">能说明验签、有效期、接收方与退出登录分别解决什么。</p><p class="dek">查看撤销的取舍</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 8 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#_1">一句话</a><a href="#jwt">一、JWT 的三段</a><a href="#_2">二、被绕过的那四种方式</a><a href="#8">三、吊销：从第 8 章停下的地方接着讲</a><a href="#_3">换个栈怎么对应</a><a href="#_4">这一章连到哪里</a><a href="#_5">✅ 检查点</a><a href="#_6">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p class="xm-labeled-paragraph"><strong>几乎所有 JWT 漏洞都长一个样：</strong>让 token 自己决定该怎么验它自己</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="_1">一句话</h2>
+  <p>JWT 的载荷不是加密的、只是编码的；而它的头部里写着「该用哪个算法验我」—— 你的验证代码一旦信了那一行，攻击者就能自己给自己签一张票。上一章 08d · 把登录外包出去 走完了授权码流程，在第 8 步换回了一张 token。这一章讲这张票本身：它长什么样、它被绕过的四种方式、以及签出去之后想收回来有多难。没读过上一章也能直接看 —— 这一章只需要你知道「有个签发方给了你一张票」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="jwt">一、JWT 的三段</h2>
+  <p>第 8 章说过 「payload 只是 base64、不是加密」。这一节把它变成你能亲手验证的东西 —— JWT 就是 头部.载荷.签名，三段都是 base64url，用点号连起来：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 手工拆开一个 JWT —— 不需要密钥，也不需要任何第三方库</span>
+<span class="k">import</span><span> base64, json</span>
+
+<span>TOKEN = (</span><span class="s2">"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9"</span>
+<span class="s2">         ".eyJzdWIiOiJ1XzQyIiwidGlkIjoiYWNtZSIsInJvbGUiOiJ1c2VyIiwiZXhwIjoxNzY3MjI1NjAwfQ"</span>
+<span class="s2">         ".XHv6jpLDce_o34SAysGAdayLTPbNi1Laap5agXqsffE"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> b64d</span><span>(seg):</span>
+<span class="c1">    # ⭐ 是 base64url，而且结尾的 = 填充被去掉了，解码前要补回来</span>
+<span class="k">    return</span><span> base64.urlsafe_b64decode(seg + </span><span class="s2">"="</span><span> * (-</span><span class="nb">len</span><span>(seg) % </span><span class="mi">4</span><span>))</span>
+
+
+<span>h, p, s = TOKEN.split(</span><span class="s2">"."</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"头部："</span><span>, json.loads(b64d(h)))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"载荷："</span><span>, json.loads(b64d(p)))       </span><span class="c1"># ⭐ 全程没有密钥，谁捡到 token 谁就能读</span>
+<span class="nb">print</span><span>(</span><span class="s2">"签名："</span><span>, </span><span class="nb">len</span><span>(b64d(s)), </span><span class="s2">"字节 —— 它证明「没被改」，不证明「没被看见」"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">头部： {&#39;alg&#39;: &#39;HS256&#39;, &#39;typ&#39;: &#39;JWT&#39;}
+载荷： {&#39;sub&#39;: &#39;u_42&#39;, &#39;tid&#39;: &#39;acme&#39;, &#39;role&#39;: &#39;user&#39;, &#39;exp&#39;: 1767225600}
+签名： 32 字节 —— 它证明「没被改」，不证明「没被看见」</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这段代码里没有任何密钥。载荷不是被加密的，只是被编码了。所以里面绝不能有手机号、身份证、内部备注、别家租户的 id。常用字段：sub（说的是谁）、iss（谁签的）、aud（签给谁用的）、exp（何时作废）、iat（何时签的）、jti（这张票的唯一编号，吊销时用得上）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>还有个体积问题：</strong>JWT 每个请求都要带。往里塞整份权限清单，就把它变成了每个请求的固定开销，还可能撞上反向代理对请求头大小的限制 。判据：payload 只放「路由和鉴权当场要用」的最小集合，别把它当缓存使。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">二、被绕过的那四种方式</h2>
+  <p>这是本章最值钱的一节。先给总纲，后面每一种都是它的变体：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>几乎所有 JWT 漏洞都长一个样：</strong>让 token 自己决定该怎么验它自己。头部里的 alg、kid 都是攻击者可以随便写的字段，验证逻辑一照着它们走，就等于让嫌疑人自己出具证词。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面这段能直接跑，同时演示前两种绕过。里面那个用纯整数运算写的玩具 RSA 只为让这段不依赖第三方库，别照抄 —— 《密码学》第 14 章的教训正是数学写对了，实现照样能漏。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 💀 两种经典绕过：alg:none 与 算法混淆（RS256 当 HS256 用）</span>
+<span class="k">import</span><span> base64, hashlib, hmac, json</span>
+
+<span class="c1"># ⚠️ 教科书 RSA，只为让这段能用纯标准库跑起来；真实项目绝不自己实现签名</span>
+<span>P, Q = </span><span class="mi">954780363788335820345537266331143731120811</span><span>, </span><span class="mi">1192651600822816258890983000462819179490453</span>
+<span>N, E = P * Q, </span><span class="mi">65537</span>
+<span>D = </span><span class="nb">pow</span><span>(E, -</span><span class="mi">1</span><span>, (P - </span><span class="mi">1</span><span>) * (Q - </span><span class="mi">1</span><span>))                 </span><span class="c1"># 私钥：只有签发方有</span>
+<span>PUB = (</span><span class="s2">"%d:%d"</span><span> % (N, E)).encode()                 </span><span class="c1"># ⭐ 公钥：JWKS 端点上谁都下得到</span>
+
+
+<span class="k">def</span><span class="nf"> b64e</span><span>(raw): </span><span class="k">return</span><span> base64.urlsafe_b64encode(raw).rstrip(</span><span class="k">b</span><span class="s2">"="</span><span>).decode()</span>
+<span class="k">def</span><span class="nf"> b64d</span><span>(seg): </span><span class="k">return</span><span> base64.urlsafe_b64decode(seg + </span><span class="s2">"="</span><span> * (-</span><span class="nb">len</span><span>(seg) % </span><span class="mi">4</span><span>))</span>
+<span class="k">def</span><span class="nf"> head</span><span>(h, p): </span><span class="k">return</span><span> b64e(json.dumps(h).encode()) + </span><span class="s2">"."</span><span> + b64e(json.dumps(p).encode())</span>
+<span class="k">def</span><span class="nf"> dg</span><span>(si): </span><span class="k">return</span><span class="nb"> int</span><span>.from_bytes(hashlib.sha256(si.encode()).digest(), </span><span class="s2">"big"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> verify_naive</span><span>(tok):</span>
+<span class="s2">    """💀 反面教材：用哪个算法，由 token 自己的 header 说了算。"""</span>
+<span>    h, p, s = tok.split(</span><span class="s2">"."</span><span>)</span>
+<span>    alg, si = json.loads(b64d(h))[</span><span class="s2">"alg"</span><span>], h + </span><span class="s2">"."</span><span> + p   </span><span class="c1"># ⚠️ 攻击者写什么这里就信什么</span>
+<span class="k">    if</span><span> alg == </span><span class="s2">"none"</span><span>:                                   </span><span class="c1"># 💀 绕过一</span>
+<span class="k">        return</span><span> json.loads(b64d(p))</span>
+<span class="k">    if</span><span> alg == </span><span class="s2">"RS256"</span><span>:</span>
+<span>        ok = </span><span class="nb">pow</span><span>(</span><span class="nb">int</span><span>.from_bytes(b64d(s), </span><span class="s2">"big"</span><span>), E, N) == dg(si)</span>
+<span class="k">    else</span><span>:                                               </span><span class="c1"># 💀 绕过二：公钥被当成 HMAC 密钥</span>
+<span>        ok = hmac.compare_digest(b64d(s), hmac.new(PUB, si.encode(), hashlib.sha256).digest())</span>
+<span class="k">    if</span><span class="k"> not</span><span> ok:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"签名不对"</span><span>)</span>
+<span class="k">    return</span><span> json.loads(b64d(p))</span>
+
+
+<span>si = head({</span><span class="s2">"alg"</span><span>: </span><span class="s2">"RS256"</span><span>}, {</span><span class="s2">"sub"</span><span>: </span><span class="s2">"u_42"</span><span>, </span><span class="s2">"role"</span><span>: </span><span class="s2">"user"</span><span>})          </span><span class="c1"># 服务端正常签发</span>
+<span class="nb">print</span><span>(</span><span class="s2">"① 正常签发   →"</span><span>, verify_naive(si + </span><span class="s2">"."</span><span> + b64e(</span><span class="nb">pow</span><span>(dg(si), D, N).to_bytes(</span><span class="mi">35</span><span>, </span><span class="s2">"big"</span><span>))))</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"② alg:none  →"</span><span>, verify_naive(head({</span><span class="s2">"alg"</span><span>: </span><span class="s2">"none"</span><span>}, {</span><span class="s2">"sub"</span><span>: </span><span class="s2">"u_42"</span><span>, </span><span class="s2">"role"</span><span>: </span><span class="s2">"admin"</span><span>}) + </span><span class="s2">"."</span><span>))</span>
+
+<span>si = head({</span><span class="s2">"alg"</span><span>: </span><span class="s2">"HS256"</span><span>}, {</span><span class="s2">"sub"</span><span>: </span><span class="s2">"u_42"</span><span>, </span><span class="s2">"role"</span><span>: </span><span class="s2">"admin"</span><span>})         </span><span class="c1"># 拿公钥当 HMAC 密钥重签</span>
+<span class="nb">print</span><span>(</span><span class="s2">"③ 算法混淆   →"</span><span>, verify_naive(si + </span><span class="s2">"."</span><span> + b64e(hmac.new(PUB, si.encode(), hashlib.sha256).digest())))</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">① 正常签发   → {&#39;sub&#39;: &#39;u_42&#39;, &#39;role&#39;: &#39;user&#39;}
+② alg:none  → {&#39;sub&#39;: &#39;u_42&#39;, &#39;role&#39;: &#39;admin&#39;}
+③ 算法混淆   → {&#39;sub&#39;: &#39;u_42&#39;, &#39;role&#39;: &#39;admin&#39;}</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>user 变成了 admin，两次，都没有私钥。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li>① alg: none —— 规范里留这个值，本意是给「完整性已由别的层保证」的场景用。验证代码照着 alg 分支走，攻击者把头部改成 none、第三段留空，就能随便改载荷。
+      </li><li>② 算法混淆 —— 更阴，因为它绕过的不是「有没有验」，而是「用什么验」：服务端本意是 RS256（私钥签、公钥验，而公钥挂在签发方（IdP）的 JWKS 端点上谁都能下载）；攻击者把头部改成 HS256（对称的 HMAC），拿那串公开的公钥当 HMAC 密钥去签；服务端手上只有一份「密钥材料」，代码写成 decode(token, key) 却没钉死算法，于是老老实实拿公钥当 HMAC 密钥算了一遍 —— 当然对得上。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>根因一句话：</strong>非对称算法里「验证用的东西是公开的」，对称算法里「验证用的东西必须保密」，把同一份材料在两种语义之间切换就出事了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>顺带一提，《密码学》第 11 章讲过 MAC 是对称的、验证者自己也能伪造，所以不提供不可否认性 —— 这正是「多方都要验签时该用 RS256 而不是 HS256」的理由。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>③ kid 注入 —— kid（key id）是头部里的一个指针，告诉服务端「这张票该用哪把钥匙验」，多把密钥轮换时必需。危险在于它是攻击者可控的字符串，而很多实现拿它去拼东西：拼文件路径（指向一个内容可预测的公共文件，攻击者就知道密钥是什么了）、拼 SQL（那就是个标准注入点，可以让查询返回攻击者指定的密钥）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据：</strong>kid 只能当「查一张服务端自己维护的表」的键，绝不能进路径拼接、也绝不能进 SQL 拼接。查不到就直接拒，不要「回退到默认密钥」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>④ 不校验 exp / aud / iss —— 验签通过 ≠ 这张票能用。三个字段各挡一件事，其中 aud 最容易漏：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># ✅ 验签之外该查的三件事；顺带看看「不查 aud」会漏成什么样</span>
+<span class="k">import</span><span> base64, hashlib, hmac, json, time</span>
+
+<span>SECRET = </span><span class="k">b</span><span class="s2">"idp-signing-key"</span><span class="c1">          # 同一个签发方，一把密钥，签给好几个服务</span>
+<span>MY_ISS, MY_AUD = </span><span class="s2">"https://idp.example"</span><span>, </span><span class="s2">"api://chat"</span>
+
+
+<span class="k">def</span><span class="nf"> b64e</span><span>(raw): </span><span class="k">return</span><span> base64.urlsafe_b64encode(raw).rstrip(</span><span class="k">b</span><span class="s2">"="</span><span>).decode()</span>
+<span class="k">def</span><span class="nf"> b64d</span><span>(seg): </span><span class="k">return</span><span> base64.urlsafe_b64decode(seg + </span><span class="s2">"="</span><span> * (-</span><span class="nb">len</span><span>(seg) % </span><span class="mi">4</span><span>))</span>
+
+
+<span class="k">def</span><span class="nf"> issue</span><span>(payload):</span>
+<span>    si = b64e(json.dumps({</span><span class="s2">"alg"</span><span>: </span><span class="s2">"HS256"</span><span>}).encode()) + </span><span class="s2">"."</span><span> + b64e(json.dumps(payload).encode())</span>
+<span class="k">    return</span><span> si + </span><span class="s2">"."</span><span> + b64e(hmac.new(SECRET, si.encode(), hashlib.sha256).digest())</span>
+
+
+<span class="k">def</span><span class="nf"> verify</span><span>(tok, check_aud=</span><span class="k">True</span><span>):</span>
+<span>    h, p, s = tok.split(</span><span class="s2">"."</span><span>)</span>
+<span class="k">    if</span><span> json.loads(b64d(h)).get(</span><span class="s2">"alg"</span><span>) != </span><span class="s2">"HS256"</span><span>:       </span><span class="c1"># ⭐ 算法白名单：服务端定，不看 token</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"算法不在白名单"</span><span>)</span>
+<span>    want = hmac.new(SECRET, (h + </span><span class="s2">"."</span><span> + p).encode(), hashlib.sha256).digest()</span>
+<span class="k">    if</span><span class="k"> not</span><span> hmac.compare_digest(b64d(s), want):          </span><span class="c1"># ⭐ 等时比较，别用 ==</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"签名不对"</span><span>)</span>
+<span>    body = json.loads(b64d(p))                          </span><span class="c1"># ⭐ 验签通过之后才读载荷</span>
+<span class="k">    if</span><span> body.get(</span><span class="s2">"exp"</span><span>, </span><span class="mi">0</span><span>) &#x3C;= </span><span class="nb">int</span><span>(time.time()):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"已过期"</span><span>)</span>
+<span class="k">    if</span><span> body.get(</span><span class="s2">"iss"</span><span>) != MY_ISS:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"签发方不对"</span><span>)</span>
+<span class="k">    if</span><span> check_aud </span><span class="k">and</span><span> body.get(</span><span class="s2">"aud"</span><span>) != MY_AUD:         </span><span class="c1"># ⭐ 这张票是不是发给【我】的</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"受众不对：%r"</span><span> % body.get(</span><span class="s2">"aud"</span><span>))</span>
+<span class="k">    return</span><span> body</span>
+
+
+<span>base = {</span><span class="s2">"sub"</span><span>: </span><span class="s2">"u_42"</span><span>, </span><span class="s2">"iss"</span><span>: MY_ISS, </span><span class="s2">"exp"</span><span>: </span><span class="nb">int</span><span>(time.time()) + </span><span class="mi">600</span><span>}</span>
+<span>other = issue(</span><span class="nb">dict</span><span>(base, aud=</span><span class="s2">"api://analytics"</span><span>, role=</span><span class="s2">"admin"</span><span>))   </span><span class="c1"># 同一家签给【别的服务】的票</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"① 发给我的票 →"</span><span>, verify(issue(</span><span class="nb">dict</span><span>(base, aud=MY_AUD)))[</span><span class="s2">"aud"</span><span>])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"② 不查 aud  →"</span><span>, verify(other, check_aud=</span><span class="k">False</span><span>))            </span><span class="c1"># 💀 签名合法，于是放行了</span>
+<span class="k">for</span><span> n, (bad, why) </span><span class="k">in</span><span class="nb"> zip</span><span>(</span><span class="s2">"③④"</span><span>, [(other, </span><span class="s2">"查了 aud"</span><span>), (issue(</span><span class="nb">dict</span><span>(base, aud=MY_AUD, exp=</span><span class="mi">1</span><span>)), </span><span class="s2">"过期的票"</span><span>)]):</span>
+<span class="k">    try</span><span>:</span>
+<span>        verify(bad)</span>
+<span class="k">    except</span><span class="nb"> ValueError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">        print</span><span>(</span><span class="s2">"%s %s  → 拒绝：%s"</span><span> % (n, why, e))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑输出（exp 是「当前时间 + 600 秒」，你跑出来的数字不一样）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>流程图</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 发给我的票 → </strong>api://chat
+      </li><li class="xm-list-lead"><strong>② 不查 aud → </strong>{'sub': 'u_42', 'iss': 'https://idp.example', 'exp': 1786360633, 'aud': 'api://analytics', 'role': 'admin'}
+      </li><li class="xm-list-lead"><strong>③ 查了 aud → 拒绝：</strong>受众不对：'api://analytics'
+      </li><li class="xm-list-lead"><strong>④ 过期的票 → 拒绝：</strong>已过期
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>看第二行：</strong>那张票是同一个签发方签的、签名完全合法、没过期，它只是本来发给另一个服务的。少查一句 aud，分析服务的票就进了聊天接口 —— 而它在自己的地盘上可能权限低得多，作者根本没想过它会被别处接受。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>三个字段的分工：</strong>exp 挡「捡到一张很旧的票」、iss 挡「另一家签发方签的票」、aud 挡「同一家签给别人的票」。还要注意 verify() 里的顺序 —— 验签通过之后才 json.loads 载荷；反过来写就等于把未验证的输入喂进了后面所有逻辑。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最后一条历史教训：</strong>《密码学》第 17 章写着 PKCS#1 v1.5 的 Bleichenbacher'06 攻击 —— 验证实现如果没有严格检查填充结构（只是「找到 hash 就通过」），e=3 时攻击者可以伪造签名，那一章明确点名它影响过 OpenSSL、Firefox 和多个 JOSE/JWT 库。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这条的意思不是「JWT 不安全」，是「验签这件事连大牌库都写错过」。所以本章的最终建议只有两句：① 用成熟库 ，别自己实现验签。② 调用时显式传入算法白名单，密钥从你的配置来（第 13 章），不从 token 来。这两句就把上面四种绕过里的前三种一次性关掉了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="8">三、吊销：从第 8 章停下的地方接着讲</h2>
+  <p>第 8 章第三节已经点出了取舍 —— 查表式（能立刻吊销、每次请求查库）对签名自包含（不查库，但吊销难），并给了方向：短时效访问凭证 + 长时效刷新凭证。这里往下接，给三种解法和各自的代价。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">解法</th><th scope="col">怎么做</th><th scope="col">代价</th></tr></thead>
+  <tbody><tr><th scope="row">① 短 exp + 刷新令牌</th><td>访问令牌分钟级，吊销只作用在刷新那一侧</td><td>留一个「最多还能再用 N 分钟」的窗口</td></tr><tr><th scope="row">② 黑名单</th><td>把要作废的 jti 写进一张快表，TTL 设成它的剩余有效期</td><td>每个请求多查一次 —— 自包含的卖点折损了</td></tr><tr><th scope="row">③ 版本号</th><td>用户表加一列 token_version 并签进载荷，改密/登出全设备时 +1</td><td>同样要查库，但能跟着「取用户信息」那次查询顺带拿回</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>选之前先回答一个问题：</strong>你需要多快吊销？能接受「几分钟内失效」就只用 ①，别把系统搞复杂。如果「改密后立刻失效」是硬需求，那就得每个请求查库 ——这时候你其实已经承认「自包含」在你的场景里不成立了，那还不如干脆退回第 8 章的查表式会话，少一层要维护的机制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>先排一个雷：</strong>这里说的「令牌」和第 12 章的「令牌桶」毫无关系，那是限流算法，同名不同物。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>刷新令牌有效期长得多，被偷的损失也大得多，标准做法是轮换 + 重放检测：① 轮换 —— 每次换票时顺带发一张新的刷新令牌，旧的当场作废；② 重放检测 —— 如果一张已作废的刷新令牌又被用了，只有两种可能（真用户在用副本，或有人偷了副本），你分不清是谁，但你知道这条链上有两份拷贝，正确反应是把这次登录派生出的整个家族全部作废，强制重新登录；③ 作用域收窄 —— 刷新令牌只该被刷新端点接受，业务接口一律不认。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>重放检测是整节最值得记的一条：</strong>它把「令牌被复制」这件本来完全静默的事变成了一个你能观测到的事件 —— 和第 8 章讲租户隔离时那句「不能靠记得写、只能靠写错跑不通」是同一种思路：把静默的失效变成会响的信号。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="token">token 存在浏览器的哪里</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">存哪</th><th scope="col">XSS 下</th><th scope="col">CSRF</th><th scope="col">适合</th></tr></thead>
+  <tbody><tr><th scope="row">HttpOnly Cookie</th><td>JS 读不到</td><td>有，要配 SameSite 或 CSRF token</td><td>同域网页（第 8 章的结论）</td></tr><tr><th scope="row">localStorage</th><td>任何一段 XSS 都能整个读走并外传</td><td>无（不会自动带）</td><td>跨域 / 移动端</td></tr><tr><th scope="row">只放在内存变量里</th><td>攻击窗口小得多（刷新页面就没了）</td><td>无</td><td>折中做法</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>一个好用的组合：</strong>刷新令牌放 HttpOnly Cookie 且把 Path 限死在刷新端点上，访问令牌只放内存 —— 页面刷新后拿 Cookie 悄悄换一张新的，JS 里从来不存在长效凭证。这张表回答的是「存哪」；XSS 为什么能把 localStorage 整个读走、CSRF 具体怎么打，见 08c · CSRF 与 XSS。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">换个栈怎么对应</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">概念（不会过期）</th><th scope="col">Python / FastAPI（本板块主栈）</th><th scope="col">Node（Express / Hono）</th><th scope="col">Go</th></tr></thead>
+  <tbody><tr><th scope="row">校验时钉死算法</th><td>调用时显式传 algorithms=[...]</td><td>同名参数，写法不同</td><td>同名参数</td></tr><tr><th scope="row">取验签公钥</th><td>按 kid 从签发方的 JWKS 端点取 + 缓存</td><td>同</td><td>同</td></tr><tr><th scope="row">查 aud / iss</th><td>库有「期望的受众 / 签发方」这类参数，不传它就没得比，也就等于不查 </td><td>同名选项</td><td>同名选项</td></tr><tr><th scope="row">把身份接进每个请求</th><td>Depends(current_principal)（第 8 章第四节）</td><td>中间件写进 req.user / c.set()</td><td>写进 context.Context</td></tr><tr><th scope="row">存刷新令牌</th><td>HttpOnly + Secure + Path 限定的 Cookie</td><td>同名属性</td><td>同名属性</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>这张表要看出的是：</strong>三家的库名全会过期，不过期的是那几条判据 —— 算法白名单必须显式传、kid 只能当查表键、aud/iss/exp 必须查、验签通过之后才读载荷。换语言只换了「传参数」还是「传选项对象」这个写法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">这一章连到哪里</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">去哪</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">08d · 把登录外包出去</th><td>这张票是从哪来的：授权码流程九步、state、PKCE、OIDC。那一章第 8 步换回来的 id_token 就是本章第一节拆开的东西</td></tr><tr><th scope="row">08 · 认证、会话与多租户</th><td>它第三节末尾「查表式 vs 签名自包含、吊销难」的取舍，在本章第三节接成了三种具体解法；它那句「payload 只是 base64、不是加密」也是本章第一节的起点</td></tr><tr><th scope="row">08c · CSRF 与 XSS</th><td>本章最后那张「token 存哪」的表只回答「存哪」；XSS 为什么能把 localStorage 整个读走、CSRF 具体怎么打，全在那一章</td></tr><tr><th scope="row">13 · 配置与密钥</th><td>本章的最终建议第二句「密钥从你的配置来，不从 token 来」，那个「配置」就是它 —— HMAC 的签名密钥、JWKS 的地址都归它管</td></tr><tr><th scope="row">16 · 上线前检查单</th><td>那一章给了本章的验收动作：不带 token 打业务接口要得 401、用 A 的 token 请求 B 的资源 id 要得 404/403（只测「A 能拿自己的」测不出漏洞）</td></tr><tr><th scope="row">密码学 17 · 数字签名</th><td>那一章写着 PKCS#1 v1.5 的 Bleichenbacher'06：验证实现不严格检查填充结构时 e=3 可伪造签名，影响过 OpenSSL、Firefox 和多个 JOSE/JWT 库 —— 本章「别自己实现验签」最硬的一条证据</td></tr><tr><th scope="row">密码学 11 · MAC 与认证加密</th><td>HS256 里的 HMAC 就是那一章的双层嵌套构造；它还讲了 MAC 是对称的、验证者自己也能伪造，所以不提供不可否认性 —— 这就是多方验签该用 RS256 的理由</td></tr><tr><th scope="row">密码学 14 · RSA</th><td>RS256 底下就是 RSA。那一章把 JWT 列进了「RSA 仍然广泛存在」的场景，同时给了新项目的方向（签名走 Ed25519）—— 也就是说本章的 RS256 是存量而非首选</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">✅ 检查点</h2>
+  <p>1. JWT 的三段各是什么？为什么说「payload 只是编码不是加密」，由此得出哪条判据？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么不该把整份权限清单塞进 payload？（两个理由）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 四种绕过各是什么？共同的根因是哪一句？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. alg: none 的 token 具体怎么构造出来？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 算法混淆里，服务端为什么会「老老实实对上」？根因一句话是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. kid 的判据是什么？查不到对应的密钥时该怎么办？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7. exp / iss / aud 各挡住哪一件事？为什么说 aud 最容易漏？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8. verify() 里为什么必须「验签通过之后才读载荷」？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>9. 「用成熟库 + 显式传算法白名单」关掉了四种绕过里的哪几种？剩下那种要靠什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>10. 吊销的三种解法各付什么代价？「重放检测」发现作废的刷新令牌被重用时，正确反应是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 头部.载荷.签名，三段都是 base64url，用点号连起来。实跑那段代码全程没有任何密钥就把载荷打印出来了 —— 它只是换了个字符集，签名证明「没被改」，不证明「没被看见」。判据：里面绝不能有手机号、身份证、内部备注、别家租户的 id。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ① JWT 每个请求都要带，塞得越多，固定开销就越大；② 可能撞上反向代理对请求头大小的限制。判据：payload 只放「路由和鉴权当场要用」的最小集合，别把它当缓存使。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. alg: none、算法混淆、kid 注入、不校验 exp/aud/iss。共同根因：让 token 自己决定该怎么验它自己 —— alg 和 kid 都是攻击者可以随便写的字段，验证逻辑照着它们走，就等于让嫌疑人自己出具证词。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 把头部改成 {&quot;alg&quot;:&quot;none&quot;}、载荷改成你想要的（比如 role: admin），第三段直接留空（只剩末尾那个点）。规范留 none 本意是给「完整性已由别的层保证」的场景用，而照着 alg 分支走的验证代码会直接返回载荷 —— 实跑里 role 就从 user 变成了 admin。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 服务端本意是 RS256（私钥签、公钥验），而公钥是公开的（挂在签发方的 JWKS 端点上谁都能下载）。攻击者把头部改成 HS256，拿那串公开的公钥当 HMAC 密钥重签；服务端手上只有一份「密钥材料」，代码又没钉死算法，于是拿公钥当 HMAC 密钥算了一遍 —— 当然对得上。根因：非对称算法里「验证用的东西是公开的」，对称算法里「验证用的东西必须保密」，把同一份材料在两种语义之间切换就出事了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. kid 只能当「查一张服务端自己维护的表」的键，绝不能进路径拼接（指向内容可预测的公共文件 → 攻击者就知道密钥了）、也绝不能进 SQL 拼接（标准注入点 → 可以让查询返回攻击者指定的密钥）。查不到就直接拒绝，不要「回退到默认密钥」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7. exp 挡「捡到一张很旧的票」；iss 挡「另一家签发方签的票」；aud 挡「同一家签给别人的票」。aud 最容易漏，是因为那张票签名完全合法、iss 也对、也没过期，只是本来发给另一个服务的 —— 实跑里 api://analytics 的票在不查 aud 时直接进了 api://chat，而它在自己的地盘上可能权限低得多。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8. 因为反过来写就等于把未验证的输入喂进了后面所有逻辑 —— 载荷在验签之前是攻击者完全可控的字符串，任何基于它的分支、查库、日志都建立在假数据上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>9. 关掉的是前三种（alg: none、算法混淆、kid 注入）—— 它们都属于「让 token 决定怎么验」，显式传白名单 + 密钥从配置来就断了这条路。剩下的第四种（不校验 exp/aud/iss）关不掉 —— 库没法猜你的受众是谁，你必须把期望的 aud / iss 显式传进去。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>10. ① 短 exp + 刷新令牌：留一个「最多还能再用 N 分钟」的窗口；② 黑名单：每请求多查一次，自包含的卖点折损；③ 版本号：同样要查库（但能跟着取用户信息那次查询顺带拿回）。先问「你需要多快吊销」——「改密后立刻失效」是硬需求的话，不如退回第 8 章的查表式会话。重放检测发现作废的刷新令牌又被用了 → 把这次登录派生出的整个家族全部作废、强制重新登录（你分不清是真用户还是小偷，但你知道这条链上有两份拷贝）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">本节回顾</h2>
+  <p>走神救援</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先记住这几件事</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>JWT 的签名用于防篡改，载荷并不因此保密。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>算法和可信密钥由服务端配置，不能让未经验证的 token 决定验证规则。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>验签之外还要核对有效期、发行者和受众；这些检查解决不同的问题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先明确需要多快吊销，再选择短期凭证、轮换与服务端状态方案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 09-最小可用前端.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="08d-OAuth2与OIDC.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">08d</span>
+          <span class="chapter-card-title">把登录外包出去：授权码流程、PKCE 与 OIDC</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-最小可用前端.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09</span>
+          <span class="chapter-card-title">最小可用前端</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

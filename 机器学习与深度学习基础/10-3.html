@@ -1,0 +1,910 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-3 · BatchNorm、LayerNorm、GroupNorm：先写形状与统计轴 · 机器学习与深度学习基础</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="机器学习与深度学习基础" data-progress-key="mlbase-progress" data-progress-file="10-3.md" data-legacy-lesson="ml-10">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-3 · BatchNorm、LayerNorm、GroupNorm：先写形状与统计轴</span>
+  <span class="prevnext"><a href="10-2.html" aria-label="上一页">←</a>
+  <a href="10-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">机器学习与深度学习基础 · 10-3</p>
+  <h1 id="page-title">10-3 · BatchNorm、LayerNorm、GroupNorm：先写形状与统计轴</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>BatchNorm、LayerNorm、GroupNorm 都先减均值、除以标准差，再乘可学习的 γ、加 β；区别要先写清输入布局和统计轴。同一个 (2,4,2,2) 的 NCHW 张量：BatchNorm2d(4) 固定通道、跨 N、H、W，每组 8 个值；LayerNorm([4,2,2]) 固定样本，每组 16 个值；GroupNorm(2,4) 在每个样本内把 4 个通道分成 2 组，每组 8 个值。BN 训练时用本批统计并更新 running 统计，eval 时读 running 统计；LayerNorm 和 Dropout 一般不能直接换序。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>对一个 NCHW 张量说出 BN、LN、GN 各沿哪些轴统计、每组多少个元素；说出 BN 在训练、eval 和 track_running_stats=False 时各用什么统计；用固定掩码的小算例说明 LN 和 Dropout 为什么不能直接换序；判断卷积后接 BN 时能否设 bias=False。</p>
+  <p class="prereq"><strong>先修：</strong>10-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 武器⑥：BatchNorm / LayerNorm / GroupNorm —— 先写形状与统计轴</a><a href="#s2">2. LayerNorm 与 Dropout 能直接换序吗</a><a href="#s3">3. 实际操作要保留的条件</a><a href="#s4">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 BN 和 LN 只是「竖着算」和「横着算」。要先写清输入布局和归约轴，对 NCHW 直接写 LayerNorm(2) 只会归约最后的 W 轴（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 武器⑥：BatchNorm / LayerNorm / GroupNorm —— 先写形状与统计轴</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig" data-fig="norm_direction" data-ml-diagram="wide" tabindex="0" style="--ml-diagram-width:680px" aria-label="教学图，可在图内左右滚动或使用放大按钮"><p class="ml-diagram-hint">图内可左右滑动；需要时可放大阅读。</p><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 712 376" role="img" aria-label="BatchNorm 与 LayerNorm 的归一化方向" class="wb-svg" data-wb-styled="1" style="--wb-max-w:680px" data-wb-wide="1"><path aria-hidden="true" d="M2 3 Q336 -2 698 3 L697 361 Q385 366 2 361 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<rect x="80" y="100" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="120" y="100" width="36" height="36" rx="4" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".55" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" /><rect x="160" y="100" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="200" y="100" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="240" y="100" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="80" y="140" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="120" y="140" width="36" height="36" rx="4" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".55" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" /><rect x="160" y="140" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="200" y="140" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="240" y="140" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="80" y="180" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="120" y="180" width="36" height="36" rx="4" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".55" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" /><rect x="160" y="180" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="200" y="180" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="240" y="180" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="80" y="220" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="120" y="220" width="36" height="36" rx="4" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".55" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2" /><rect x="160" y="220" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="200" y="220" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="240" y="220" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><text class="dia-t" x="178.0" y="66" font-size="13.5" text-anchor="middle" fill="var(--wb-blue-ink,#1e4b7a)" font-weight="700">BatchNorm</text><text class="dia-t" x="178.0" y="84" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">对一个特征，跨样本归一化</text><rect x="400" y="100" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="440" y="100" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="480" y="100" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="520" y="100" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="560" y="100" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="400" y="140" width="36" height="36" rx="4" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><rect x="440" y="140" width="36" height="36" rx="4" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><rect x="480" y="140" width="36" height="36" rx="4" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><rect x="520" y="140" width="36" height="36" rx="4" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><rect x="560" y="140" width="36" height="36" rx="4" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><rect x="400" y="180" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="440" y="180" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="480" y="180" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="520" y="180" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="560" y="180" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="400" y="220" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="440" y="220" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="480" y="220" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="520" y="220" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><rect x="560" y="220" width="36" height="36" rx="4" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><text class="dia-t" x="498.0" y="66" font-size="13.5" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">LayerNorm</text><text class="dia-t" x="498.0" y="84" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">对一个样本，跨特征归一化</text><text class="dia-t" x="66" y="180" font-size="11.5" text-anchor="end" fill="var(--wb-sub,#586878)" font-weight="normal">样本</text><text class="dia-t" x="178.0" y="280" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">特征 →</text><text class="dia-t" x="386" y="180" font-size="11.5" text-anchor="end" fill="var(--wb-sub,#586878)" font-weight="normal">样本</text><text class="dia-t" x="498.0" y="280" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">特征 →</text><text class="dia-t" x="340" y="36" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">同一批数据，两种归一化方向完全不同</text><text class="dia-t" x="340" y="306" font-size="12" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="600">图示仅限二维(N,C)：LN(C)不跨N；多维统计轴见下文</text><text class="dia-t" x="340" y="328" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">BN推理统计取决于模式和track_running_stats，不只看batch大小</text></svg><figcaption>本图只画二维(N,C)：BatchNorm按列跨样本，LayerNorm(C)按行跨C。固定本层输入与参数时LN不混入其他样本；这不保证整个网络输出与batch组成无关。NCHW、NLC及GN的具体统计轴见下文归一化段。</figcaption></figure>
+
+
+
+
+
+
+
+<p>归一化层通常先算 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mi>x</mi><mo>−</mo><mi>μ</mi><mo stretchy="false">)</mo><mi mathvariant="normal">/</mi><msqrt><mrow><mi>v</mi><mo>+</mo><mi>ϵ</mi></mrow></msqrt></mrow><annotation encoding="application/x-tex">(x-\mu)/\sqrt{v+\epsilon}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord mathnormal">x</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1.085em;vertical-align:-0.25em;"></span><span class="mord mathnormal">μ</span><span class="mclose">)</span><span class="mord">/</span><span class="mord sqrt"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.835em;"><span class="svg-align" style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord" style="padding-left:0.833em;"><span class="mord mathnormal" style="margin-right:0.03588em;">v</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal">ϵ</span></span></span><span style="top:-2.795em;"><span class="pstrut" style="height:3em;"></span><span class="hide-tail" style="min-width:0.853em;height:1.08em;"><svg xmlns="http://www.w3.org/2000/svg" width="400em" height="1.08em" viewBox="0 0 400000 1080" preserveAspectRatio="xMinYMin slice"><path d="M95,702
+c-2.7,0,-7.17,-2.7,-13.5,-8c-5.8,-5.3,-9.5,-10,-9.5,-14
+c0,-2,0.3,-3.3,1,-4c1.3,-2.7,23.83,-20.7,67.5,-54
+c44.2,-33.3,65.8,-50.3,66.5,-51c1.3,-1.3,3,-2,5,-2c4.7,0,8.7,3.3,12,10
+s173,378,173,378c0.7,0,35.3,-71,104,-213c68.7,-142,137.5,-285,206.5,-429
+c69,-144,104.5,-217.7,106.5,-221
+l0 -0
+c5.3,-9.3,12,-14,20,-14
+H400000v40H845.2724
+s-225.272,467,-225.272,467s-235,486,-235,486c-2.7,4.7,-9,7,-19,7
+c-6,0,-10,-1,-12,-3s-194,-422,-194,-422s-65,47,-65,47z
+M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.205em;"><span></span></span></span></span></span></span></span></span>，再施加可学习的缩放γ和偏置β。区别不只是“竖着算/横着算”：先写输入布局、哪些轴参与均值/方差，以及γ/β在哪些位置共享。它们可帮助优化，也可能改变正则效果；Transformer/RNN并非在所有结构中“必用LN”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>明确使用PyTorch，输入X为(N,C,H,W)＝(2,4,2,2)，默认启用仿射参数</caption>
+  <thead><tr><th scope="col">调用</th><th scope="col">一组统计覆盖什么</th><th scope="col">每组元素数</th><th scope="col">γ/β与训练/推理统计</th></tr></thead>
+  <tbody><tr><th scope="row">BatchNorm2d(4)</th><td>固定通道c，跨N、H、W</td><td>2×2×2＝8；一共4组</td><td>各4个通道参数；默认训练用当前批统计并更新running统计，eval用running统计</td></tr><tr><th scope="row">LayerNorm([4,2,2])</th><td>固定样本n，跨末尾C、H、W</td><td>4×2×2＝16；一共2组</td><td>γ/β各为(4,2,2)，逐元素而非逐通道共享；train/eval均用当前输入统计</td></tr><tr><th scope="row">GroupNorm(2,4)</th><td>每个样本内，把4通道分为2组；每组跨2通道与H、W，不跨N</td><td>2×2×2＝8；每样本2组</td><td>γ/β各4个通道参数；C须被组数整除，train/eval均用当前输入统计</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>轴会随调用改变。对NCHW直接用 LayerNorm(2) 只归约最后的W轴，不是在通道上做LN。对序列布局NLC＝(2,3,4)，LayerNorm(4)则对每个token的4个通道归约，不跨L或N。GN取1组时可与LN(CHW)使用相同统计范围，但两者默认仿射参数共享方式不同，不能把整个层无条件视为相同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>元素个数相同，统计对象也可能不同</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>给定教学张量 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>X</mi><mo stretchy="false">[</mo><mi>n</mi><mo separator="true">,</mo><mi>c</mi><mo separator="true">,</mo><mi>h</mi><mo separator="true">,</mo><mi>w</mi><mo stretchy="false">]</mo><mo>=</mo><mn>100</mn><mi>n</mi><mo>+</mo><mn>10</mn><mi>c</mi><mo>+</mo><mn>2</mn><mi>h</mi><mo>+</mo><mi>w</mi></mrow><annotation encoding="application/x-tex">X[n,c,h,w]=100n+10c+2h+w</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">X</span><span class="mopen">[</span><span class="mord mathnormal">n</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">c</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">h</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="mclose">]</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">100</span><span class="mord mathnormal">n</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">10</span><span class="mord mathnormal">c</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7778em;vertical-align:-0.0833em;"></span><span class="mord">2</span><span class="mord mathnormal">h</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal" style="margin-right:0.02691em;">w</span></span></span></span>，各下标从0开始，形状仍为(2,4,2,2)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>BN的c＝0组：</strong>从两个样本取8个值，均值51.5；LN的n＝0组：取该样本全部16个值，均值16.5；GN的n＝0、第1组通道{0,1}：取8个值，均值6.5。相同的X[0,0,0,0]会被放进不同的统计组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>BN训练/推理要带配置读。默认训练归一化使用分母为m的本批方差，更新 running_var时用无偏估计；默认 eval()读取running统计。track_running_stats=False时，训练和eval都使用当前批统计。BN2d的每通道统计元素数是N×H×W，所以N＝1、H＝W＝2仍有4个值，不能说“batch＝1就必崩”；若每通道仅1个值，统计与实现的有效输入约束需另查。running统计与部署分布不匹配也只是待测风险，不是“分布一变就崩”的定理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>LN/GN不跨样本，不等于整个网络对batch组成完全不敏感。固定本层输入与参数时，加入别的样本不改变它们的本层统计；网络中其他层、随机算子和padding mask仍须正确处理。小批量下可将GN或合适轴的LN列为候选，效果由具体任务验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Dropout与BN的位置要验证。PyTorch的inverted Dropout在训练时对保留项除以1−p，eval时为恒等映射。若零均值输入方差为σ²、掩码独立，训练输出方差为σ²/(1−p)，eval恢复为σ²；当它位于BN前面时，可能使训练积累的running方差与推理输入不匹配。这说明一种风险，不推出两者永远不能共用，也不保证只改次序就能修好。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. LayerNorm 与 Dropout 能直接换序吗</h2>
+  <p>一般不能。LN按当前输入的指定末尾轴计算统计量，训练和eval都如此，没有BN的running均值/方差。Dropout在LN前，会改变本次LN看到的均值和方差；在LN后，则直接改变已归一化的激活。这与上面的BN训练/推理统计偏移是不同的局部机制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>固定掩码的小算例：</strong>一个样本x＝(1,3)，LN归约这两个元素，使用分母2的方差，ε＝10⁻⁵，γ＝1、β＝0。训练时Dropout丢弃概率p＝0.5，固定保留掩码(1,0)，按inverted规则保留项除以0.5。记c＝1/√(1＋ε)，约0.999995。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">次序</th><th scope="col">同一输入与掩码的结果</th></tr></thead>
+  <tbody><tr><th scope="row">先LN，再Dropout</th><td>LN(x)＝(−c,c)，再丢弃得到(−2c,0)。</td></tr><tr><th scope="row">先Dropout，再LN</th><td>先变成(2,0)，本次均值1、方差1，LN后为(c,−c)。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>推理另看：</strong>在这个只有两算子的局部比较中，若Dropout确已eval，它是恒等映射，两次序都变成LN(x)；不能由此推断含其他随机操作/分支的整个网络等价。Pre-LN/Post-LN讨论的是LN相对残差加法和子层的位置，也不是只交换这两个算子。没有适用所有网络的唯一“更稳”顺序，应按具体残差布局、训练配置和验证结果选择。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>定义见LayerNorm与Dropout官方说明。固定掩码只用于核算非交换性，不是随机统计、网络训练或稳定性实验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 实际操作要保留的条件</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">实际操作</th><th scope="col">需要保留的条件</th></tr></thead>
+  <tbody><tr><th scope="row">冻结backbone或BN</th><td>默认BN的 bn.eval()停止本批统计更新；参数是否求梯度由 requires_grad另控。后续 model.train()可能重新切换子层模式。no_grad()也不等于eval。</td></tr><tr><th scope="row">紧邻BN的卷积省bias</th><td>训练时按通道的常数平移会被均值抵消，BN的β可提供偏移，常可从建模时设 bias=False；不能推广到中间夹有其他运算/分支的结构，也不要直接删已训bias而忽略running状态。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>附录C第4/5/6题保留LN、二维BN及Dropout的代码路径。那里二维(N,C)的batch＝1情形不能直接推广为NCHW的结论；对照时同时检查归约轴、有偏前向方差、running更新和train/eval分支，而不是只记口诀。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">统计轴与模式的一手依据</h3>
+  <p>见PyTorch BatchNorm2d、LayerNorm、GroupNorm、Dropout与Module模式；另参GN原论文和Dropout/BN方差偏移原研究。算例只核算统计组与给定数值，不是训练实验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>归一化层先写输入布局和归约轴，再看训练、推理模式；LN 和 Dropout 的次序会改变结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>附录 C 第 4、5、6 题 ｜这里的对应：这一章讲的是这三个东西在干什么；面试要的是它们长什么样——LayerNorm / BatchNorm / Dropout 各 10~20 行手写实现，三个最容易写错的点都标出来了</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>10-4 讲武器⑦标签平滑、各类任务怎么组合，以及正则化为什么不是越多越好。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer="d" role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">单选</span>1. 对 NCHW 输入，BatchNorm2d 沿哪些轴统计？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">每个样本单独，跨 C、H、W 统计</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">只跨 N 统计</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">跨全部四个轴统计一个数</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="d"><span class="ml-q-key">D</span><span class="ml-q-text">固定通道 C，跨 N、H、W 统计</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：D</strong></p>
+  <p>NCHW的BN2d固定C跨N/H/W；LN按normalized_shape指定的末尾轴，NLC上LN(C)逐token统计；GN在每个样本的通道组及空间内统计。默认BN训练用本批并更新running，eval用running；track_running_stats=False时两种模式均用本批。N=1还要看空间元素数，LN/GN不跨N也只说明本层的统计性质。</p>
+  </details>
+  </div><div class="ml-q" data-answer="c" role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">单选</span>2. BN 设 track_running_stats=False 时，统计来源是？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">不再做归一化</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">两种模式都用 running 统计</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">训练和 eval 两种模式都用本批统计</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="d"><span class="ml-q-key">D</span><span class="ml-q-text">训练用本批，eval 用 running 统计</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：C</strong></p>
+  <p>NCHW的BN2d固定C跨N/H/W；LN按normalized_shape指定的末尾轴，NLC上LN(C)逐token统计；GN在每个样本的通道组及空间内统计。默认BN训练用本批并更新running，eval用running；track_running_stats=False时两种模式均用本批。N=1还要看空间元素数，LN/GN不跨N也只说明本层的统计性质。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">判断</span>3. 卷积后紧跟按通道 BN 时常可设 bias=False；但中间有其他运算或分支、或要改已训好的模型时，不能机械删除。</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：正确</strong></p>
+  <p>✓. 正确</p><p>✗. 错误</p><p>紧邻按通道BN时，训练均值会抵消卷积的通道常数偏移，BN的β提供偏移，建模时常可设bias=False；中间有其他运算/分支或直接修改已训bias和running状态时不能机械删除。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-2</span>
+          <span class="chapter-card-title">权重衰减与 AdamW；Dropout</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-4</span>
+          <span class="chapter-card-title">标签平滑；怎么组合；正则化不是越多越好</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

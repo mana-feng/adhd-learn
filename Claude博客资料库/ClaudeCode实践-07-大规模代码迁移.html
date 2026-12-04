@@ -1,0 +1,1142 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Anthropic Runs Large-Scale Code Migrations with Claude Code（Anthropic 如何用 Claude Code 做大规模代码迁移） · Claude博客资料库</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="Claude博客资料库">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">How Anthropic Runs Large-Scale Code Migrations with Claude Code（Anthropic 如何用 Claude Code 做大规模代码迁移）</span>
+  <span class="prevnext"><a href="ClaudeCode实践-06-用Skills构建验证循环.html" aria-label="上一页">←</a>
+  <a href="工具与MCP-01-think工具.html" aria-label="下一页">→</a></span>
+  
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">Claude博客资料库</p>
+  <h1 id="page-title">How Anthropic Runs Large-Scale Code Migrations with Claude Code（Anthropic 如何用 Claude Code 做大规模代码迁移）</h1>
+  
+  
+  
+  <p class="dek">Anthropic 如何用 Claude Code 做大规模代码迁移</p><p class="dek">批量任务的正确打开方式</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 8 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#tldr">一句话</a><a href="#_1">两个真实案例</a><a href="#_2">六步迁移架构</a><a href="#ai">为什么 AI 改变了迁移的经济账</a><a href="#_3">六条关键实践</a><a href="#_4">结论</a><a href="#ckpt">✅ 检查点</a><a href="#recap">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="tldr">一句话</h2>
+  <p>迁移先建立规则手册、依赖图与行为验证，再拆成可定位失败、可恢复的小批次。切分依据是依赖和接口，并非所有任务都应按单文件提交。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>本页先解决：</strong>迁移单元怎样切分，才能验证并恢复？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Claude 博客资料库 · ClaudeCode实践</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>迁移单元怎样切分，才能验证并恢复？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>案例中的速度要与消耗、测试覆盖和上线后回归一起看，不能只保留完成时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>读完可以：</strong>按依赖与接口切分迁移任务，并区分编译通过、冒烟和行为对齐。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="mg-visual g06-body-figure wb-fig" id="mg-claude-library-mechanism"><p class="g06-figure-heading">切分依赖，再接验证闸门</p><ol class="g06-body-flow"><li><b>定义迁移单元</b><span>规则手册、依赖图和缺口清单先建立</span></li><li><b>样本压力测试</b><span>试验翻译方式，只保留修订后的规则</span></li><li><b>并行翻译</b><span>按依赖与接口划分可协作的批次</span></li><li><b>编译与冒烟</b><span>先发现基本构建和运行问题</span></li><li><b>行为对齐</b><span>再检查迁移前后的行为差异</span></li></ol><p class="g06-body-note">失败回到对应单元与规则；编译通过还没有证明行为保持一致。</p><figcaption>原六步架构的阅读索引，图中合并展示编译与冒烟检查，行为对齐另列；不是本资料库实施过的迁移，也不保证原案例的速度或成本可复现。</figcaption></figure>
+
+
+
+
+
+
+
+<p>来自 Claude 官方博客</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原文标题</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>How Anthropic Runs Large-Scale Code Migrations with Claude Code（Anthropic 如何用 Claude Code 做大规模代码迁移）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原文链接</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>https://claude.com/blog/ai-code-migration</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>作者</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Anthropic（Claude 博客）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>发布日期</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2026-07-16</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>代码迁移（把生产代码库转换到新语言）已从「多年、百万美元级」的项目变成「数周可完成」的工作。核心洞察是：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>「你要修的不是代码，而是产出代码的那个流程（循环）。」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>案例中的速度要与消耗、测试覆盖和上线后回归一起看，不能只保留完成时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_1">两个真实案例</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li id="bun-zig-rust">Bun 迁移（Zig → Rust）
+      <ul><li class="xm-list-lead"><strong>规模：</strong>一百万行代码，不到两周</li><li class="xm-list-lead"><strong>质量：</strong>合并前 100% 通过既有测试套件；合并后出现 19 个回归，均已修复</li><li class="xm-list-lead"><strong>消耗：</strong>59 亿输入 token、6.9 亿输出 token，约 $165,000</li><li class="xm-list-lead"><strong>收益：</strong>Linux/Windows 二进制体积减少 19%；基准测试中内存占用从 6,745 MB 降到 609 MB；性能提升 2-5%</li><li>已在生产部署；代码中约 4% 是 unsafe 块（多为 C/C++ 边界的指针操作）</li></ul></li><li id="python-typescript">内部 Python → TypeScript 项目
+      <ul><li class="xm-list-lead"><strong>规模：</strong>16.5 万行，一个周末</li><li class="xm-list-lead"><strong>配置：</strong>12 个子 Agent、8 道阶段闸门、3 轮对抗式审查</li><li class="xm-list-lead"><strong>收益：</strong>编译时间从约 30 分钟降到每平台约 2 秒；二进制启动快 6 倍；退役了一条独立的部署流水线</li><li>并行单元来自依赖与接口；规则手册、样本压力测试和验证闸门共同决定如何切分。</li></ul></li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">六步迁移架构</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li id="1" class="xm-list-lead"><strong>第 1 步：</strong>打地基（三条并行工作流）
+      <ul><li class="xm-list-lead"><strong>规则手册（Rulebook）：</strong>记录两种语言间的翻译政策——惯用法、类型、架构决策</li><li>依赖图（Dependency Map）：用脚本识别文件关系，据此切分可并行的工作流</li><li>缺口清单（Gap Inventory）：编目那些需要重构而非直译的架构差异（如 Rust 的所有权模型 vs Zig 的手动分配）</li></ul></li><li id="2" class="xm-list-lead"><strong>第 2 步：</strong>压力测试
+      <ul><li>在代表性样本上用不同翻译方式跑小规模迁移。Bun 的作者在这一阶段抓出了两个影响 1,448 个文件的关键问题。产出全部丢弃，只保留精化后的规则。</li></ul></li><li id="3" class="xm-list-lead"><strong>第 3 步：</strong>并行翻译
+      <ul><li>跨批次部署实现者 Agent，高并发工作用较小模型（Sonnet）</li><li>未解决的项用 // TODO(port): 注释标记</li><li>用双重对抗式审查者；分歧升级给仲裁者</li><li>发现模式时更新规则手册，而不是逐个修文件</li></ul></li><li id="4-6" class="xm-list-lead"><strong>第 4-6 步：</strong>编译 → 冒烟测试 → 行为对齐
+      <ul><li class="xm-list-lead"><strong>编译：</strong>全工作区跑编译器，并行修错并配对抗式审查</li><li class="xm-list-lead"><strong>冒烟测试：</strong>自动化测试找崩溃，按根因分组做系统性修复</li><li class="xm-list-lead"><strong>行为对齐：</strong>对新旧两套代码库跑完整测试套件；用构建守护进程串行化昂贵的重建操作</li><li class="xm-list-lead"><strong>没有测试套件时的替代方案：</strong>建对等性测试台（parity harness）对比真实场景，或让 Claude 自主设计并通宵运行端到端测试</li><li>经济账解释为什么值得迁移，工程实践解释怎样限制失败的影响范围。</li></ul></li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="ai">为什么 AI 改变了迁移的经济账</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>工作天然可并行：</strong>数千个独立文件单元支持并发执行
+      </li><li class="xm-list-lead"><strong>规格明确：</strong>原代码库本身就是参考规格
+      </li><li class="xm-list-lead"><strong>验证客观：</strong>测试套件提供无需人工仲裁的基准真值
+      </li><li class="xm-list-lead"><strong>工作队列自动生成：</strong>编译错误和测试失败自动填充待办队列
+      </li><li class="xm-list-lead"><strong>模式可检测：</strong>系统性问题在审查循环中浮现，防止悄然偏移
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">六条关键实践</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li>1. 把人力前置到规则手册和压力测试上；后续阶段基本是「烧队列」
+      </li><li>2. 关注失败的模式而非单个失败——人的注意力应该放在模式上
+      </li><li>3. 设计 token 高效的循环：最大的模型留给审查者和写规则，实现工作用小模型
+      </li><li>4. 让工作队列机械化：输出文件存在可作为队列进度信号；语义完成仍须编译、行为对齐和回归验证，恢复还需保留原件与检查点
+      </li><li>5. 坚持对抗式审查——长任务中它值那个 token 成本
+      </li><li>6. 别照搬本文：每次迁移都不同，先和 Claude 一起做针对性规划
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">结论</h2>
+  <p>语言迁移不再需要「关乎存亡」的理由来立项——长期存在的瓶颈或维护负担现在就足以证明投资合理。通过把迁移围绕系统性验证循环（而非人工代码审查）来组织，并策略性地搭配不同档位的模型，历史上需要「多年工程」的项目可以压缩到几周，迁移的算术从根本上变了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="ckpt">✅ 检查点</h2>
+  <p>1. 大规模代码迁移该怎么切分任务？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么「一次性全改完」是错的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 迁移任务里人应该负责什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 按「可独立验证 + 可独立回滚」切，通常是单个文件或单个模块。每个单元走完整闭环：改 → 跑测试 → 通过就提交，不通过就回滚重试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 因为错误会累积且无法定位。500 个文件一起改完再跑测试，挂了 30 个用例，你无法知道是哪些改动引起的，只能整体回滚重来。而小单元提交时，小批次能缩小排查范围；跨模块依赖仍可能导致交互性失败。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 人负责①定义迁移规则和边界情况 ②建立验证手段 ③处理模型报上来的例外。也就是「定规则 + 建尺子 + 处理异常」，而不是逐个 review 每处改动——那样规模上不去，也失去了自动化的意义。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="recap">本节回顾</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li>先记住这几件事
+      </li><li>迁移单元要能独立验证、定位失败与恢复。
+      </li><li>先确定迁移规则和边界案例，再批量推进。
+      </li><li>每批检查产物及保留项，异常回到明确的人工处理入口。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="ClaudeCode实践-06-用Skills构建验证循环.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          
+          <span class="chapter-card-title">Building Verification Loops in Claude Code with Skills（用 skills 在 Claude Code 中构建验证循环）</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="工具与MCP-01-think工具.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          
+          <span class="chapter-card-title">The &quot;Think&quot; Tool: Enabling Claude to Stop and Think（&quot;think&quot; 工具：让 Claude 停下来思考）</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1193 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-3 · 怎么评估：先固定「什么算对」 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="10-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-3 · 怎么评估：先固定「什么算对」</span>
+  <span class="prevnext"><a href="10-2.html" aria-label="上一页">←</a>
+  <a href="10-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 10-3</p>
+  <h1 id="page-title">10-3 · 怎么评估：先固定「什么算对」</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>ANN Recall@K 是近邻集合的重合率，不是用户相关性：参照是同一查询、同一 metric、同一预处理和同一合法库上的精确 top-k，缺邻居用 −1 占位，分母仍是 k。人为夹具里 Recall@2 = 0.5，完全相同向量的严格 ID 并列例为 0。上线前固定索引和数据，扫 efSearch 或 nprobe，在同一延迟预算内选达到质量要求的配置。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 ANN Recall@K 的参照和分母，−1、过滤和同分怎么处理；运行 NumPy 评估入口，复现夹具结果；按扫参数、看预算的步骤选一个索引配置；说出分片归并前要统一哪些条件。</p>
+  <p class="prereq"><strong>先修：</strong>10-1；10-2 的运行结果可选。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. ANN Recall@K：参照、分母与边界</a><a href="#s2">2. 生产测量：扫参数，在预算内选配置</a><a href="#s3">3. 可跳过：两分片归并与更新清单</a><a href="#s4">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把同距并列被记为 miss 当成距离质量变差。严格 ID 重合协议下，相同的向量换了 ID 也算不中（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. ANN Recall@K：参照、分母与边界</h2>
+  <p>ANN Recall@K 是近邻集合的重合率，不是用户相关性 Recall。对同一查询，以相同 metric、相同预处理、相同合法物品集合上的精确 top-k 为参照，算 ANN 找回其中多少个。然后再与延迟、吞吐、内存和更新成本一起看。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>三块是独立入口：</strong>Faiss 以自己的 FlatIP 为 exact；hnswlib 例用 float32 点积、严格同分时小 ID 优先；下方评估例用 float64 cosine、同样以小 ID 处理严格同分。不同精度与库的边界结果不必相同；横向比较前，应先统一一个 exact 实现和并列协议。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 固定合法库与 k：此处要求 1 ≤ k ≤ 合法库大小；exact 必须返回 k 个不同的合法 ID。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 保持查询顺序一致。ANN 缺邻居可用 −1 占位，但 −1 不算物品，分母仍为 k。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 本例采用严格 ID 重合；精确分数相同，较小 ID 排前。另一种同距并列结果可能被计为 miss，这不等于距离质量变差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 空查询、不同形状、重复有效 ID、非法 ID 和非法 k 明确报错。函数只能检查数组，不能替你证明两个结果来自同一过滤条件或同一查询。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下方第一条查询中 ID 10 与 11 是完全相同的向量。程序同时展示普通缺邻居和边界并列，人为 ANN 数组只是评估函数的测试夹具，不是某个索引真的返回的结果。本块不依赖另外两个代码入口。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>合法库与固定 k：</strong>ID 非负且唯一；k 是整数且不超过库大小，不让候选不足悄悄改变分母。（代码第 5–15 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>精确参照与并列协议：</strong>独立计算合法库的 cosine；拒绝空查询和零向量，严格同分以小 ID 优先。（代码第 18–32 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>只计算有效 ID 的重合：</strong>双方形状相同，exact 必须足量；ANN 的 -1 不计命中、分母仍为 k。查询顺序与过滤语义由调用方保证。（代码第 35–53 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>人为夹具检验边界：</strong>夹具 Recall@2=0.5，严格并列例=0；8 类非法输入应报错。这些数组不是 ANN 索引实测输出。（代码第 56–89 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="s2">"""独立 NumPy 评估入口：固定合法库、固定 k、严格 ID 重合协议。"""</span>
+<span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+
+<span class="k">def</span><span class="nf"> validate_catalog</span><span>(catalog_ids, k):</span>
+<span>    ids = np.asarray(catalog_ids)</span>
+<span class="k">    if</span><span> ids.ndim != </span><span class="mi">1</span><span class="k"> or</span><span class="k"> not</span><span> np.issubdtype(ids.dtype, np.integer):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"catalog_ids 必须是一维整数数组"</span><span>)</span>
+<span class="k">    if</span><span> np.any(ids &#x3C; </span><span class="mi">0</span><span>) </span><span class="k">or</span><span class="nb"> len</span><span>(np.unique(ids)) != </span><span class="nb">len</span><span>(ids):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"合法库 ID 必须非负且唯一"</span><span>)</span>
+<span class="k">    if</span><span class="nb"> isinstance</span><span>(k, (</span><span class="nb">bool</span><span>, np.bool_)) </span><span class="k">or</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(k, (</span><span class="nb">int</span><span>, np.integer)):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"k 必须是整数"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span class="mi"> 1</span><span> &#x3C;= k &#x3C;= </span><span class="nb">len</span><span>(ids):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"本协议要求 1 &#x3C;= k &#x3C;= 合法库物品数"</span><span>)</span>
+<span class="k">    return</span><span> ids</span>
+
+
+<span class="k">def</span><span class="nf"> exact_cosine</span><span>(items, queries, catalog_ids, k):</span>
+<span class="s2">    """全部输入行属于同一个合法库；按分数降序、ID 升序消除严格同分。"""</span>
+<span>    ids = validate_catalog(catalog_ids, k)</span>
+<span>    x, q = np.asarray(items, dtype=np.float64), np.asarray(queries, dtype=np.float64)</span>
+<span class="k">    if</span><span> x.ndim != </span><span class="mi">2</span><span class="k"> or</span><span> q.ndim != </span><span class="mi">2</span><span class="k"> or</span><span> x.shape[</span><span class="mi">0</span><span>] != </span><span class="nb">len</span><span>(ids):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"物品/查询须为二维，物品行数须匹配 ID"</span><span>)</span>
+<span class="k">    if</span><span> x.shape[</span><span class="mi">1</span><span>] &#x3C; </span><span class="mi">1</span><span class="k"> or</span><span> q.shape[</span><span class="mi">1</span><span>] != x.shape[</span><span class="mi">1</span><span>] </span><span class="k">or</span><span> q.shape[</span><span class="mi">0</span><span>] == </span><span class="mi">0</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"维度不一致或查询为空"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.isfinite(x).all() </span><span class="k">or</span><span class="k"> not</span><span> np.isfinite(q).all():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"输入必须有限"</span><span>)</span>
+<span>    xn, qn = np.linalg.norm(x, axis=</span><span class="mi">1</span><span>), np.linalg.norm(q, axis=</span><span class="mi">1</span><span>)</span>
+<span class="k">    if</span><span> np.any(xn == </span><span class="mi">0</span><span>) </span><span class="k">or</span><span> np.any(qn == </span><span class="mi">0</span><span>) </span><span class="k">or</span><span class="k"> not</span><span> np.isfinite(xn).all() </span><span class="k">or</span><span class="k"> not</span><span> np.isfinite(qn).all():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"cosine 要求非零且范数有限"</span><span>)</span>
+<span>    scores = (q / qn[:, </span><span class="k">None</span><span>]) @ (x / xn[:, </span><span class="k">None</span><span>]).T</span>
+<span class="k">    return</span><span> np.stack([ids[np.lexsort((ids, -row))[:k]] </span><span class="k">for</span><span> row </span><span class="k">in</span><span> scores])</span>
+
+
+<span class="k">def</span><span class="nf"> recall_at_k</span><span>(ann_ids, exact_ids, catalog_ids, k):</span>
+<span class="s2">    """调用方必须保证同一查询顺序、metric、过滤集合与 exact 同分协议。"""</span>
+<span>    catalog = validate_catalog(catalog_ids, k)</span>
+<span>    ann, exact = np.asarray(ann_ids), np.asarray(exact_ids)</span>
+<span class="k">    if</span><span> ann.ndim != </span><span class="mi">2</span><span class="k"> or</span><span> exact.shape != ann.shape </span><span class="k">or</span><span> ann.shape[</span><span class="mi">1</span><span>] != k </span><span class="k">or</span><span> ann.shape[</span><span class="mi">0</span><span>] == </span><span class="mi">0</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"双方必须是相同的非空 (查询数, k) 数组"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.issubdtype(ann.dtype, np.integer) </span><span class="k">or</span><span class="k"> not</span><span> np.issubdtype(exact.dtype, np.integer):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"结果 ID 必须是整数"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.isin(exact, catalog).all():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"exact 必须含 k 个合法物品，不能带 -1"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> (np.isin(ann, catalog) | (ann == -</span><span class="mi">1</span><span>)).all():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"ANN 仅允许合法 ID 或缺邻居哨兵 -1"</span><span>)</span>
+<span>    per_query = []</span>
+<span class="k">    for</span><span> a, e </span><span class="k">in</span><span class="nb"> zip</span><span>(ann, exact):</span>
+<span>        valid_a = a[a != -</span><span class="mi">1</span><span>]</span>
+<span class="k">        if</span><span class="nb"> len</span><span>(np.unique(e)) != k </span><span class="k">or</span><span class="nb"> len</span><span>(np.unique(valid_a)) != </span><span class="nb">len</span><span>(valid_a):</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"同一查询的有效 ID 不得重复"</span><span>)</span>
+<span>        per_query.append(</span><span class="nb">len</span><span>(</span><span class="nb">set</span><span>(valid_a) &#x26; </span><span class="nb">set</span><span>(e)) / k)</span>
+<span class="k">    return</span><span class="nb"> float</span><span>(np.mean(per_query))</span>
+
+
+<span class="k">def</span><span class="nf"> main</span><span>():</span>
+<span class="c1">    # 指定小数组用于测试评估函数；ann 是人为夹具，不是 ANN 模型输出。</span>
+<span>    catalog = np.array([</span><span class="mi">10</span><span>, </span><span class="mi">11</span><span>, </span><span class="mi">12</span><span>, </span><span class="mi">13</span><span>])</span>
+<span>    items = np.array([[</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.], [</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.], [</span><span class="mi">0</span><span>., </span><span class="mi">1</span><span>.], [-</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.]])</span>
+<span>    queries = np.array([[</span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>.], [</span><span class="mi">0</span><span>., </span><span class="mi">1</span><span>.]])</span>
+<span>    exact = exact_cosine(items, queries, catalog, k=</span><span class="mi">2</span><span>)</span>
+<span>    ann = np.array([[</span><span class="mi">10</span><span>, </span><span class="mi">12</span><span>], [</span><span class="mi">12</span><span>, -</span><span class="mi">1</span><span>]])</span>
+<span>    value = recall_at_k(ann, exact, catalog, k=</span><span class="mi">2</span><span>)</span>
+<span class="k">    assert</span><span> value == </span><span class="mi">0.5</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"exact ID:"</span><span>, exact.tolist(), </span><span class="s2">"fixture Recall@2:"</span><span>, value)</span>
+
+<span class="c1">    # ID 10/11 完全同分，本协议指定小 ID 优先；另一种合法距离并列算 miss。</span>
+<span>    tied_exact = exact_cosine(items, queries[:</span><span class="mi">1</span><span>], catalog, k=</span><span class="mi">1</span><span>)</span>
+<span>    tie_value = recall_at_k(np.array([[</span><span class="mi">11</span><span>]]), tied_exact, catalog, k=</span><span class="mi">1</span><span>)</span>
+<span class="k">    assert</span><span> tie_value == </span><span class="mi">0.0</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"strict-ID tie example:"</span><span>, tie_value, </span><span class="s2">"（不代表距离质量变差）"</span><span>)</span>
+
+<span>    bad_calls = [</span>
+<span class="k">        lambda</span><span>: recall_at_k(ann, exact, catalog, </span><span class="mi">0</span><span>),</span>
+<span class="k">        lambda</span><span>: recall_at_k(ann, exact, catalog, </span><span class="mi">5</span><span>),</span>
+<span class="k">        lambda</span><span>: recall_at_k(np.empty((</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>), dtype=</span><span class="nb">int</span><span>), np.empty((</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>), dtype=</span><span class="nb">int</span><span>), catalog, </span><span class="mi">2</span><span>),</span>
+<span class="k">        lambda</span><span>: recall_at_k(ann[:</span><span class="mi">1</span><span>], exact, catalog, </span><span class="mi">2</span><span>),</span>
+<span class="k">        lambda</span><span>: recall_at_k(np.array([[</span><span class="mi">10</span><span>, </span><span class="mi">10</span><span>]]), exact[:</span><span class="mi">1</span><span>], catalog, </span><span class="mi">2</span><span>),</span>
+<span class="k">        lambda</span><span>: recall_at_k(np.array([[</span><span class="mi">10</span><span>, </span><span class="mi">99</span><span>]]), exact[:</span><span class="mi">1</span><span>], catalog, </span><span class="mi">2</span><span>),</span>
+<span class="k">        lambda</span><span>: recall_at_k(ann, np.array([[</span><span class="mi">10</span><span>, -</span><span class="mi">1</span><span>], [</span><span class="mi">12</span><span>, </span><span class="mi">10</span><span>]]), catalog, </span><span class="mi">2</span><span>),</span>
+<span class="k">        lambda</span><span>: exact_cosine(items, np.array([[</span><span class="mi">0</span><span>., </span><span class="mi">0</span><span>.]]), catalog, </span><span class="mi">2</span><span>),</span>
+<span>    ]</span>
+<span class="k">    for</span><span> call </span><span class="k">in</span><span> bad_calls:</span>
+<span class="k">        try</span><span>:</span>
+<span>            call()</span>
+<span class="k">        except</span><span class="nb"> ValueError</span><span>:</span>
+<span class="k">            continue</span>
+<span class="k">        raise</span><span class="nb"> AssertionError</span><span>(</span><span class="s2">"非法输入未被拒绝"</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"rejected invalid cases:"</span><span>, </span><span class="nb">len</span><span>(bad_calls))</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    main()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>本块可观察到：</strong>精确 ID 为 [[10,11],[12,10]]，指定夹具的 Recall@2 为 0.5；严格 ID 并列例为 0.0，并拒绝 8 类非法调用。这些数字只检查评估协议，不证明任何索引快慢或质量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 生产测量：扫参数，在预算内选配置</h2>
+  <p>生产测量还需固定硬件、线程、并发/批量、预热与查询数。例子目标“Recall@100 ≥ 0.95，P99 ≤ 10 ms”可以作为某次实验预算，不是所有业务的标准。若采用同距容差协议或不同分母，必须另行命名并在对比中保持一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 固定索引类型与数据，分别扫 efSearch 或 nprobe，记录每个点的 Recall 与延迟分位。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 在同一个延迟统计量的预算内，选择达到质量要求的配置；同时检查内存、吞吐和有效返回数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 达不到目标，再比较索引、编码、过滤方案或算力。不能预设每次加参数都按同样幅度改善。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 932 736" role="img" aria-labelledby="ann-curve-title ann-curve-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<title id="ann-curve-title">人为教学数据、非实测：在示例10毫秒P99预算内选择候选配置</title>
+<desc id="ann-curve-desc">横轴为示意P99延迟，单位毫秒，线性范围0到20；纵轴为同一k下的Recall@k，线性范围0.5到1.0。人为点A为1和0.60，B为2和0.72，C为5和0.88，D为10和0.95，E为20和0.98。示例预算10毫秒以内D的Recall最高；E超预算。连线只引导读数，不是拟合、基准结果或通用最佳参数。</desc>
+<path aria-hidden="true" d="M2 3 Q441.6 -2 918 3 L917 721 Q506 726 2 721 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<g class="dia-t" transform="translate(0 64)" fill="var(--wb-ink,#344453)" font-size="18">
+<text x="28" y="44" font-size="24" font-weight="700">先画预算线，再比较线左边的候选</text>
+<text x="28" y="84" fill="var(--wb-orange-ink,#944618)" font-weight="700">人为教学数据 · 非实测 · 五种配置沿用同一个 k</text>
+<text x="28" y="122">Recall@k</text><text x="460" y="122" fill="var(--wb-orange-ink,#944618)">本例预算：P99 ≤ 10 ms</text>
+<g stroke="var(--wb-sub,#586878)" stroke-width="1" opacity="0.5">
+<line x1="100" y1="150" x2="790" y2="150" /><line x1="100" y1="210" x2="790" y2="210" /><line x1="100" y1="270" x2="790" y2="270" /><line x1="100" y1="330" x2="790" y2="330" /><line x1="100" y1="390" x2="790" y2="390" /><line x1="100" y1="450" x2="790" y2="450" />
+</g>
+<path d="M100 140 V450 H805" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" />
+<g text-anchor="end" fill="var(--wb-sub,#586878)">
+<text data-axis-y="1" x="85" y="157">1.00</text><text data-axis-y="0.9" x="85" y="217">0.90</text><text data-axis-y="0.8" x="85" y="277">0.80</text><text data-axis-y="0.7" x="85" y="337">0.70</text><text data-axis-y="0.6" x="85" y="397">0.60</text><text data-axis-y="0.5" x="85" y="457">0.50</text>
+</g>
+<g text-anchor="middle" fill="var(--wb-sub,#586878)">
+<text data-axis-x="0" x="100" y="480">0</text><text data-axis-x="5" x="272.5" y="480">5</text><text data-axis-x="10" x="445" y="480">10</text><text data-axis-x="15" x="617.5" y="480">15</text><text data-axis-x="20" x="790" y="480">20</text>
+</g>
+<line data-budget="10" x1="445" y1="140" x2="445" y2="450" stroke="var(--wb-orange-ink,#944618)" stroke-width="2.5" stroke-dasharray="7 5" />
+<polyline points="134.5,390 169,318 272.5,222 445,180 790,162" fill="none" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="3" />
+<g fill="var(--wb-board,#fffcf3)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="3">
+<circle data-config="A" data-p99="1" data-recall="0.60" cx="134.5" cy="390" r="7" />
+<circle data-config="B" data-p99="2" data-recall="0.72" cx="169" cy="318" r="7" />
+<circle data-config="C" data-p99="5" data-recall="0.88" cx="272.5" cy="222" r="7" />
+<circle data-config="D" data-p99="10" data-recall="0.95" cx="445" cy="180" r="9" stroke="var(--wb-orange-ink,#944618)" fill="var(--wb-orange,#ffedd5)" />
+<circle data-config="E" data-p99="20" data-recall="0.98" cx="790" cy="162" r="7" />
+</g>
+<g font-weight="700"><text x="151" y="407">A</text><text x="187" y="330">B</text><text x="290" y="250">C</text><text x="463" y="169" fill="var(--wb-orange-ink,#944618)">D</text><text x="807" y="169">E</text></g>
+<text x="100" y="518">示意 P99 延迟（ms）· 线性横轴，越左越快</text>
+<text x="100" y="559" font-size="17" fill="var(--wb-sub,#586878)">A (1, 0.60)　B (2, 0.72)　C (5, 0.88)　D (10, 0.95)　E (20, 0.98)</text>
+<text x="100" y="601" fill="var(--wb-orange-ink,#944618)" font-weight="700">给定这五点，预算内选 D；E 更准，但超出 10 ms。</text>
+</g>
+</svg>
+
+<figcaption>看 10 ms 预算线：在给定的五个人为候选点中，D 是预算内 Recall@k 最高的配置。两轴线性，纵轴从 0.50 起；连线只引导读数。这不是实测 P99，也不是所有系统的通用最优点。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>从单索引到分片：</strong>查询必须说明本次合法库、编码器/预处理、metric与版本。把同一查询发到各分片（fan-out），再按同一分数协议归并候选，才谈全局top-k；多路召回并集不等于这个分片协议。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 可跳过：两分片归并与更新清单</h2>
+  <p>手设统一为“分数越大越好”，严格同分时小ID在前，物品ID全局唯一。分片A返回 ID10:0.90、ID12:0.60；分片B返回 ID11:0.95、ID13:0.70。合并后全局top-2是11、10。若各片在同一合法快照上都返回精确局部top-k，候选足以归并同一协议的全局top-k；局部ANN若漏掉11，后续排序无法把它补回。这是手设候选，不是索引库实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>分数能否比较：</strong>统一metric方向、归一化、模型/特征与过滤语义；独立训练的强压缩索引可能使近似距离难比较，需统一训练或回到一致表示重打分。并列、缺候选、重复ID也要定义。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>分片与副本不同：</strong>分片拆分物品集合；副本保存同一分片，用于可用性或读扩展。说明每片由哪个版本的副本响应；缺片/超时应标记partial，不能冒称全库足量结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>新增、删除与切换：</strong>更新要带模型/索引代际与稳定业务ID；删除或墓碑应在合法库及所有相关副本生效，不能只删一个列表。索引的删除能力与ID重排取决于具体实现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>整版发布：</strong>先构建并校验所有分片、向量/码本和ID映射，待路由与副本就绪后按一致版本协议切换；记录失败/回滚与读取快照。不能把混合版本结果默认为同一个语义空间，也不能把Python归并当分布式原子发布。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>已有本节exact与Recall@K协议继续复用；更新的模型兼容性见 10-4 第 1 节。上述核对项不代表已经实测多节点切换。官方依据：Faiss多机器训练/IndexShards及距离比较限制、各类索引操作。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>固定数据与指标，画出检索质量随搜索成本变化的曲线。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>10-4 讲工业落地的四个真实问题：更新、过滤、内存和多路合并。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. ANN Recall@K 的参照与分母是什么？−1、过滤和同分边界怎么处理？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 参照为同一查询、metric、预处理和合法库上的 exact top-k；本协议 k 不超过合法库大小，分母固定 k。−1 不算命中；非法形状/ID/空查询拒绝。严格同分按 ID 排序，另一种同距结果可能算 miss，因此必须标明协议。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-2</span>
+          <span class="chapter-card-title">动手：Faiss 与 hnswlib 两个索引例子；向量数据库</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-4</span>
+          <span class="chapter-card-title">工业落地的四个真实问题；向量检索不只用于召回</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

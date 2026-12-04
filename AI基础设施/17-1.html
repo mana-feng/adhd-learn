@@ -1,0 +1,1247 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>17-1 · 静态批处理浪费在哪？连续批处理与 Prefill 的干扰 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="17-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">17-1 · 静态批处理浪费在哪？连续批处理与 Prefill 的干扰</span>
+  <span class="prevnext"><a href="17-连续批处理与PagedAttention.html" aria-label="上一页">←</a>
+  <a href="17-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 17-1</p>
+  <h1 id="page-title">17-1 · 静态批处理浪费在哪？连续批处理与 Prefill 的干扰</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>静态批要等整批最长的请求生成完，短请求空出的槽位只能闲着。连续批按迭代换成员，空位在容量和预算允许时立刻让新请求补上：两槽示例里静态批 6 轮、有效槽位 58.3%，连续批 4 轮、87.5%，C 不必再等 3 轮。长输入的 Prefill 插进 Decode 批次，会拖慢正在生成的请求。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>在两槽示例里数出静态批和连续批各用几轮、C 各等几轮；说出 87.5% 的有效槽位比例为什么不能当成 GPU 利用率；说出 Prefill 插进 Decode 批次的问题和三种解法。</p>
+  <p class="prereq"><strong>先修：</strong>15 章（批处理提吞吐、Prefill 与 Decode 性质不同）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 问题一：静态批处理在浪费什么</a><a href="#s2">2. 连续批处理：空出的槽位立刻补上</a><a href="#s3">3. Prefill 和 Decode 混在一起的麻烦</a><a href="#s4">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把有效槽位比例当成 GPU 利用率。它数的是调度槽位，每轮的真实成本还随长度、Prefill 和显存读写变化（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 问题一：静态批处理在浪费什么</h2>
+  <p>一条聊天请求结束了，另一条还在生成，新来的请求却进不了这批。就算有了空位，新请求也要有地方放 KV。第 15 章拆过推理的两个阶段，第 16 章解释了为何要缓存旧 token 的 K 和 V。本章接着回答两个问题：下一轮该让谁上，以及它的缓存应该放在哪儿。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig" data-fig="continuous_batching" id="mg-ai-infra-17-figure-1"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 752 410" role="img" aria-label="静态批处理与连续批处理的对比" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1"><defs><marker id="a9__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-orange-ink,#944618)" /></marker><marker id="a9l__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-blue-ink,#1e4b7a)" /></marker><marker id="a9g__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-green-ink,#175c48)" /></marker></defs><path aria-hidden="true" d="M2 3 Q355.2 -2 738 3 L737 395 Q407 400 2 395 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text class="dia-t" x="96" y="104" font-size="12" text-anchor="end" fill="var(--wb-ink,#344453)" font-weight="700">静态批处理</text><rect x="110" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="136" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="162" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="188" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="214" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="240" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="266" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="292" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="318" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="344" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="370" y="84" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="396" y="84" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="110" y="108" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="136" y="108" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="162" y="108" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="188" y="108" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="214" y="108" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="240" y="108" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="266" y="108" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="292" y="108" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="318" y="108" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="344" y="108" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="370" y="108" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="396" y="108" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="110" y="132" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="136" y="132" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="162" y="132" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="188" y="132" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="214" y="132" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="240" y="132" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="266" y="132" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="292" y="132" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="318" y="132" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="344" y="132" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="370" y="132" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="396" y="132" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="110" y="156" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="136" y="156" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="162" y="156" width="23" height="20" rx="3" fill="var(--wb-blue-ink,#1e4b7a)" opacity=".62" /><rect x="188" y="156" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="214" y="156" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="240" y="156" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="266" y="156" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="292" y="156" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="318" y="156" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="344" y="156" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="370" y="156" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="396" y="156" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><text class="dia-t" x="436" y="108" font-size="11" text-anchor="start" fill="var(--wb-pink-ink,#8f2d56)" font-weight="600">短请求完工后，槽位不能补人</text><text class="dia-t" x="436" y="126" font-size="11" text-anchor="start" fill="var(--wb-sub,#586878)" font-weight="normal">灰格 = 无有效输出的槽位</text><text class="dia-t" x="96" y="236" font-size="12" text-anchor="end" fill="var(--wb-ink,#344453)" font-weight="700">连续批处理</text><rect x="110" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="136" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="162" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="188" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="214" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="240" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="266" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="292" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="318" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="344" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="370" y="216" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="396" y="216" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="110" y="240" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="136" y="240" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="162" y="240" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="188" y="240" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="214" y="240" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="240" y="240" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="266" y="240" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="292" y="240" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="318" y="240" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="344" y="240" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="370" y="240" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="396" y="240" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="110" y="264" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="136" y="264" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="162" y="264" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="188" y="264" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="214" y="264" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="240" y="264" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="266" y="264" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="292" y="264" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="318" y="264" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="344" y="264" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="370" y="264" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="396" y="264" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="110" y="288" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="136" y="288" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="162" y="288" width="23" height="20" rx="3" fill="var(--wb-green-ink,#175c48)" opacity=".62" /><rect x="188" y="288" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="214" y="288" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="240" y="288" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="266" y="288" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="292" y="288" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="318" y="288" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="344" y="288" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="370" y="288" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="396" y="288" width="23" height="20" rx="3" fill="var(--wb-rule,#b8b3a6)" opacity=".28" /><rect x="214" y="240" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="240" y="240" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="266" y="240" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="292" y="240" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="318" y="240" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="344" y="240" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="370" y="240" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="396" y="240" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="188" y="288" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="214" y="288" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="240" y="288" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="266" y="288" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="292" y="288" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="292" y="264" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="318" y="264" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="344" y="264" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="370" y="264" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="396" y="264" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="318" y="288" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="344" y="288" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="370" y="288" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><rect x="396" y="288" width="23" height="20" rx="3" fill="var(--wb-orange-ink,#944618)" opacity=".6" /><text class="dia-t" x="436" y="240" font-size="11" text-anchor="start" fill="var(--wb-green-ink,#175c48)" font-weight="600">有预算时，新请求可以补位</text><text class="dia-t" x="436" y="258" font-size="11" text-anchor="start" fill="var(--wb-sub,#586878)" font-weight="normal">橙色 = 中途插进来的新请求</text><text class="dia-t" x="360" y="32" font-size="13.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">同样的 4 条槽位，比较有效输出</text><text class="dia-t" x="360" y="52" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">横轴是时间步，每一格是一次前向</text><text class="dia-t" x="360" y="340" font-size="12.5" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">⭐ 生成结束位置不固定，长短混跑时静态批更容易出现空槽</text><text class="dia-t" x="360" y="362" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">连续批处理按迭代重新组批，收益还取决于负载与每轮耗时</text></svg><figcaption>看左图的灰格和右图的橙格：短请求完工后，静态批的槽位不能接新请求；连续批可以在迭代边界补位。空槽表示没有有效输出，实际会不会做填充计算取决于实现。</figcaption></figure>
+
+
+
+
+
+
+
+<p>假设一张卡有两个调度槽位，每个槽位每轮最多为一个请求生成 1 个 token。长请求 A 需要 4 轮，短请求 B 只要 1 轮。第 1 轮结束时 B 已经完成，可以把结果交给用户；如果采用静态批处理（Static Batching），调度器要等 A 也完成，才能安排下一批。B 留下的空位在这期间接不了新请求。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>示意中的 4 轮和 1 轮是为了算账提前写好的结果。实际请求常在遇到结束标记或达到输出上限才停止，入队时通常不知道准确输出长度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 连续批处理：空出的槽位立刻补上</h2>
+  <p>如果下一轮能让新请求使用 B 的槽位，就可以一边继续 A，一边服务新请求。连续批处理（Continuous Batching）把组批的时机移到迭代边界。调度器更新完成状态与 KV 块引用，再按序列数、计算和可用 KV 空间等约束选择本轮要运行的请求。传统单 token 解码中，每个被选中的请求这一轮推进一步。Orca 论文 §3：迭代级调度</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>接着算 A 和 B。短请求 C 需要 2 轮，在第 2 轮前已具备解码条件。这个对照只统计 Decode，不计 Prefill，假定两种方案的每轮时长相同、KV 空间足够。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  <caption>两个槽位，每格列出这一轮产生有效输出的请求</caption>
+  <thead><tr><th scope="col">方案</th><th scope="col">第 1 轮</th><th scope="col">第 2 轮</th><th scope="col">第 3 轮</th><th scope="col">第 4 轮</th><th scope="col">第 5 轮</th><th scope="col">第 6 轮</th></tr></thead>
+  <tbody><tr><th scope="row">静态批</th><td>A、B</td><td>A、空</td><td>A、空</td><td>A、空</td><td>C、空</td><td>C、空</td></tr><tr><th scope="row">连续批</th><td>A、B</td><td>A、C</td><td>A、C</td><td>A、空</td><td>已完成</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 先数有效工作。A、B、C 一共输出 4＋1＋2＝7 个 token，两种方案完成的是同一份工作。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 再数可用槽位。静态批占用 6 轮，每轮 2 槽，有效槽位比例为 7÷(6×2)≈58.3%。连续批用 4 轮，有效槽位比例为 7÷(4×2)＝87.5%。这里数的是调度槽位。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 最后看 C 等多久。静态批到第 5 轮才让 C 解码，C 等了第 2、3、4 共 3 轮。连续批在第 2 轮就开始。这个等待从 C 可解码时算起，与从请求到达起算的首 token 延迟不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在上述等时假设下，每轮产出的有效 token 数从 7÷6 提到 7÷4，比例是 (7÷4)÷(7÷6)＝1.5。真实系统每轮成本会随请求长度、Prefill、显存读写和调度改变，槽位比例无法直接当成 GPU 利用率或提速比。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. Prefill 和 Decode 混在一起的麻烦</h2>
+  <p>结果对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>新请求进来要做 Prefill（算力密集、耗时长）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>而在跑的请求在做 Decode（一步很快）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果把一个 4000 token 的 Prefill 插进来，</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这一步会变得很慢 → 所有正在 decode 的请求都卡了一下</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>TPOT 出现毛刺</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>✅ 三种解法：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>① 分块 Prefill（chunked prefill）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把长 Prefill 切成小块，分散到多个迭代里</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>② Prefill/Decode 分离（P/D disaggregation）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用不同的 GPU 池分别做 Prefill 和 Decode</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>③ 限制每步的 Prefill token 预算</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>首 token 延迟（Time to First Token，TTFT）从请求到达到第一个输出 token，包含排队与 Prefill 等环节。每输出 token 耗时（Time per Output Token，TPOT）这里指首 token 之后的平均生成间隔。一轮长 Prefill 与 Decode 同跑时，会先拉长当轮的 token 间隔；频繁发生时也会推高 TPOT。把 Prefill 分成小块能限制一轮内的工作量；分到不同 GPU 池则把两阶段的干扰换成传输和独立排队的开销。DistServe 论文</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>先看调度。连续批按迭代换成员，空位可以在容量和预算允许时被新请求填上。真实收益要同时看吞吐、排队与尾延迟。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 15 章 批处理提吞吐｜这里的位置：本章是怎么在动态请求下做到</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong><a href="17-3.html">17-3 · 用块表管理 KV</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 静态批处理浪费在哪？根源是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 两槽示例中，静态批和连续批各用几轮？C 各等几轮？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 为什么 87.5% 的有效槽位比例不能当成 GPU 利用率？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. Prefill 插进 Decode 批次里会造成什么问题？三种解法是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 已完成的请求留下不能补位的槽位，新来的请求要等这一批结束。长短请求的结束轮次不同，短请求完工后不必等整批才返回。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 静态批用 6 轮，C 等 3 轮；连续批用 4 轮，C 等 0 轮。结论只适用于上面的到达时刻和容量假设。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 87.5% 是 7 个有效输出槽位除以 8 个可用槽位。每个槽位耗费的时间与硬件资源会随 Prefill、上下文长度等变化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 同轮 Decode 的 token 间隔可能拉长。分块 Prefill、限制每轮 Prefill 预算和 P/D 分离可以减少干扰，代价不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="17-连续批处理与PagedAttention.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">17</span>
+          <span class="chapter-card-title">连续批处理与 PagedAttention</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="17-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">17-3</span>
+          <span class="chapter-card-title">PagedAttention：用块表把逻辑位置映射到物理块</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

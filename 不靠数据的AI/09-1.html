@@ -1,0 +1,1110 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-1 · 从搜索到运动规划：断层在哪里；占据栅格 · 不靠数据的AI</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="不靠数据的AI" data-progress-key="gofai-progress" data-progress-file="09-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-1 · 从搜索到运动规划：断层在哪里；占据栅格</span>
+  <span class="prevnext"><a href="09-运动规划.html" aria-label="上一页">←</a>
+  <a href="09-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">不靠数据的AI · 09-1</p>
+  <h1 id="page-title">09-1 · 从搜索到运动规划：断层在哪里；占据栅格</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>机器人不能只知道「往目标走」，还要知道自己的身体过不过得去：地图上的路线存在，不代表有宽度、有惯性的小车一定能沿着它走。和前面的城市、棋盘搜索相比，位置和控制量可能连续，还多了尺寸、朝向和速度。占据栅格把地面切回小方格，概率版为每格维护「这里有障碍」的概率，搜索前再按阈值分类，并先按机器人尺寸把障碍膨胀。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出机器人运动规划比城市、棋盘搜索多了哪些状态和检查；说出概率占据栅格为什么保留概率，用于搜索时怎样分类；说出把格子连成图之前为什么要先处理机器人的身体。</p>
+  <p class="prereq"><strong>先修：</strong>08 启发式怎么设计；强化学习基础 02（MDP）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 机器人不能只知道「往目标走」</a><a href="#s2">2. 断层在哪里</a><a href="#s3">3. 别把「看见多少」与「使用什么算法」绑死</a><a href="#s4">4. 占据栅格：把连续空间切回格子</a><a href="#s5">5. 先处理身体，再把格子连成图</a><a href="#s6">回顾与衔接</a><a href="#_12">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把机器人当成一个点去搜格子。不先按尺寸膨胀障碍，搜出的路线可能根本挤不过去（第 5 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 机器人不能只知道「往目标走」</h2>
+  <p class="xm-labeled-paragraph"><strong>机器人不能只知道“往目标走”：</strong>还要知道自己的身体过不过得去，以及走到那里要花多长时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>这一章把三件事分开：</strong>用地图规划路线，用局部信息调整动作，再给路线安排速度和时间。它们可以配合，不是只能三选一。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>先记住一个边界：</strong>地图上的路线存在，不代表有宽度、有惯性的小车一定能沿着它走。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 断层在哪里</h2>
+  <p>第 8 章已经教过怎样为搜索设计启发式。现在不是把那些方法丢掉，而是先给它们准备一个合适的机器人模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">前面常用的搜索例子</th><th scope="col">机器人问题多了什么</th></tr></thead>
+  <tbody><tr><th scope="row">城市、棋盘等可列出的状态</th><td>位置 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mi>x</mi><mo separator="true">,</mo><mi>y</mi><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(x,y)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord mathnormal">x</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="mclose">)</span></span></span></span> 连续变化，还可能需要朝向、速度</td></tr><tr><th scope="row">有限几个后继</th><td>行驶方向、距离或控制量可以连续取值</td></tr><tr><th scope="row">已给出的边和边代价</th><td>要判断动作是否可行，再计算距离、时间或能量</td></tr><tr><th scope="row">已知的地图</th><td>可能只有局部观测，还存在误差和未探索区域</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>连续状态不是说“不能搜索”。它意味着我们需要选择一种有限表示，或者使用不展开搜索树的局部控制方法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 别把「看见多少」与「使用什么算法」绑死</h2>
+  <p>局部观测是当前只知道身边一部分环境；已知全局地图是已有整个规划区域的表示。地图已知也不等于没有误差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">当前条件</th><th scope="col">可以做什么</th><th scope="col">还要留心什么</th></tr></thead>
+  <tbody><tr><th scope="row">小车只看到身边的障碍</th><td>更新局部栅格，做势场或 VFH 避障</td><td>没看到的地方不能默认安全；可能需要探索、重规划</td></tr><tr><th scope="row">已有场地地图</th><td>在栅格或几何路线图上搜索</td><td>机器人尺寸、定位误差、地图变化</td></tr><tr><th scope="row">已选出一条路线</th><td>为路线安排速度与时间</td><td>转弯、加速、刹车和碰撞约束</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>扫地机、户外小车常需要边走边更新地图。场馆或 RoboCup 小型组可以借助外部摄像头获得位置，但相机也可能有遮挡；车载传感器同样可以逐渐建立全局地图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>所以不能用“车载传感器”直接定义部分可观测，也不能用“头顶有相机”保证完全可观测。参数样条更不是一种感知方式，它负责描述后面的运动轨迹。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 占据栅格：把连续空间切回格子</h2>
+  <p>把地面切成小方格，再判断机器人能在哪些格子之间移动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>概率占据栅格为每个格子维护“这里有障碍”的概率估计。比如 0.9 表示当前模型认为这里很可能被占据，不是说它有 90% 的面积被障碍填满。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么保留概率？传感器会出错：超声波可能被斜面反射到别处，玻璃也可能使某些激光测量不可靠。概率模型可以融合多次观测；但重复观测仍有相关误差，并非次数多就必然正确。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用于搜索时，通常还要把格子分成可通行、障碍或未知。概率地图与二值搜索地图是两个处理阶段；并不是任何叫“栅格”的数据结构都必须存概率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 先处理身体，再把格子连成图</h2>
+  <p>如果机器人是半径 10 cm 的圆盘，中心离墙 5 cm 仍会碰撞。不能只检查中心所在格是不是空的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>一个直观办法是：</strong>先把障碍向外扩张机器人半径，再把机器人中心当成一个点规划。这就是配置空间的一个简单例子；非圆形机器人转身时，朝向也可能要放进状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>随后才是建图：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 决定占据阈值、未知格怎么处理，以及需要多少额外安全余量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 把允许停留的格子当作节点。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 只连接整段运动都合法的邻居。斜着走时，也要检查是否穿过墙角。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 给每条边规定代价，再选择与代价一致的启发式。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这一步是在模型中检查“过不过得去”。它不能消除真实感知误差，执行时仍需要监测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">回顾与衔接</h2>
+  <p>先给机器人留出身体空间，再谈格子或几何图上的路线。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>强化学习基础 02 · MDP｜为什么：对照状态、动作与动力学模型；已知模型和未知模型都可能用 MDP 建模，未知不等于 MDP 的定义</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>若观测不足以确定当前状态，还要考虑如何表示不确定性。不要一边用局部传感器，一边默默假设完整状态永远已知。MDP 的马尔可夫条件关注给定当前状态与动作后，历史是否还带来额外的转移信息，不是“是否已经知道动力学”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-2 讲 A* 的距离估计怎样配走法、分辨率的两难，以及势场法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_12">✅ 检查点</h2>
+  <p>1. 前面城市或棋盘搜索的例子，与机器人的运动规划相比，状态、动作和可行性多了什么问题？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 概率占据栅格为什么保留“有障碍的概率”？这是否表示用于搜索的格子不能再分成可通行与障碍？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 位置和控制量可能连续，还需要机器人尺寸、朝向、速度等状态。规划前要决定有限表示或控制模型，检查整段动作是否碰撞，并给出时间、距离或能量代价。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 概率用于表达和融合有误差的观测；用于搜索时仍可按阈值等规则分成可通行、障碍、未知。这两个阶段不矛盾，重复观测也不自动消除系统误差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-运动规划.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09</span>
+          <span class="chapter-card-title">运动规划</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-2</span>
+          <span class="chapter-card-title">A* 的估计配走法、分辨率的两难；势场法</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

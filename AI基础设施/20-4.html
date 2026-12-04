@@ -1,0 +1,1867 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>20-4 · 压测、部署架构与成本 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="20-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">20-4 · 压测、部署架构与成本</span>
+  <span class="prevnext"><a href="20-3.html" aria-label="上一页">←</a>
+  <a href="20-5.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 20-4</p>
+  <h1 id="page-title">20-4 · 压测、部署架构与成本</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>压测要复现真实流量的长度分布和到达模式，画出延迟-吞吐曲线，再按 SLO 读出容量；用固定长度的输入输出压测会误导容量规划。路由优先考虑前缀感知，把可复用的前缀送到同一实例；扩容要数已经就绪的副本，算成本时按峰值算容量、按平均算成本，利用率不能忽略。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出压测最常见的错误和它为什么误导；用延迟-吞吐曲线做容量规划；从四种路由策略里选一种并说明理由；解释 desired=3、ready=2 时为什么不能按 3 个副本算容量；说出成本公式里利用率为什么重要。</p>
+  <p class="prereq"><strong>先修：</strong>20-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 压测：画出你的延迟-吞吐曲线</a><a href="#infra-serving-replay">实作：用一次重放算出达标吞吐</a><a href="#s2">2. 部署架构</a><a href="#s3">3. 算清成本</a><a href="#s4">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>用固定长度的请求压测。真实流量的输入、输出长度和到达间隔都会变化，固定长度测出的容量不能用（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 压测：画出你的延迟-吞吐曲线</h2>
+  <p>结果对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>教学示意：</strong>用同一请求分布与配置下的延迟/吞吐曲线作为容量依据之一：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>并发数 → 吞吐(tok/s) TPOT P95 是否满足 SLO</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1 140 7ms ✅</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8 1000 12ms ✅</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>32 3500 28ms ✅</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>64 5200 45ms ✅ 仅在本示例所设 TPOT 目标内</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>128 6800 95ms ❌ 超了</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>256 7500 210ms ❌</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本示例候选并发上限为 64；还需检查 TTFT、错误与资源余量</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ceil(峰值并发 / 本示例容量) 仅作静态起点；弹性还要看就绪、排队与启动时间</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实际压测还应记录固定的模型、精度与质量要求、输入/输出长度、到达模式和测试时长。固定并发测的是同时挂着多少请求；按到达率发请求才看得出指定流量下如何积压。两种测试都要报成功、超时、拒绝和取消；吞吐上涨但达标吞吐下降时，不能把吞吐峰值当可用容量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>可以用同一份请求列表和到达时刻复测两个版本。客户端记录每条请求的首个内容、结束和失败状态，服务端用请求 ID 关联排队与执行阶段。客户端先按业务口径算达标率，再对照<a href="https://docs.vllm.ai/en/latest/design/metrics/" target="_blank" rel="noopener">vLLM 指标文档</a>检查服务端耗时覆盖的是哪一段。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下列是历史命令结构示例。运行前用已安装版本的帮助核对数据集、到达率和输出选项，再对照 <a href="https://docs.vllm.ai/en/latest/cli/bench/serve/" target="_blank" rel="noopener">vLLM 在线压测参考</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="bash"><pre><code><span class="c1"># vLLM 自带的压测工具</span>
+<span class="nf">python</span><span class="s2"> -m</span><span class="s2"> vllm.entrypoints.openai.api_server</span><span class="s2"> --model</span><span> &#x3C;</span><span class="s2">mode</span><span>l> &#x26;</span>
+
+<span class="nf">python</span><span class="s2"> benchmarks/benchmark_serving.py</span><span> \</span>
+<span class="s2">  --model</span><span> &#x3C;</span><span class="s2">mode</span><span>l> \</span>
+<span class="s2">  --dataset-name</span><span class="s2"> sharegpt</span><span> \</span>
+<span class="s2">  --request-rate</span><span class="mi"> 10</span><span> \</span>
+<span class="s2">  --num-prompts</span><span class="mi"> 1000</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>压测最常见的错误：</strong>用固定长度的输入输出。真实流量的长度分布方差极大（第 17 章），固定长度适合做对照，却可能错估连续批处理的收益和尾延迟。容量测试要重放接近目标业务的长度、到达间隔和突发比例；可用经过脱敏的线上记录，或用公开数据验证分布是否相近。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="infra-serving-replay">实作：用一次重放算出达标吞吐</h2>
+  <p>两个版本重放同样的 5 个请求，发送时刻在 0、80、160、240、320 ms。先冻结输入和输出长度、发送时刻、合规规则与模型版本；用 1 秒到达窗口，允许已发出的请求等到 1,200 ms 再统一结算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>先定判分。</strong> 首 token 必须在 500 ms 内到达，且请求在结算前成功完成。过载拒绝、超时和到结算仍未完成的请求都保留在合规到达数里。这里的达标吞吐按到达窗口归属，等候结算的 200 ms 不增加到达分母。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>同一批请求，两种结果</caption>
+  <thead><tr><th scope="col">请求</th><th scope="col">A 的首 token 和终态</th><th scope="col">B 的首 token 和终态</th></tr></thead>
+  <tbody><tr><th scope="row">1</th><td>80 ms，完成</td><td>120 ms，完成</td></tr><tr><th scope="row">2</th><td>100 ms，完成</td><td>250 ms，完成</td></tr><tr><th scope="row">3</th><td>140 ms，完成</td><td>510 ms，完成</td></tr><tr><th scope="row">4</th><td>过载拒绝</td><td>520 ms，完成</td></tr><tr><th scope="row">5</th><td>220 ms，后来超时</td><td>过载拒绝</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面用 Python 3.10 或更新版本复算这份教学记录。每个结果存首 token 延迟和相对发出时刻的完成耗时，未成功结束用 <code>None</code> 表示。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span>arrivals = [</span><span class="mi">0</span><span>, </span><span class="mi">80</span><span>, </span><span class="mi">160</span><span>, </span><span class="mi">240</span><span>, </span><span class="mi">320</span><span>]</span>
+<span>reports = {</span>
+<span class="s2">    "A"</span><span>: [(</span><span class="mi">80</span><span>, </span><span class="mi">420</span><span>), (</span><span class="mi">100</span><span>, </span><span class="mi">610</span><span>), (</span><span class="mi">140</span><span>, </span><span class="mi">650</span><span>), (</span><span class="k">None</span><span>, </span><span class="k">None</span><span>), (</span><span class="mi">220</span><span>, </span><span class="k">None</span><span>)],</span>
+<span class="s2">    "B"</span><span>: [(</span><span class="mi">120</span><span>, </span><span class="mi">460</span><span>), (</span><span class="mi">250</span><span>, </span><span class="mi">690</span><span>), (</span><span class="mi">510</span><span>, </span><span class="mi">880</span><span>), (</span><span class="mi">520</span><span>, </span><span class="mi">920</span><span>), (</span><span class="k">None</span><span>, </span><span class="k">None</span><span>)],</span>
+<span>}</span>
+<span>arrival_window_ms, deadline_ms = </span><span class="mi">1000</span><span>, </span><span class="mi">1200</span>
+<span class="k">for</span><span> label, results </span><span class="k">in</span><span> reports.items():</span>
+<span>    eligible = completed = good = </span><span class="mi">0</span>
+<span class="k">    for</span><span> sent_ms, (first_ms, end_ms) </span><span class="k">in</span><span class="nb"> zip</span><span>(arrivals, results, strict=</span><span class="k">True</span><span>):</span>
+<span class="k">        if</span><span class="k"> not</span><span class="mi"> 0</span><span> &#x3C;= sent_ms &#x3C; arrival_window_ms:</span>
+<span class="k">            continue</span>
+<span>        eligible += </span><span class="mi">1</span>
+<span>        finished = end_ms </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span class="k"> and</span><span> sent_ms + end_ms &#x3C;= deadline_ms</span>
+<span>        completed += finished</span>
+<span>        good += finished </span><span class="k">and</span><span> first_ms </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span class="k"> and</span><span> first_ms &#x3C;= </span><span class="mi">500</span>
+<span>    window_s = arrival_window_ms / </span><span class="mi">1000</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{label}</span><span class="s2">: completed=</span><span>{completed}</span><span class="s2">, good=</span><span>{good}</span><span class="s2">/</span><span>{eligible}</span><span class="s2">, "</span>
+<span class="k">          f</span><span class="s2">"goodput=</span><span>{good / window_s</span><span class="k">:.1f</span><span>}</span><span class="s2">/s"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">A: completed=3, good=3/5, goodput=3.0/s
+B: completed=4, good=2/5, goodput=2.0/s</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>解读结果。</strong> B 完成了更多请求，但多出来的完成数集中在首 token 超时的区间。下一步先查排队与 Prefill 时间，再考虑调整并发。要测稳定容量，重放窗口需要足够长，并用多个请求速率重复；上面的一秒只够验证判分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>接到真实工具。</strong> 检查所用版本的负载生成方式和客户端并发上限。若客户端排不过来，要区分计划发送和实际发送；若工具只报成功请求的延迟，就用应用日志补齐拒绝、超时与未完成记录。<a href="https://docs.vllm.ai/en/latest/cli/bench/serve/" target="_blank" rel="noopener">vLLM 在线压测命令</a> · <a href="https://sre.google/workbook/implementing-slos/" target="_blank" rel="noopener">Google SRE 的请求型目标</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 部署架构</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig" id="mg-ai-infra-20-figure-1">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 732 332" role="img" aria-label="部署架构：请求先进负载均衡，再分发到三个各自 TP=2 的推理实例" class="wb-svg" data-wb-styled="1" style="--wb-max-w:700px" data-wb-wide="1">
+<path aria-hidden="true" d="M2 3 Q345.6 -2 718 3 L717 317 Q396 322 2 317 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text class="dia-t" x="350" y="24" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">部署架构：一层负载均衡 + 多个模型实例</text>
+<text class="dia-t" x="40" y="81" font-size="12.5" text-anchor="start" fill="var(--wb-ink,#344453)" font-weight="600">请求</text>
+<line x1="86" y1="76" x2="242" y2="76" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" />
+<polygon points="250,76 242,71.5 242,80.5" fill="var(--wb-orange-ink,#944618)" />
+<rect x="250" y="52" width="200" height="48" rx="9" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" />
+<text class="dia-t" x="350" y="82" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">负载均衡</text>
+<line x1="350" y1="100" x2="350" y2="140" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" />
+<text class="dia-t" x="366" y="128" font-size="11.5" text-anchor="start" fill="var(--wb-orange-ink,#944618)" font-weight="600">⭐ 路由策略很重要</text>
+<line x1="140" y1="140" x2="560" y2="140" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" />
+<line x1="140" y1="140" x2="140" y2="190" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" />
+<polygon points="140,198 135.5,190 144.5,190" fill="var(--wb-orange-ink,#944618)" />
+<line x1="350" y1="140" x2="350" y2="190" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" />
+<polygon points="350,198 345.5,190 354.5,190" fill="var(--wb-orange-ink,#944618)" />
+<line x1="560" y1="140" x2="560" y2="190" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" />
+<polygon points="560,198 555.5,190 564.5,190" fill="var(--wb-orange-ink,#944618)" />
+<rect x="65" y="198" width="150" height="64" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<text class="dia-t" x="140" y="223" font-size="12.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">实例 1</text>
+<text class="dia-t" x="140" y="245" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">TP=2</text>
+<rect x="275" y="198" width="150" height="64" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<text class="dia-t" x="350" y="223" font-size="12.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">实例 2</text>
+<text class="dia-t" x="350" y="245" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">TP=2</text>
+<rect x="485" y="198" width="150" height="64" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<text class="dia-t" x="560" y="223" font-size="12.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">实例 3</text>
+<text class="dia-t" x="560" y="245" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">TP=2</text>
+<text class="dia-t" x="350" y="288" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">每个实例内部自己做张量并行，实例之间彼此独立</text>
+</svg>
+
+<figcaption>请求先进负载均衡，再被分发到若干个各自 TP=2 的推理实例上 —— 分发怎么分，比实例本身跑多快还要影响吞吐。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>选读：</strong>Redis 租约怎样给路由器提供成员（见 20-选读 第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>路由策略的选择（比想象中重要）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">策略</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">轮询</th><td>实现简单，可作基线；请求成本相近、到达较均匀时较合适，但不看实例当前积压</td></tr><tr><th scope="row">最少请求数</th><td>按未完成请求数分配，适合请求成本相近的情况；A 只有 1 个长请求、B 有 2 个短请求时，A 未必更空闲</td></tr><tr><th scope="row">最少待处理 token</th><td>用排队及执行中请求的剩余 token 估计工作量，能反映长度差异；输出长度未知，Prefill/Decode 每 token 成本也不同，估计仍需校准</td></tr><tr><th scope="row">前缀感知路由</th><td>尽量把可复用前缀送到同一实例，增加缓存复用机会；还要看缓存容量与实例负载，热门前缀的黏性可能造成倾斜</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>多租户各有长系统提示词时，黏性路由可能提高复用，也可能把热点挤到少数实例。不能只看命中率：在相同模型、提示分布、到达负载与副本资源下，对照待处理工作量、排队延迟和 SLO，再权衡复用与负载均衡；不能因命中更多就断言整体更快。这里没有执行路由压测，不给通用收益率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实例数够不够，先数就绪的：扩容目标不等于已经可服务；新副本完成准备/加载、预热和就绪检查后才放流量。缩容先停止接新请求、排空再回收。把这些状态与排队、尾延迟和错误一起看，就能衔接上面的部署图；完整闭环可选读。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>把监控、扩缩与就绪串起来（见 20-选读 第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 算清成本</h2>
+  <p>算一算</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每百万 token 成本 = GPU 小时单价 ÷ (吞吐 tok/s × 3600) × 1e6</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>例：</strong>A100 按 $2/小时，实测吞吐 5000 tok/s</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>→ 2 / (5000 × 3600) × 1e6 = $0.11 / 百万 token</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">def</span><span class="nf"> cost_per_million</span><span>(gpu_hourly, tokens_per_sec, n_gpus=</span><span class="mi">1</span><span>, utilization=</span><span class="mi">0.6</span><span>):</span>
+<span class="s2">    """utilization: 平均负载率——⭐ 这个数字最容易被忽略"""</span>
+<span>    effective = tokens_per_sec * utilization</span>
+<span class="k">    return</span><span> gpu_hourly * n_gpus / (effective * </span><span class="mi">3600</span><span>) * </span><span class="mi">1e6</span>
+
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"$</span><span>{cost_per_million(</span><span class="mi">2.0</span><span>, </span><span class="mi">5000</span><span>)</span><span class="k">:.3f</span><span>}</span><span class="s2"> / 百万 token"</span><span>)   </span><span class="c1"># $0.185</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>注意 utilization 那一项：</strong>大部分服务的平均负载只有峰值的 30-60%（夜间几乎没流量）。按峰值算容量、按平均算成本 —— 这两个数不能混。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>降成本的三个方向：</strong>① 提高吞吐（前面的优化章节） ② 提高利用率（把离线批量任务填到低峰期）③ 用更便宜的卡（量化后可能装得下）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p><strong>扩缩闭环只记三步：</strong>观测负载与用户目标→新副本就绪后放流→旧副本排空后回收。desired 不等于 ready；SLI、SLO、SLA 不混用。2/3 副本与 64 并发都是示意，没有替代实际压测或服务验收。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>前缀感知路由可能提高命中率，也可能加剧负载不均。在目标流量中同时测命中、各副本排队和达标率。算成本别忘了利用率：按峰值算容量、按平均算成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 18 章 量化｜这里的位置：</strong>降成本的主要手段</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 23 章｜这里的位置：</strong>更系统的成本优化</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《模型上线之后》18 成本与容量 容量规划｜这里的位置：本章的成本公式只算 GPU；峰值容量、排队雪崩、&quot;不做也是一个选项&quot;在那边</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>20-5 讲生产必备的五件事、该监控什么和上线检查清单。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 压测最常见的错误是什么？为什么它会误导你？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 延迟-吞吐曲线怎么用来做容量规划？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 四种路由策略里，哪个最容易被忽略但收益大？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 成本公式里 utilization 为什么重要？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. SLI/SLO/SLA 怎样区分？desired=3、ready=2 时为何不能按 3 个副本承诺容量？缩容先做什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 把固定长度对照当成线上容量测试。真实流量的输入/输出长度和到达间隔会变化，容量测试要重现这些分布，才能比较排队、尾延迟和达标吞吐。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 在固定模型/硬件/配置和请求长度分布下，延迟-吞吐曲线支持一个容量候选；64 只是示例，还需核对其他目标和余量。ceil(峰值并发/候选容量) 只是静态起点，扩缩要另看排队、就绪副本与冷启动时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 前缀感知路由——把可复用前缀尽量送到同一实例，增加复用机会；也要防止黏性热点造成负载倾斜，按同负载的排队延迟与 SLO 验证，不预设命中率或提速幅度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 因为大部分服务的平均负载只有峰值的 30-60%（夜间几乎没流量）。按峰值算容量、按平均算成本，两个数不能混。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. SLI 是带口径/窗口的观测，SLO 是目标，SLA 是服务约定及后果。desired 是目标而非已可服务的副本；新副本加载/预热/就绪后才放流量。缩容先摘除新请求并按超时/取消策略排空与清理，再回收。模型副本和副本内 TP 度数也不是同一个扩容维度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="20-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">20-3</span>
+          <span class="chapter-card-title">先定 SLO，再谈优化：TTFT、TPOT 与达标率</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="20-5.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">20-5</span>
+          <span class="chapter-card-title">生产必备的五件事、该监控什么与上线检查</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

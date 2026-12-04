@@ -1,0 +1,1497 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>11-1 · 什么时候必须异步？后台任务的三档做法 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="11-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">11-1 · 什么时候必须异步？后台任务的三档做法</span>
+  <span class="prevnext"><a href="11-长任务与队列.html" aria-label="上一页">←</a>
+  <a href="11-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 11-1</p>
+  <h1 id="page-title">11-1 · 什么时候必须异步？后台任务的三档做法</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>一个请求可能超过网关的硬超时（几十秒量级）、要批量处理、要入库加 embedding 或要定时跑，就不该在请求里做完。扔到后台有三档：进程内后台任务、数据库当队列、专用队列；数据库当队列覆盖中小规模的大多数场景，别直接跳到第三档。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>给出三条必须异步的判断信号；说出 BackgroundTasks 的三个限制；写出一条用 FOR UPDATE SKIP LOCKED 原子认领任务的语句，并说出 run_after 这一列干什么用。</p>
+  <p class="prereq"><strong>先修：</strong>06 关系数据库（事务与锁）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 什么时候必须异步</a><a href="#s2">2. 三档做法</a><a href="#s3">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>先 SELECT 一个 queued 的任务、再 UPDATE 成 running。两条语句之间有一道缝，两个 worker 会认领同一行，锁必须写进子查询（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 什么时候必须异步</h2>
+  <p>只要一个请求可能超过几十秒，它就不该在请求里做完；但「扔到后台」有三档做法，绝大多数人直接跳到了最重的那一档。把任务交给后台后，还要能追查它的状态、处理重复投递，并让失败有明确的出口。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>别凭感觉。满足任意一条，就不要在请求里做完：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">信号</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">可能超过 30 秒</th><td>很多网关的默认超时就在这个量级（查你那层网关的配置）。超时后用户看到 504，后端还在跑，钱照花，结果没人收</td></tr><tr><th scope="row">批量处理</th><td>「把这 800 篇文档都总结一遍」，用户不可能挂着页面等</td></tr><tr><th scope="row">入库 + embedding</th><td>一个 PDF 切成几百块、每块调一次 embedding，天然是分钟级</td></tr><tr><th scope="row">定时任务</th><td>凌晨重建索引、跑重训练流水线 —— 压根没有「请求」这个东西</td></tr><tr><th scope="row">要重试的活</th><td>请求活不过重试。第三方挂了要 10 分钟后再试，只有后台能做</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>单次对话生成不属于这一类。它慢，但用户就坐在那儿等，流式已经解决了体感问题 —— 别拿队列去套。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 三档做法</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">档</th><th scope="col">是什么</th><th scope="col">适用边界</th><th scope="col">该升级的信号</th></tr></thead>
+  <tbody><tr><th scope="row">① BackgroundTasks</th><td>响应发出去后，在同一进程里接着干</td><td>几秒到几十秒、丢了也无所谓的活：发通知、写日志、清临时文件</td><td>出现「丢了用户会投诉」的活，或需要重试 / 看进度</td></tr><tr><th scope="row">② 数据库当队列</th><td>一张 jobs 表 + 一条原子认领语句</td><td>中小规模几乎全覆盖：分钟级任务、每分钟几十到几百个 job、少数几个 worker</td><td>积压到轮询压力明显 / 要扇出到几十个 worker / 要复杂的优先级调度</td></tr><tr><th scope="row">③ 专用队列</th><td>Redis / RabbitMQ + worker 进程</td><td>高吞吐、多任务类型、要现成的路由和监控面板</td><td>——</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 ② 档被严重低估：</strong>你已经有一个数据库了，把队列也放进去 —— 少一个中间件、少一套部署、少一处会不一致的状态。而且任务状态能和业务数据在同一个事务里改，这一点 Redis 队列给不了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="1-backgroundtasks">① BackgroundTasks</h3>
+  <p><strong>形状是：</strong>先把 job 记下来、立刻返回一个 id，真正的活挂在响应之后跑。FastAPI 里这东西叫 BackgroundTasks。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> uuid, time</span>
+<span class="k">from</span><span> fastapi </span><span class="k">import</span><span> FastAPI, BackgroundTasks</span>
+<span class="k">from</span><span> fastapi.testclient </span><span class="k">import</span><span> TestClient</span>
+
+<span>app = FastAPI()</span>
+<span>JOBS = {}   </span><span class="c1"># ⚠️ 状态只在进程内存里：进程一重启，任务和进度一起蒸发</span>
+
+
+<span class="k">def</span><span class="nf"> slow_work</span><span>(jid, text):</span>
+<span class="k">    for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1</span><span>, </span><span class="mi">5</span><span>):</span>
+<span>        time.sleep(</span><span class="mi">0.02</span><span>)</span>
+<span>        JOBS[jid].update(status=</span><span class="s2">"running"</span><span>, progress=i * </span><span class="mi">25</span><span>)  </span><span class="c1"># ⭐ 进度写在前端查得到的地方</span>
+<span>    JOBS[jid].update(status=</span><span class="s2">"done"</span><span>, result=text.upper())</span>
+
+
+<span class="nf">@app.post</span><span>(</span><span class="s2">"/jobs"</span><span>, status_code=</span><span class="mi">202</span><span>)   </span><span class="c1"># ⭐ 202 = 「收到了，还没做完」</span>
+<span class="k">def</span><span class="nf"> create</span><span>(text: </span><span class="nb">str</span><span>, bg: BackgroundTasks):</span>
+<span>    jid = </span><span class="nb">str</span><span>(uuid.uuid4())</span>
+<span>    JOBS[jid] = {</span><span class="s2">"status"</span><span>: </span><span class="s2">"queued"</span><span>, </span><span class="s2">"progress"</span><span>: </span><span class="mi">0</span><span>}</span>
+<span>    bg.add_task(slow_work, jid, text)          </span><span class="c1"># 响应写完之后才执行</span>
+<span class="k">    return</span><span> {</span><span class="s2">"job_id"</span><span>: jid}</span>
+
+
+<span class="nf">@app.get</span><span>(</span><span class="s2">"/jobs/{jid}"</span><span>)               </span><span class="c1"># 前端拿这个轮询</span>
+<span class="k">def</span><span class="nf"> status</span><span>(jid: </span><span class="nb">str</span><span>):</span>
+<span class="k">    return</span><span> JOBS.get(jid, {</span><span class="s2">"status"</span><span>: </span><span class="s2">"unknown"</span><span>})</span>
+
+
+<span>c = TestClient(app)</span>
+<span>jid = c.post(</span><span class="s2">"/jobs"</span><span>, params={</span><span class="s2">"text"</span><span>: </span><span class="s2">"hi"</span><span>}).json()[</span><span class="s2">"job_id"</span><span>]</span>
+<span class="nb">print</span><span>(c.get(</span><span class="s2">"/jobs/"</span><span> + jid).json())</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>三个限制：</strong>① 跑在你的 web 进程里，CPU 密集的活会和请求抢 worker；② 进程重启就全丢，而部署、扩缩容、OOM 每天都在重启；③ JOBS 这个字典在多进程部署下，另一个进程查不到这个 id。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="2">② 数据库当队列</h3>
+  <p>把「谁在干这个 job」落到磁盘，上面三个毛病一起没了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>核心只有一件事：</strong>认领必须原子 ——「先 SELECT 一个 queued 的、再 UPDATE 成 running」中间那道缝，就是两个 worker 抢到同一行的原因。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>把两步拼成一条语句仍不足以保证安全；也可以在正确持锁事务中分步认领。下面这条在 Postgres 上就不安全：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span class="c1">-- 🗓️ 未实跑 —— 需要 Postgres。⚠️ 这是【错误示范】，别抄</span>
+<span class="k">UPDATE</span><span> jobs </span><span class="k">SET</span><span class="k"> status</span><span>=</span><span class="s2">'running'</span><span>, worker=$</span><span class="mi">1</span>
+<span class="k"> WHERE</span><span> id = (</span><span class="k">SELECT</span><span> id </span><span class="k">FROM</span><span> jobs </span><span class="k">WHERE</span><span class="k"> status</span><span>=</span><span class="s2">'queued'</span><span class="k"> ORDER BY</span><span> run_after </span><span class="k">LIMIT</span><span class="mi"> 1</span><span>)</span>
+<span> RETURNING id, kind, payload;</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>两个并发事务的子查询会选中同一行：</strong>第二个先卡在行锁上排队等（吞吐直接塌掉），等前一个提交之后，外层 WHERE 只比对 id、不再检查 status='queued' —— 于是这次认领要么把同一个 job 认领第二次，要么空转一次什么也没拿到。具体落到哪一种取决于隔离级别和 WHERE 被重新求值的细节，但两种都是 bug。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>正确写法是把锁的语义写进子查询：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span class="c1">-- 🗓️ 未实跑 —— 需要 Postgres</span>
+<span class="k">UPDATE</span><span> jobs </span><span class="k">SET</span><span class="k"> status</span><span>=</span><span class="s2">'running'</span><span>, attempts=attempts+</span><span class="mi">1</span><span>, worker=$</span><span class="mi">1</span>
+<span class="k"> WHERE</span><span> id </span><span class="k">IN</span><span> (</span><span class="k">SELECT</span><span> id </span><span class="k">FROM</span><span> jobs</span>
+<span class="k">               WHERE</span><span class="k"> status</span><span>=</span><span class="s2">'queued'</span><span class="k"> AND</span><span> run_after &#x3C;= </span><span class="k">now</span><span>()</span>
+<span class="k">               ORDER BY</span><span> run_after</span>
+<span class="k">               LIMIT</span><span class="mi"> 1</span>
+<span class="k">               FOR</span><span class="k"> UPDATE</span><span class="k"> SKIP</span><span> LOCKED)   </span><span class="c1">-- ⭐ 当场锁住选中的行；被别人锁住的直接跳过，不排队等</span>
+<span> RETURNING id, kind, payload;</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>FOR UPDATE 让子查询当场把选中的行锁住，SKIP LOCKED 让别的 worker 跳过这些行去拿下一条 —— 避免多个事务同时认领这条已锁行，而不是承诺任务永不重投；表级锁等仍可能等待。事务边界也是这条语句的一部分：它要在一个事务里跑，提交之后这个 job 才算真归你；没走到提交就崩（进程被 kill），事务回滚、行锁释放，这一行自动回到可认领状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面用 SQLite 演示这套形状里能当场跑的那一半。SQLite 没有 FOR UPDATE SKIP LOCKED，它靠的是整库一把写锁（同一时刻只有一个写事务），所以下面这条语句在 SQLite 上确实是安全的 —— 但它安全的理由和 Postgres 完全不是一回事，别把这段 SQL 原样搬过去：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3, json, time, uuid</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"""CREATE TABLE jobs(</span>
+<span class="s2">  id TEXT PRIMARY KEY, kind TEXT, payload TEXT,</span>
+<span class="s2">  status TEXT DEFAULT 'queued',       -- queued / running / done / dead</span>
+<span class="s2">  attempts INTEGER DEFAULT 0,</span>
+<span class="s2">  run_after REAL DEFAULT 0,           -- ⭐ 延迟重试全靠这一列</span>
+<span class="s2">  worker TEXT)"""</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE INDEX idx_pick ON jobs(status, run_after)"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> enqueue</span><span>(kind, payload, delay=</span><span class="mi">0.0</span><span>):</span>
+<span>    jid = </span><span class="nb">str</span><span>(uuid.uuid4())</span>
+<span>    db.execute(</span><span class="s2">"INSERT INTO jobs(id,kind,payload,run_after) VALUES(?,?,?,?)"</span><span>,</span>
+<span>               (jid, kind, json.dumps(payload), time.time() + delay))</span>
+<span>    db.commit()</span>
+<span class="k">    return</span><span> jid</span>
+
+
+<span class="k">def</span><span class="nf"> claim</span><span>(worker):</span>
+<span class="c1">    # ⭐ 认领必须原子：查到和改状态之间留了缝，两个 worker 就会拿到同一行</span>
+<span class="c1">    # ⚠️ 但「一条语句」不等于安全 —— 这里安全是靠 SQLite 的整库写锁；</span>
+<span class="c1">    #    Postgres 上同样的写法必须配 FOR UPDATE SKIP LOCKED（见上）</span>
+<span>    cur = db.execute(</span><span class="s2">"""UPDATE jobs SET status='running', attempts=attempts+1, worker=?</span>
+<span class="s2">        WHERE id = (SELECT id FROM jobs WHERE status='queued' AND run_after&#x3C;=?</span>
+<span class="s2">                    ORDER BY run_after LIMIT 1)</span>
+<span class="s2">        RETURNING id, kind, payload"""</span><span>, (worker, time.time()))</span>
+<span>    row = cur.fetchone()</span>
+<span>    db.commit()</span>
+<span class="k">    return</span><span> row</span>
+
+
+<span>enqueue(</span><span class="s2">"embed"</span><span>, {</span><span class="s2">"doc"</span><span>: </span><span class="s2">"A"</span><span>})</span>
+<span>enqueue(</span><span class="s2">"embed"</span><span>, {</span><span class="s2">"doc"</span><span>: </span><span class="s2">"B"</span><span>})</span>
+<span class="nb">print</span><span>([</span><span class="k">None</span><span class="k"> if</span><span> (j := claim(w)) </span><span class="k">is</span><span class="k"> None</span><span class="k"> else</span><span> (j[</span><span class="mi">0</span><span>][:</span><span class="mi">8</span><span>], w) </span><span class="k">for</span><span> w </span><span class="k">in</span><span> [</span><span class="s2">"w1"</span><span>, </span><span class="s2">"w2"</span><span>, </span><span class="s2">"w1"</span><span>]])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>输出 [('…','w1'), ('…','w2'), None] —— 两个 worker 各拿到不同的一行，第三次没活了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>要配三件事：</strong>(status, run_after) 上要有索引（否则每次认领全表扫）；worker 空转别 100ms 一轮（1–2 秒足够，或用 Postgres 的 LISTEN/NOTIFY 让入队方叫醒它）；必须有清扫语句把 status='running' 却超过 N 分钟没动静的行改回 queued —— worker 被 kill 时来不及改状态。超时不等于旧 worker 已停止，重新入队前还要设计租约与副作用的重复防护，见下面的可选深入。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>worker 失联、重复执行或消息确认出问题时，看 11-选读 第 3 节的租约与确认。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title" id="3"><strong>③ 专用队列</strong></p>
+  <ul class="xm-structured-list"><li>到了每秒几百个 job、十几种任务类型、需要优先级路由和现成监控面板时才值得引入。代价是真实的：多一个要运维的中间件、多一处可能和数据库不一致的状态、本地开发要多起一个服务。
+      </li><li class="xm-list-lead"><strong>选读：</strong>用设备心跳与百万定时任务检查可靠性条件；零点集中到期时怎样分片、恢复和看状态（见 11-选读 第 1、2 节）。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>这一章讲「一个请求做不完的活怎么扔到后台」。判据：可能超过网关默认硬超时（那个量级就是几十秒，超时后用户看到 504、后端还在烧钱）、批量处理、入库加 embedding、定时任务、需要重试的活——任意一条就别在请求里做完。单次对话生成不算，那是流式解决的问题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三档做法，关键是别直接跳到第三档。进程内后台任务有三个限制（抢 worker、重启全丢、状态在内存里导致多进程查不到）。数据库当队列覆盖中小规模的绝大多数场景，还能让任务状态和业务数据在同一个事务里改。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>认领必须原子，但「写成一条语句」本身并不保证正确，也不是唯一原子认领方式：外层 WHERE 只比对 id、不再检查状态时，并发下要么重复认领要么空转——必须把锁写进子查询（当场锁行 + 让别人跳过去拿下一条）。某些数据库上示例能跑通是因为整库一把写锁，理由完全不同，别照抄结论。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>Agent 长时任务的骨架｜为什么：</strong>那边讲一个 Agent 自己怎么跑很久，本章讲后端怎么托住这种活。做「跑半小时的 Agent 任务」两边都要看</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>重训练｜为什么：</strong>定时任务里最典型的一种：那边讲什么时候该重训，本章讲这条流水线怎么被调度和重试</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>连续批处理与 PagedAttention｜为什么：同名不同物：那边的「批处理」是推理引擎内部把多个请求拼进一次前向，毫秒级；本章的「批量任务」是应用层的分钟级排队</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>11-2 跟一份长文档从「已接收」走到「已完成」，看状态怎么让前端知道、任务重复执行时怎么办。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 给出三条「必须异步」的判断信号。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. BackgroundTasks 的三个限制是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 为什么「先 SELECT 一个 queued 的、再 UPDATE 成 running」是错的？为什么「改写成一条语句」还不够？Postgres 上正确的写法长什么样？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. jobs 表里 run_after 这一列干什么用？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 任意三条：可能超过 30 秒（网关硬超时，用户看到 504 但后端还在烧钱）、批量处理、入库 + embedding、定时任务、需要重试的活。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ① 跑在 web 进程里，和请求抢 worker；② 进程重启全丢，而部署 / 扩缩容 / OOM 每天都在重启；③ 状态存进程内存，多进程部署下另一个进程查不到这个 id。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 两条语句之间有一道缝，两个 worker 会认领同一行。但只把它并成一条语句还不够：Postgres 上 UPDATE ... WHERE id = (SELECT ... LIMIT 1) 的外层 WHERE 只比对 id、不再检查 status，并发时第二个事务先卡在行锁上等，等到之后要么重复认领要么空转。正确写法是把锁写进子查询 —— UPDATE ... WHERE id IN (SELECT id ... ORDER BY run_after LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING ...：FOR UPDATE 当场锁行，SKIP LOCKED 让别的 worker 跳过去拿下一条。本章那段 SQLite 示例之所以安全，靠的是整库一把写锁，理由完全不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 延迟执行的时间点。认领语句里有 run_after &lt;= now，重试时写 now + delay，不能直接写退避时长。SQLite例用epoch秒；PostgreSQL时间戳列应使用对应的数据库时间加间隔。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="11-长任务与队列.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11</span>
+          <span class="chapter-card-title">长任务与队列</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="11-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11-2</span>
+          <span class="chapter-card-title">一份长文档从已接收到已完成：状态怎么让前端知道</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

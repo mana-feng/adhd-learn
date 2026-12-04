@@ -1,0 +1,1272 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>17d · 企业助手服务层实战 · 智能体工程教程</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="智能体工程教程" data-progress-key="agent-progress" data-progress-file="17d-企业助手服务层实战.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">17d · 企业助手服务层实战</span>
+  <span class="prevnext"><a href="17c-岗位专项与进阶实验.html" aria-label="上一页">←</a>
+  <a href="17e-请求追踪与脱敏日志.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">智能体工程 · 17d</p>
+  <h1 id="page-title">17d · 企业助手服务层实战</h1>
+  <p class="question">请求取消了，为什么草稿可能已经存在？</p>
+  
+  
+  <p class="dek">检索和草稿外面还要有一条可信入口，把身份、请求预算和失败记录接成同一件事。</p><p class="dek">我们搭一个虚构的设备维修台。Alice 查型号资料，再保存“人工核对铭牌”的工单草稿。已有 core 负责当前租户与文档权限，workflow 负责草稿和审批；本节只增加小型本地服务层，不接模型或真实身份提供商。</p>
+  <p class="outcome"><strong>读完能做的判断：</strong>沿准入、扣额、搜索、草稿与重放解释状态，不把取消当撤销保证。</p>
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#_1">一个请求走过哪些门</a><a href="#_2">跑出搜索、草稿和失败重放</a><a href="#_3">先把扣额规则讲清</a><a href="#_4">把最容易混淆的边界跑出来</a><a href="#_5">取消之后，草稿可能还在</a><a href="#_6">走神救援</a><a href="#_7">折叠自查</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p>先看服务代码（examples/knowledge-assistant/product_lab.py）和契约测试（examples/knowledge-assistant/test_product_lab.py）。这节把 AI 全栈的调用层、认证与多租户、限流与配额、可观测性接到同一请求里。原则来自这些章节；下面的维修台和数字是原创教学场景。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="_1">一个请求走过哪些门</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>宿主传入 opaque 凭证、稳定 request_id、业务参数</span>
+<span>→ workflow.verify_token 检查当前凭证</span>
+<span>→ 服务端构造固定 tenant / subject / scopes</span>
+<span>→ 检查参数与所需 scope</span>
+<span>→ 认领请求编号、限流、熔断、并发槽位</span>
+<span>→ SQLite 同一事务扣 1 个教学请求单位并写请求账本</span>
+<span>→ 可选的只读故障传输夹具</span>
+<span>→ core.retrieve 或 workflow.draft</span>
+<span>→ 再验当前凭证；搜索证据还要检查当前 ACL / 修订</span>
+<span>→ 持久化终态及关联审计</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型或业务参数只能是 {&quot;action&quot;:&quot;search&quot;,&quot;query&quot;:&quot;…&quot;}，或者 {&quot;action&quot;:&quot;draft&quot;,&quot;title&quot;:&quot;…&quot;,&quot;body&quot;:&quot;…&quot;}。多一个 tenant、subject 或 scopes 字段就拒绝。凭证、请求编号、配额初始化属于可信宿主；模型不能签发凭证、重置余额或选择身份。approve、execute 也不是入口支持的动作。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里的 opaque 凭证复用 workflow.issue_token/verify_token：数据库只存凭证摘要，每次核对 audience、到期时间和吊销状态。它是本地测试夹具，不是 OAuth/OIDC 服务。本节没有编造 JWT，也没有引入 HTTP 服务器。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>服务层从已验证凭证取得身份，从当前 core 核对文档授权。下面运行示例，观察两步检查如何衔接。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">跑出搜索、草稿和失败重放</h2>
+  <p>以下展示示例 knowledge-assistant 目录内的命令：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>python -m venv .venv</span>
+<span>.venv/Scripts/python.exe product_lab.py demo --db .runtime/product.db --output .runtime/product-run.json</span>
+<span>.venv/Scripts/python.exe test_product_lab.py --events .runtime/product-tests.json</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本节只用标准库和已有示例代码，不需要安装模型或联网。程序会保护旧记录；第二次复跑，请给 --db、--output、--events 换新文件名。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2026-10-11 审查修复后的实际运行 JSON（examples/knowledge-assistant/validation/product-demo-review-20261011.json）记录了搜索 completed、草稿 pending、故障 downstream_unavailable，然后同一失败编号的重放得到 request_repeated。初始 10 个单位剩 7 个，tickets_created 是 0。搜索真正调用已有 BM25 检索；草稿真正写入 runs，没有自动审批。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>搜索成功表示允许访问的证据被返回，不表示自然语言答案正确。已有词项基线会把相邻型号排在前面；维修台把核对型号留给人工。本节既不产生模型答案，也不把注入的 503 写成真实供应商故障。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">先把扣额规则讲清</h2>
+  <p>余额单位固定叫 teaching request units（教学请求单位），不是模型 token，不是人民币或美元。每个准入请求扣 1 个单位，最多 2 次只读传输尝试也只扣这 1 个。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">到了哪一步</th><th scope="col">本次扣额</th><th scope="col">编号之后能否再用</th></tr></thead>
+  <tbody><tr><th scope="row">凭证、参数或 scope 检查失败</th><td>0</td><td>未认领，可修正后重试</td></tr><tr><th scope="row">有效请求因限流、熔断、并发、配额或准入前取消被拒</th><td>0</td><td>已写终态，重复编号拒绝</td></tr><tr><th scope="row">成功准入</th><td>1</td><td>写入 in_flight；并发重放拒绝</td></tr><tr><th scope="row">准入后成功、失败或取消</th><td>已扣的 1 保留</td><td>终态重放拒绝，不返还旧证据</td></tr><tr><th scope="row">同一编号换业务正文</th><td>0</td><td>request_conflict</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>失败后想开展新工作，需要新编号；这是新请求，会重新检查凭证、权限与余额。不能用新编号冒充同一操作的安全恢复。进程突然退出留下的 in_flight 也会拒绝重放，本例没有自动清算或退款机制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>额度扣减使用带条件的 UPDATE ... remaining&gt;=1，与请求认领处在同一个 BEGIN IMMEDIATE 事务。重复编号与扣额之间没有“先查再扣”的并发缝隙。provision 只能首次建立余额，再调用不会把已消费额度补回来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>审计中的 charged_units 是该请求截至此事件的扣额回执，多个阶段都会写 1；不能把所有审计行相加当账单。实际扣额只按 product_requests.charged 汇总。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">把最容易混淆的边界跑出来</h2>
+  <p>24 项测试和原始审计（examples/knowledge-assistant/validation/product-tests-review-green-20261011.json）覆盖过期、吊销、错误 audience、缺 scope、越租户、并发扣额、编号冲突、限流、熔断、取消、截止时间和日志脱敏。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>其中并发配额实验用真实 SQLite、12 个线程和 12 个独立服务对象争用同一余额 3；实际只有 3 个成功、9 个 quota_exhausted，余额为 0。它证明这次本地账本没有超卖，不是吞吐量或分布式压测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>限流采用进程内滑动窗口：</strong>默认同租户同用户在 10 秒内最多准入检查 5 个新请求；进入窗口的请求即使后来因熔断或余额失败，仍占一个速率位置。传输失败达到阈值后打开熔断；冷却结束只允许一个恢复探测先行。恢复探测的认领和提交都在同一锁区间，测试专门把线程停在解锁边界来检查第二个请求会不会偷跑。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这些窗口、熔断器和并发槽位只属于一个 ProductService 对象。多开对象或进程会有各自的状态；持久化配额共享不等于限流也共享。要做真实多实例服务，需要另外设计共享限流、共享熔断及其故障语义。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>传输夹具只在检索或草稿前做只读探测，429、503 和超时最多重试 2 次。它与已有 deployment_lab 的故障演练思路一致，但本例独立保存服务级终态。默认协作截止时间为 5 秒，检查发生在操作前后；不能杀掉已经阻塞的传输或 SQLite 调用。接真实网络还需要适配器自己的超时和取消契约。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">取消之后，草稿可能还在</h2>
+  <p>有一个测试先让真正的 workflow.draft 提交，再设置取消标记。请求终态是 cancelled，已扣单位保留，草稿仍为 pending。审计写下对应 workflow_run_id，让可信操作者能找到它；本地外层取消不会撤销已经提交的另一笔事务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>审批继续使用单独的 workflow.approve，执行继续使用带执行 scope 的 workflow.execute。操作者要检查草稿、绑定动作指纹和有效期限，再按已有工作流处理；这些函数没有出现在本节业务动作白名单中。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>搜索不缓存允许访问过的证据。吊销后的重复请求先过当前凭证检查；新编号重新执行 core ACL 过滤。测试还在真实检索后修改 ACL，确认交付前的引用检查会拒绝旧证据。产品响应只提供复验后的 context 和状态、模式、长度、耗时；内部候选列表属于检索诊断，不返回给调用方。新增测试只撤掉未进入 context 的低排名文档：合法 context 仍成功交付，但已撤权候选的编号与分数不会出现在产品响应。这是操作边界的复验，不承诺权限变更与屏幕显示之间存在跨系统原子事务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">走神救援</h2>
+  <p>先看输出里的 trace_id，再到 audit 找同一编号。凭证失败查 audience、到期与 revoked；request_repeated 查 original_trace_id，不要期待缓存答案；余额不足查 product_requests 的一次扣额记录。发生取消且审计有 workflow_run_id，检查对应 pending 草稿后再决定下一步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果只看到 completed 就想写“企业级服务上线”，回到运行记录的 mode：真实验证的是本地 SQLite 与业务边界；传输错误、时间跳变和取消标记是注入实验。真实 IdP、网络超时、分布式状态、真实模型质量、token/$ 计费和崩溃后的自动恢复都未验收。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">折叠自查</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>检查点 1. 请求体能选择租户吗？</strong></p>
+  <ul class="xm-structured-list"><li>不能。额外身份字段被拒绝，身份从当前验证通过的 opaque 凭证构造。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">检查点 2. 两个请求都读到余额 1，会扣成负数吗？</h3>
+  <p>本例用条件扣减和同一 SQLite 写事务认领编号；真实线程实验没有超卖，余额还有 CHECK 约束。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>检查点 3. 503 重试两次会扣两单位吗？</strong></p>
+  <ul class="xm-structured-list"><li>不会。准入时一次扣 1 教学请求单位，传输尝试不另扣。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>检查点 4. 失败编号再发一次为什么不返回原答案？</strong></p>
+  <ul class="xm-structured-list"><li>服务保留请求终态，拒绝重放；它没有答案缓存，也不会返还撤权前证据。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">检查点 5. 取消意味着工单草稿没保存吗？</h3>
+  <p>不一定。草稿可能已提交为 pending；审计的 workflow_run_id 用于检查，取消不自动撤销业务事务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>检查点 6. 5 秒预算能中断所有调用吗？</strong></p>
+  <ul class="xm-structured-list"><li>不能。它是操作前后的协作检查，真实适配器需要网络超时和取消能力。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>检查点 7. 共享 SQLite 配额意味着分布式限流吗？</strong></p>
+  <ul class="xm-structured-list"><li>不意味着。限流窗口、熔断和槽位只在单对象、单进程内共享。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">检查点 8. 审计里多行 charged_units=1 可以相加吗？</h3>
+  <p>不能。它们是同一请求各阶段的累计回执，实际扣额按 product_requests.charged 汇总。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="17c-岗位专项与进阶实验.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">17c</span>
+          <span class="chapter-card-title">按岗位补深度，不把所有名词当必修</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="17e-请求追踪与脱敏日志.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">17e</span>
+          <span class="chapter-card-title">请求追踪与脱敏日志</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

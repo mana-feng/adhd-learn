@@ -1,0 +1,1348 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>16c-1 · 结构化输出：让模型的话能被代码接住 · 智能体工程教程</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="智能体工程教程" data-progress-key="agent-progress" data-progress-file="16c-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">16c-1 · 结构化输出：让模型的话能被代码接住</span>
+  <span class="prevnext"><a href="16c-接进真实产品.html" aria-label="上一页">←</a>
+  <a href="16c-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">智能体工程教程 · 16c-1</p>
+  <h1 id="page-title">16c-1 · 结构化输出：让模型的话能被代码接住</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>产品里模型说的话必须能被代码接住。「让它输出 JSON」这句提示词不够：模型会加开场白、套代码围栏、字段名和类型漂移、超长被截断。结构化输出有三档做法，各有能保证和不能保证的；Schema 强约束只保证格式对，不保证内容对，所以校验要分结构和语义两层。校验失败后带着错误反馈有限次重试，本例最多 2 次。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出「让它输出 JSON」最典型的三种翻车方式；说出三档做法各能保证什么；把校验分成结构和语义两层；设计有上限的重试；在枚举、可选字段和嵌套深度之间取舍。</p>
+  <p class="prereq"><strong>先修：</strong>16b 框架这层皮；07 工具设计。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 8 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 说得对，还要说得能被代码接住</a><a href="#s2">2. 为什么「让它输出 JSON」这句提示词不够</a><a href="#s3">3. 三档做法的对照</a><a href="#s4">4. Schema 强约束只保证「格式对」，不保证「内容对」</a><a href="#s5">5. 校验失败之后：重试的工程细节</a><a href="#s6">6. 枚举、可选字段、嵌套深度的取舍</a><a href="#s7">回顾与衔接</a><a href="#_22">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 Schema 校验通过就能执行。格式对不等于值对，订单号被当成金额也能通过格式校验（第 4 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 说得对，还要说得能被代码接住</h2>
+  <p>Demo 里模型只要「说得对」就赢了，产品里模型必须「说得能被代码接住、能被用户等到、能被拦在闯祸之前」。这三件事分别叫结构化输出、流式输出、护栏。它们不属于任何框架——框架帮你少写几行胶水，但出事时坐在告警前面的是你。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上一章讨论的是「要不要用框架」。这一章讨论的是选了框架也躲不掉的那部分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_2">先说清和别的章的分工</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">这一章不讲</th><th scope="col">在哪讲</th></tr></thead>
+  <tbody><tr><th scope="row">提示注入怎么攻、沙箱双边界、威胁建模四步</th><td>第 15 章。这里只讲护栏在产品链路里站哪个位置、什么时候做、拦下来之后怎么办</td></tr><tr><th scope="row">工具本身怎么设计（描述、防呆、错误信息四要素）</th><td>第 7 章。这里借用它的原则，用在输出通道上</td></tr><tr><th scope="row">评测集怎么建、评分器怎么校准、读转录</th><td>第 14 章。这里只讲审核模型自己也要被评这一条</td></tr><tr><th scope="row">成本怎么算、组织怎么推、合规怎么过</th><td>第 16 章</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 为什么「让它输出 JSON」这句提示词不够</h2>
+  <p>你在提示词末尾加一句「请以 JSON 格式返回」，跑十次都对，上线第三天挂了。模型可能：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在 JSON 前面加一句「好的，以下是结果：」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 ``<code>json 围栏包起来（还可能是 </code>``、~~~、或者忘了闭合）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把 status 写成 Status、把 null 写成 &quot;无&quot;</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数组里最后一项多一个逗号</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>输出超长被截断，右括号永远等不到</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>这些错误的共同点：</strong>每一种单独看概率都很低，加起来就不低了。一天十万次调用，0.5% 就是 500 次线上异常。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 三档做法的对照</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">档位</th><th scope="col">做法</th><th scope="col">能保证</th><th scope="col">不能保证</th></tr></thead>
+  <tbody><tr><th scope="row">① 提示词约束</th><td>「请只输出 JSON，不要解释」</td><td>大概率长得像 JSON</td><td>前后缀、围栏、字段名漂移、类型漂移</td></tr><tr><th scope="row">② JSON mode</th><td>API 参数强制解码出合法 JSON</td><td>正常完整响应保证合法 JSON；拒绝、截断和传输失败仍需处理</td><td>字段是什么、有没有少、类型对不对</td></tr><tr><th scope="row">③ 严格 Schema 输出 / 严格工具调用</th><td>把 schema 交给 API，解码阶段受约束</td><td>在所支持的 schema 子集内约束格式；仍检查响应状态和服务端校验</td><td>值是不是真的</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这三档不是「越高越好」的替换关系，是「越高越窄」的取舍：Schema 越严，模型能表达的东西越少。它没法说「这单我判断不了」——除非你在枚举里给它留了那一项。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>还有一个反直觉的现实：</strong>开放式任务上强上 schema 会损失质量。模型被迫一边推理一边往格子里填，等于剥夺了它「先想清楚再下结论」的空间。这时更稳的是两段式——第一次调用让它自由地推理和讨论，第二次调用把上一段的结论抽成结构。多花一次调用，换来的是结论质量和格式正确率同时提升。什么时候该合成一次、什么时候该拆成两次，判断依据很简单：这个任务如果交给人，他需不需要先打草稿？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. Schema 强约束只保证「格式对」，不保证「内容对」</h2>
+  <p>这是最贵的一个误解。看这个字段：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># schema 只是一份【形状说明书】，不是一份事实核验</span>
+<span class="k">import</span><span> json</span>
+
+<span>FIELD = {</span><span class="s2">"type"</span><span>: </span><span class="s2">"number"</span><span>, </span><span class="s2">"minimum"</span><span>: </span><span class="mi">0</span><span>}</span>
+<span class="nb">print</span><span>(json.dumps(FIELD))    </span><span class="c1"># ⭐ 它保证 refund_amount 一定是 number，不保证它是【对的】number</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>模型完全可以：</strong>把订单号当成金额填进去、把「预计退款」当成「已退款」、给一个数据库里根本不存在的 user_id、给一个引用了不存在文档的 source_id。每一个都能通过 schema 校验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>所以校验永远是两层：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">层</th><th scope="col">查什么</th><th scope="col">谁能管</th></tr></thead>
+  <tbody><tr><th scope="row">结构校验</th><td>字段在不在、类型对不对、枚举合不合法</td><td>schema 能管</td></tr><tr><th scope="row">语义校验</th><td>值域、跨字段一致性、外键真的存在、和上游事实对得上</td><td>业务代码、可信源与必要人工复核共同确认</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>「和上游事实对得上」是最容易漏的一条：</strong>退款金额要 ≤ 订单实付金额，不是 ≤ 某个常量；引用的文档 id 要真的能在检索结果里找到，不是长得像 id 就行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>当结构化结果将触发真实工具动作时，还要核对当前授权及外部副作用；超时后的对账、可撤销/补偿/不可逆边界与失败留痕，接着看 12b · 响应丢失后的对账与补偿主例。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 校验失败之后：重试的工程细节</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">做法</th><th scope="col">效果</th></tr></thead>
+  <tbody><tr><th scope="row">❌ 原样再发一次</th><td>模型不知道自己错在哪，大概率再错一次</td></tr><tr><th scope="row">✅ 把错误信息回传给模型</th><td>「$.refund_amount=998800 超过上限 5000」——它能一次改对</td></tr><tr><th scope="row">❌ 无上限重试</th><td>一次请求烧十轮 token，且延迟不可控</td></tr><tr><th scope="row">✅ 上限 2 次，然后走降级路径</th><td>2 次是本例预算，不是概率定律。格式错误带反馈修复；限流与暂时性网络故障按分类、Retry-After 和总预算处理</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这其实就是第 7 章那条「错误信息是写给模型看的教学材料」，只不过那一章用在工具返回上，这里用在输出校验上。判断标准一样：模型看完这条错误，能不能一次就改对？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>重试还有两件事容易忘：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>重试要计入 token 预算和延迟预算。20% 的重试率会改变延迟分布；p95 是否翻倍取决于每次尝试耗时和重试次数，必须实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>重试率本身要进监控。它突然从 2% 涨到 15%，通常不是用户变奇怪了，是你上周改了 prompt 或者供应商换了模型版本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">6. 枚举、可选字段、嵌套深度的取舍</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">设计</th><th scope="col">好处</th><th scope="col">代价</th></tr></thead>
+  <tbody><tr><th scope="row">枚举替代自由字符串</th><td>拼错直接被拦</td><td>枚举外的真实情况会被硬塞进最近的一项。必须留 &quot;other&quot; + 一个 other_reason 自由字段</td></tr><tr><th scope="row">可选字段</th><td>灵活</td><td>模型倾向于「把表填满」，可选字段会被瞎编。能不设就不设；一定要设就在描述里明写「不确定时省略该字段」</td></tr><tr><th scope="row">嵌套</th><td>表达力强</td><td>嵌套越深错误率越高。三层以上明显变差。宁可扁平化 + 用 id 关联</td></tr><tr><th scope="row">数组</th><td>表达列表</td><td>不写长度上限就会失控。schema 里写 maxItems，校验里也查一遍</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s7">回顾与衔接</h2>
+  <p>结构、语义与授权分别验证；受约束输出也要处理拒绝、截断和失败。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>16b · 框架这层皮｜为什么：</strong>上一章讲「要不要用框架」；这三件事不管用不用框架都得自己处理</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>本次核查依据（2026-10-20）：</strong>结构化输出及拒绝/截断；Python JSON 解析。机制说明与本页教学运行分别验收。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>16c-2 用一段可跑代码走完校验与重试，再看一次「只校验格式」的合成复盘。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_22">✅ 检查点</h2>
+  <p>1. 「让它输出 JSON」这句提示词最典型的三种翻车方式是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 结构化输出三档做法各能保证什么、不能保证什么？为什么说不是「越高越好」？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. Schema 强约束通过了，还可能出什么错？校验必须分哪两层？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 加开场白、套代码围栏、字段名和类型漂移（Status、&quot;无&quot; 当 null）、超长被截断导致右括号永远等不到。单看概率都低，十万次调用 0.5% 就是 500 次异常。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ① 提示词约束：大概率像 JSON，保不住前后缀和字段名；② JSON mode：正常完整响应保证合法 JSON；拒绝、截断和传输失败仍需处理，但保不住字段和类型；③ Schema 强约束：字段齐全、类型对、枚举合法，但保不住值是不是真的。不是越高越好——schema 越严，模型能表达的越少，它没法说「我判断不了」，除非枚举里留了那一项。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 值是编的：订单号被当成金额、user_id 不存在、引用了不存在的文档。校验分结构校验（schema 能管）和语义校验（值域、跨字段一致、外键存在、和上游事实对得上——由业务代码、可信数据与必要人工复核确认）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="16c-接进真实产品.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">16c</span>
+          <span class="chapter-card-title">接进真实产品</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="16c-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">16c-2</span>
+          <span class="chapter-card-title">一段框架无关的可跑代码；合成复盘：只校验格式</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

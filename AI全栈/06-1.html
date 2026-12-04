@@ -1,0 +1,1210 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06-1 · 聊天记录要存什么？为什么是两张表，不是一列 JSON · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="06-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06-1 · 聊天记录要存什么？为什么是两张表，不是一列 JSON</span>
+  <span class="prevnext"><a href="06-关系数据库.html" aria-label="上一页">←</a>
+  <a href="06-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 06-1</p>
+  <h1 id="page-title">06-1 · 聊天记录要存什么？为什么是两张表，不是一列 JSON</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>难点不在选型，在于哪些东西必须在请求发生的那一刻写下来：用量与成本、任务状态、审计日志事后补不回来。对话按会话和消息拆成两张表，消息带 seq 列排序，这样并发追加不会互相覆盖，也能按键关联、按消息筛选和汇总。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>列出七类必存数据，指出哪三类事后补不回来；解释整段对话塞进一个 JSON 列为什么会在并发追加时丢消息；说出 messages 为什么要有 seq 列。</p>
+  <p class="prereq"><strong>先修：</strong>04 调用层（一次调用产生哪些用量数据）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 先把清单列全</a><a href="#s2">2. 对话为什么是两张表，不是一张 JSON</a><a href="#s3">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>按 created_at 给消息排序。同一秒插入的两条消息时间戳可能相同，顺序就不确定了（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 先把清单列全</h2>
+  <p>难点不在选型，在于「哪些东西必须在请求发生的那一刻就写下来」——错过了永远补不回来。Postgres 还是 MySQL 五分钟能定；漏掉一列 token 数，三个月后你算不出这个功能挣不挣钱。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">存什么</th><th scope="col">干什么用</th><th scope="col">事后能补吗</th></tr></thead>
+  <tbody><tr><th scope="row">用户</th><td>谁在用、配额多少</td><td>能</td></tr><tr><th scope="row">会话 conversations</th><td>侧边栏那个列表</td><td>能</td></tr><tr><th scope="row">消息 messages</th><td>对话正文，下一轮靠它拼上下文</td><td>能</td></tr><tr><th scope="row">用量与成本</th><td>每条回复花了多少钱</td><td>❌ 不能</td></tr><tr><th scope="row">上传的文件</th><td>文件在对象存储，元数据在库里</td><td>半能</td></tr><tr><th scope="row">任务状态</th><td>pending / running / done / failed</td><td>❌ 不能</td></tr><tr><th scope="row">审计日志</th><td>谁在什么时候调了哪个模型</td><td>❌ 不能</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>右边那一列才是重点。会话标题忘了存，明天加一列就有了；token 数当时没记，那条请求的成本永远是未知数——原始响应体早就不在了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据：</strong>可推导的能晚点存，不可推导的必须当场存。用量、成本、状态变更、审计，都是「事件过去就消失」的东西。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 对话为什么是两张表，不是一张 JSON</h2>
+  <p>最省事的做法是把消息塞进一个 JSON 列。若应用先读整段、在内存追加、再写回，两个请求可能读到同一个旧版本，后写的覆盖先写的。把常用字段放到消息表后，查一条消息或按用户汇总用量，可以直接按列筛选、连接和求和。支持 JSON 的数据库也能查询其中的内容，代价取决于查询、更新方式和索引。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span class="c1">-- SQLite 专用建表例（原环境已实跑）；迁移 PostgreSQL 需另改方言与数据语义</span>
+<span>PRAGMA foreign_keys = </span><span class="k">ON</span><span>;</span>
+<span class="k">CREATE</span><span class="k"> TABLE</span><span class="nf"> conversations</span><span> (</span>
+<span>  id </span><span class="k">TEXT</span><span class="k"> PRIMARY KEY</span><span class="k"> NOT NULL</span><span>, user_id </span><span class="k">TEXT</span><span class="k"> NOT NULL</span><span>, title </span><span class="k">TEXT</span><span>,</span>
+<span>  created_at </span><span class="k">INTEGER</span><span class="k"> NOT NULL</span><span>,</span>
+<span>  updated_at </span><span class="k">INTEGER</span><span class="k"> NOT NULL</span><span>);      </span><span class="c1">-- ⭐ 列表页按它倒序，不是 created_at</span>
+
+<span class="k">CREATE</span><span class="k"> TABLE</span><span class="nf"> messages</span><span> (</span>
+<span>  id </span><span class="k">INTEGER</span><span class="k"> PRIMARY KEY</span><span> AUTOINCREMENT,</span>
+<span>  conversation_id </span><span class="k">TEXT</span><span class="k"> NOT NULL</span><span class="k"> REFERENCES</span><span> conversations(id),</span>
+<span>  seq </span><span class="k">INTEGER</span><span class="k"> NOT NULL</span><span>,              </span><span class="c1">-- ⭐ 会话内序号，别拿时间戳当顺序</span>
+<span class="k">  role</span><span class="k"> TEXT</span><span class="k"> NOT NULL</span><span>, content </span><span class="k">TEXT</span><span class="k"> NOT NULL</span><span>,</span>
+<span>  model </span><span class="k">TEXT</span><span>,                        </span><span class="c1">-- ⭐ 哪个模型生成的，按条记</span>
+<span>  input_tokens </span><span class="k">INTEGER</span><span>, output_tokens </span><span class="k">INTEGER</span><span>,</span>
+<span>  cost_usd </span><span class="k">REAL</span><span>,                     </span><span class="c1">-- ⭐ 当场算好，别指望以后回补</span>
+<span>  created_at </span><span class="k">INTEGER</span><span class="k"> NOT NULL</span><span>,</span>
+<span class="k">  UNIQUE</span><span> (conversation_id, seq));    </span><span class="c1">-- ⭐ 同一会话内，一个序号只允许一条消息</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两张关联表的逻辑设计可复用，建表 SQL 不能只换类型名就迁移。上例是 SQLite：INTEGER PRIMARY KEY AUTOINCREMENT 是 SQLite 的自增语法与历史 ROWID 策略；PostgreSQL 18 可按需求改用 BIGINT GENERATED BY DEFAULT AS IDENTITY PRIMARY KEY 等定义，语义并非逐字等价。若把 TEXT 会话键改为 uuid，还要迁移/校验实际键值；把 INTEGER 时间改为 timestamptz，也要明确原时间单位和时区转换。约束、默认值、已有数据与索引均须按目标方言单独验证。有了两表关系，「这个用户这个月花了多少」才适合用 SUM 加 JOIN 查询。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>方言依据：</strong>SQLite AUTOINCREMENT、PostgreSQL 18 CREATE TABLE / IDENTITY。SQLite 内存示例已经运行；PostgreSQL 语法仅按文档核对。要移植脚本，请在目标 PostgreSQL 版本中验证完整 SQL 和写入行为。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>三个容易漏的设计：</strong>用 seq 而不是靠时间戳排序（同一秒插两条，created_at 可能相同，顺序就随机了）；model 记在消息上而不是会话上（用户中途换模型是常态，成本要按条算）；UNIQUE (conversation_id, seq)——交给数据库禁止同一会话里出现两条同序号的消息。业务重试还需要稳定的操作标识，后面的事务练习会对照这两个职责。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>JSON 列适合装「你不打算查询的东西」：原始响应体、工具调用参数快照。判据是你会不会 WHERE 它、SUM 它，会就单独开列。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="conversation-join-rows">点开会话时，两张表怎样对上</h3>
+  <p>侧边栏里有 c1「学 SQL」和 c2「待聊」。只有 c1 已经收到两条消息。现在要给消息显示所属会话，也要能列出暂时没有消息的会话。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 会话表：</strong>c1 学 SQL c2 待聊
+      </li><li class="xm-list-lead"><strong>② 按会话编号匹配：</strong>会话 id = 消息 conversation_id
+      </li><li class="xm-list-lead"><strong>③ 消息表：</strong>c1 第 1 条，用户 c1 第 2 条，助手
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>主键（Primary Key）给每行一个唯一身份。外键（Foreign Key）要求消息引用已存在的会话。两条消息可以引用同一个会话，所以这是一对多关系。每条消息仍有自己的主键，会话内的 seq 另用来排序。SQLite 示例在每条连接上先执行 PRAGMA foreign_keys = ON，再开始事务，以启用外键检查。SQLite 外键文档。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>内连接（INNER JOIN）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只交付匹配的行。得到 (c1, 1)、(c1, 2)，共两行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>左连接（LEFT JOIN）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>还保留左边的 c2，得到第三行 (c2, NULL)。NULL 表示这一行没有匹配到消息，消息表里没有新增记录。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>连接条件写在 ON c.id = m.conversation_id。因为 c1 命中两条，结果里出现两次 c1。侧边栏若要求每个会话只显示一次，可以直接查会话表。两个结果都能在本章事务练习中跑出。更多连接规则见SQL 02 · JOIN 的几种语义。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>两张表之外，主键、金额与依赖怎么约定（见 06-选读 第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>难点不在选型，在「哪些东西必须在请求发生那一刻写下来」。用量与成本、任务状态、审计日志补不回来——原始响应体早没了。判据：可推导的能晚存，不可推导的必须当场存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对话按会话与消息拆表后，可以按键关联、按消息筛选和汇总。三个细节：用序号排序（同一秒的时间戳会撞）、模型名按条记（同一会话可换模型）、用唯一约束保护会话内序号。写回复和更新时间可以一起提交或一起回滚。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>11-长任务与队列.md｜为什么：</strong>06-1 第 1 节清单里「任务状态」那一行到那一章才落成表：jobs 表 + 一条原子认领语句。那条语句能成立，靠的正是本章的事务</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>12-限流配额与成本护栏.md｜为什么：本章逼你把 model / token 数 / cost_usd 按条记下来，那一章就是花这笔数据：配额扣减是「一个账本 + 一条带条件的 UPDATE」，成本归因要 user / feature / model 三个维度——当时没记，那里就查不出来</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>15-可观测性.md｜为什么：</strong>成本看板不是新建一套系统，就是把本章记的这几列按三个维度切开看。那一章的口径是「记钱，不要只记 token」——所以本章的 cost_usd 要当场算好</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数据这一关 19 · 隐私、脱敏与留存｜为什么：你刚设计的 messages 存的是用户原话。存多久、能不能拿去训练、删除请求怎么落到行上——建表时就该定，不是出事后再补</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>06-2 讲哪两个查询会先慢，以及线上的表怎么改结构。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 七类必存数据里，哪三类「事后补不回来」？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么把整段对话塞进一个 JSON 列，会在并发追加时出错？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. messages 为什么要有 seq 列，而不是按 created_at 排序？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 用量与成本、任务状态、审计日志。它们记的是事件发生那一瞬间的信息，事件过去后原始依据（那次请求的 token 数）就不存在了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 追加一条要整读 JSON → 改 → 整写回，两个请求读到同一份旧 JSON，后写的把先写的整段覆盖。按条筛选、连接和汇总时，还要使用数据库对 JSON 的支持，设计查询和索引。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 同一秒插入的两条 created_at 可能相同，只按时间戳排就无法确定同秒的先后。seq 明确会话内顺序，UNIQUE (conversation_id, seq) 保证同一会话的序号不重复。业务重试另用操作标识。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06-关系数据库.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06</span>
+          <span class="chapter-card-title">关系数据库</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-2</span>
+          <span class="chapter-card-title">哪两个查询会先慢？索引与线上的结构迁移</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

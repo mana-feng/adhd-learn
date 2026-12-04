@@ -1,0 +1,1074 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>18b-5 · 什么时候值得蒸馏？成本账与评估纪律 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="18b-5.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">18b-5 · 什么时候值得蒸馏？成本账与评估纪律</span>
+  <span class="prevnext"><a href="18b-4.html" aria-label="上一页">←</a>
+  <a href="18c-剪枝与稀疏化.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 18b-5</p>
+  <h1 id="page-title">18b-5 · 什么时候值得蒸馏？成本账与评估纪律</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>用决策表判断值不值得蒸馏，不只看任务窄不窄。成本常被低估：在相同 token 预算、在线老师的假设下训练算力约是只训学生的 2.79 倍；离线缓存 1T token 的 top-50 软标签要约 400 TB。评测绝不能用蒸馏数据，要分清训练集指标、老师一致性和真实任务质量。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>按决策表判断一个场景是否值得蒸馏；说出 2.79 倍和 400 TB 各用了哪些假设；分清训练集指标、老师一致性和真实任务质量。</p>
+  <p class="prereq"><strong>先修：</strong>18b-4；《模型上线之后》18（成本与容量）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 决策表：什么时候值得蒸馏</a><a href="#s2">2. 蒸馏的成本：这笔账常被低估</a><a href="#s3">3. 评估：绝不能在蒸馏数据上评</a><a href="#s4">回顾与衔接</a><a href="#_12">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>拿学生和老师的一致率当成任务质量。学生可以和老师高度一致，却和真实答案一样偏（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 决策表：什么时候值得蒸馏</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你的目标</th><th scope="col">可以比较的起点</th></tr></thead>
+  <tbody><tr><th scope="row">减少显存，不想更新权重</th><td>在目标硬件测试 PTQ；先确认质量和 kernel 支持</td></tr><tr><th scope="row">希望换成明显更轻的模型</th><td>比较现成小模型、任务微调、蒸馏或结构剪枝</td></tr><tr><th scope="row">窄任务需要定制行为</th><td>比较真实标签训练与老师监督，保留老师作基线</td></tr><tr><th scope="row">更换 tokenizer 或架构</th><td>序列级蒸馏是较直接路径；其他对齐方法需额外设计</td></tr><tr><th scope="row">硬件支持特定稀疏格式</th><td>评估匹配格式的稀疏化及其真实加速</td></tr><tr><th scope="row">质量必须满足严格约束</th><td>先定验收标准；量化、剪枝与蒸馏都不能先保证无损</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>蒸馏既能做任务专精，也可训练通用学生或压缩集成。它不是窄任务上的唯一赢家，也不是通用模型的“最差选择”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>学生可能在某项评测超过教师。用独立任务集和同预算基线判断提升，另测未参与训练的通用能力与关键分组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>部署时，用同一硬件、推理引擎、精度与输入输出长度分布对照教师、未蒸馏学生和蒸馏学生。分类任务在同一批量下记录分类延迟、每秒处理图片数与峰值显存。生成式服务在同一到达负载下记录首 token 时间（TTFT）、首 token 后平均每输出一个 token 的时间（TPOT）、达标吞吐与峰值显存。学生参数较少只减少部分负担，算子支持、缓存及批处理都会影响实际速度。见第 20 章的服务验收口径。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 蒸馏的成本：这笔账常被低估</h2>
+  <p>先把 2.8 倍放回它的假设里。以下仅是同 token 数、相近架构、每一步都在线跑老师的粗略计算量估计。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>以 1.3B 学生的一次前向为 1 单位，并假设前向成本正比于参数量：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">项目</th><th scope="col">假设计算量</th></tr></thead>
+  <tbody><tr><th scope="row">学生前向 + 反向</th><td>约 3</td></tr><tr><th scope="row">7B 老师前向</th><td>7 / 1.3 ≈ 5.38</td></tr><tr><th scope="row">在线蒸馏合计</th><td>约 8.38</td></tr><tr><th scope="row">与只训练学生相比</th><td>8.38 / 3 ≈ 2.79 倍</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在这组假设下，老师约占 64.2% 计算量；不是任何蒸馏都比从零训练贵 2.8 倍。真实 token 数、训练轮数、架构、缓存与利用率可能不同，也不能把计算量比例直接等同墙钟时间或账单。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>离线缓存的账另算。假设每个位置只存 top-50，每项用 4 字节数值 + 4 字节索引：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">数量</th><th scope="col">未压缩的缓存预算</th></tr></thead>
+  <tbody><tr><th scope="row">每 token</th><td>50 × 8 = 400 字节</td></tr><tr><th scope="row">100B token</th><td>40 TB</td></tr><tr><th scope="row">1T token</th><td>400 TB</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里 B 表示十亿、T 表示万亿，TB 按十进制；还没包含元数据。词表 128k 不直接出现在这条 top-50 存储式里；存完整词表会更多。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>可以比较更小的 top-k（如 5–20）、较低数值精度、分片重算或只存生成序列。截断 top-k 已不是完整分布，需要决定剩余概率质量如何处理；不能截完不管归一化就叫完整 KL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只存文本或 token ID 通常少很多，但压缩倍数受编码和数据组成影响。离线缓存减少重复老师计算，也会增加生成、读写与存储成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>回本怎么估？先算新增训练、数据、评测和部署的一次性成本，再除以每月净节约；只有净节约为正时，这个回本月数才有意义。不能把“每月省 40%”和“三个月工程量”直接相除，见成本与容量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 评估：绝不能在蒸馏数据上评</h2>
+  <p class="xm-labeled-paragraph"><strong>标题里的“不能”指：</strong>不能用学生训练集上的分数，替代独立的泛化验收。训练集指标仍可用于调试与检查是否学会拟合。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>还要分清两种目标：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>老师一致性：</strong>学生是否复现老师行为，可用老师输出对比。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>真实任务质量：</strong>学生是否答对，需要独立可靠的答案；老师的输出不自动是真值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>预留未用于训练和调参的测试样本，核对去重与污染；再按目标场景做时间、来源或关键人群验证。另建包含老师已知错误的诊断集，报告它与代表性测试集的区别，不能混成一个总体成功率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>训练、缓存、评测与部署一起算账，不能照搬固定成本倍数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>全景导论 06｜这里的位置：</strong>部署侧的质量、速度与成本取舍</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>模型上线 18｜这里的位置：</strong>用同一货币和时间口径计算净节约</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>18c 剪枝与稀疏化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_12">✅ 检查点</h2>
+  <p>1. 2.79 倍与 400 TB 分别用了哪些假设？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 蒸馏只适合窄任务吗？怎样判断是否值得？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 训练集指标、老师一致性和真实任务质量如何区分？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 2.79 倍假设相同 token 预算、前向随参数量线性及在线老师；400 TB 假设 1T token、每项 8 字节的 top-50 缓存，不含额外开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 不是。它可用于通用、专用或同尺寸学生。与合适基线同预算比较，任务和分群达标后，再算总成本和净节约。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 训练集指标可调试，不能代替泛化验收；与老师一致也不等于真实正确。独立样本与可靠答案缺一不可。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="18b-4.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">18b-4</span>
+          <span class="chapter-card-title">事故复盘：整体掉 1 个点，某个人群掉 15 个点</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="18c-剪枝与稀疏化.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">18c</span>
+          <span class="chapter-card-title">剪枝与稀疏化</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

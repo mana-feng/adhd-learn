@@ -1,0 +1,1288 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12-1 · 为什么护栏要三层？令牌桶与固定窗口的边界漏洞 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="12-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">12-1 · 为什么护栏要三层？令牌桶与固定窗口的边界漏洞</span>
+  <span class="prevnext"><a href="12-限流配额与成本护栏.html" aria-label="上一页">←</a>
+  <a href="12-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 12-1</p>
+  <h1 id="page-title">12-1 · 为什么护栏要三层？令牌桶与固定窗口的边界漏洞</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>AI 接口被刷爆，代价是账单，所以护栏要三层：限流管「多快」、配额管「多少」、全局预算拉闸管「今天最多亏多少」。限流用令牌桶：滴速是长期允许的速率，桶容量是允许多大的突发；固定窗口计数在跨桶那一瞬间能放进两倍流量。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出三层护栏各管什么、单位是什么；用「每分钟 10 次 × 1440 分钟」说明限流为什么挡不住配额要挡的事；说出令牌桶两个参数各对应什么；说出固定窗口的边界漏洞。</p>
+  <p class="prereq"><strong>先修：</strong>04 调用层（单价表与用量记录）；11 长任务与队列。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 三层护栏，缺一不可</a><a href="#s2">2. 慢慢进来的请求，也可能把位置占满</a><a href="#s3">3. 限流：令牌桶</a><a href="#s4">4. 固定窗口的边界漏洞</a><a href="#s5">回顾与衔接</a><a href="#_13">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为请求次数没超限，服务就有空位。每分钟才来 3 个长文档总结，两个并发位置也可能在第 10 秒就占满了（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 三层护栏，缺一不可</h2>
+  <p>普通接口被刷爆，代价是服务器变慢；AI 接口被刷爆，代价是账单。所以护栏必须有三层 —— 限流管「多快」、配额管「多少」、全局预算拉闸管「今天最多亏多少」。只做第一层的人非常多，而能一夜烧掉几万块的，恰恰是第三层要防的那种事故。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">层</th><th scope="col">管什么</th><th scope="col">单位</th><th scope="col">不做的后果</th></tr></thead>
+  <tbody><tr><th scope="row">① 限流</th><td>每个用户多快</td><td>次 / 分钟</td><td>一个脚本把你的并发和上游速率打满，其他人全排队</td></tr><tr><th scope="row">② 配额</th><td>每个用户多少</td><td>token / 钱 / 月</td><td>单个用户一个月慢慢悠悠花掉几千块，限流永远不会触发</td></tr><tr><th scope="row">③ 全局预算拉闸</th><td>整个应用今天最多花多少</td><td>钱 / 天</td><td>一个 bug 循环调 API，一夜烧穿全年预算</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>为什么限流挡不住配额要挡的事：</strong>限流是「每分钟 10 次」，一天 1440 分钟 = 14400 次上限。一个用户老老实实地每分钟 9 次跑一整天，从头到尾没触发过任何限流 —— 但账单是真的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 慢慢进来的请求，也可能把位置占满</h2>
+  <p>长文档总结要运行一阵子。假设服务只允许同时处理 2 个总结，每个要占用 20 秒。前两个在第 0 秒和第 5 秒开始，第 10 秒来了第三个。这一分钟才到 3 次，远低于每分钟 10 次的入口限速，但前两个要到第 20 秒和第 25 秒才完成，第 10 秒时没有空位。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 0 秒：</strong>第 1 个总结开始，占 1 个位置。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 5 秒：</strong>第 2 个总结开始，2 个位置都占了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 10 秒：</strong>第 3 个总结通过入口限速，等待空位或被拒绝。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>并发（Concurrency）数这一刻仍在处理的任务，单位是「个」；请求速率数一段时间内来的请求，单位是「次 / 分钟」等。给在途调用单设上限，可限制同时占用的资源。个人月配额和全局日预算继续管这批请求总共能用掉多少，哪怕它们彼此间隔很久。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 限流：令牌桶</h2>
+  <p><strong>令牌桶的形状是：</strong>一个桶按固定速率往里滴令牌，桶有容量上限；来一个请求就拿走一个，没得拿就拒绝。两个参数分别对应两件事：滴速 = 长期允许的速率，桶容量 = 允许多大的突发。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面的独立TokenBucket实验保留了两位小数的舍入返回。代码注释和print把它称作Retry-After，仅可按内部/展示等待值理解，不能直接用作合规HTTP响应头，也不代表未舍入精确等待；后面的中间件例会保留原始wait再转换。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> time</span>
+
+
+<span class="k">class</span><span> TokenBucket:</span>
+<span class="k">    def</span><span> __init__(self, rate, burst, clock=time.monotonic):</span>
+<span>        self.rate, self.burst = rate, burst   </span><span class="c1"># 每秒补几个 / 桶最多装几个</span>
+<span>        self.tokens, self.clock = </span><span class="nb">float</span><span>(burst), clock</span>
+<span>        self.ts = clock()</span>
+
+<span class="k">    def</span><span class="nf"> take</span><span>(self, n=</span><span class="mi">1</span><span>):</span>
+<span>        now = self.clock()</span>
+<span class="c1">        # ⭐ 不开线程定时补令牌：用「距上次过了多久」现算，少一个线程也不会漂</span>
+<span>        self.tokens = </span><span class="nb">min</span><span>(self.burst, self.tokens + (now - self.ts) * self.rate)</span>
+<span>        self.ts = now</span>
+<span class="k">        if</span><span> self.tokens >= n:</span>
+<span>            self.tokens -= n</span>
+<span class="k">            return</span><span class="k"> True</span><span>, </span><span class="mi">0.0</span>
+<span class="c1">        # ⭐ 拒绝时顺手算出「等多久才够」——这个数直接写进 Retry-After 响应头</span>
+<span class="k">        return</span><span class="k"> False</span><span>, </span><span class="nb">round</span><span>((n - self.tokens) / self.rate, </span><span class="mi">2</span><span>)</span>
+
+
+<span>now = [</span><span class="mi">0.0</span><span>]                                   </span><span class="c1"># 假时钟，让结果可复现</span>
+<span>b = TokenBucket(rate=</span><span class="mi">2</span><span>, burst=</span><span class="mi">5</span><span>, clock=</span><span class="k">lambda</span><span>: now[</span><span class="mi">0</span><span>])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"桶满时连发 7 次:"</span><span>, [b.take()[</span><span class="mi">0</span><span>] </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">7</span><span>)])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"被拒时 Retry-After:"</span><span>, b.take()[</span><span class="mi">1</span><span>], </span><span class="s2">"秒"</span><span>)</span>
+<span>now[</span><span class="mi">0</span><span>] += </span><span class="mi">3.0</span><span class="c1">                                 # 等 3 秒补 6 个，但桶只装得下 5 个</span>
+<span class="nb">print</span><span>(</span><span class="s2">"等 3 秒后再连发 7 次:"</span><span>, [b.take()[</span><span class="mi">0</span><span>] </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">7</span><span>)])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这个假时钟实验中，桶满时前 5 次通过、后 2 次被拒，已舍入的内部/展示等待值为0.5秒；等3秒后又是5通过2拒（补了6个但桶只装5个）。缺的令牌数÷滴速给出内部等待秒数；这里保留的 round(..., 2) 结果不是未舍入精确值，也不能直接作为HTTP字段。该例0.5秒若以合法数字头表示，应为 Retry-After: 1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 固定窗口的边界漏洞</h2>
+  <p class="xm-labeled-paragraph"><strong>另一种常见实现是固定窗口计数：</strong>按整分钟分桶，每桶限 N 次。省内存，但跨桶那一瞬间能放进两倍流量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测（把 59.0–59.9 秒的 10 次和 60.0–60.9 秒的 10 次喂进去，限额是「每 60 秒 10 次」）：固定窗口放过 20 次，滑动窗口只放过 10 次。这 20 次落在 2 秒之内。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">固定窗口</th><th scope="col">滑动窗口（记录每次时刻）</th><th scope="col">令牌桶</th></tr></thead>
+  <tbody><tr><th scope="row">内存</th><td>一个计数器</td><td>跟着 QPS 走</td><td>两个数</td></tr><tr><th scope="row">边界</th><td>能放进两倍</td><td>精确</td><td>精确</td></tr><tr><th scope="row">突发</th><td>说不清</td><td>不允许</td><td>参数可调</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>多实例部署时，桶必须是共享的。每个进程各持一个桶 = 实际限额乘以进程数。放 Redis 里，并且用一个 Lua 脚本把「读 + 算 + 写」做成一次原子操作 —— 分成三次命令，中间那道缝就是超发的来源。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">可跳过：共享限流里的原子性，不等于SQL式回滚</h3>
+  <p>Pipeline把命令批量发送，主要减少往返和协议开销；它自身不承诺一组命令隔离执行。若第二条依赖第一条读回的结果，客户端仍要等待/计算，不能把“批量GET/SET”当作原子限流。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MULTI/EXEC把命令排队，在EXEC时按序执行、不与其他客户端命令交错；DISCARD丢弃尚未执行的队列，不是EXEC后的撤销。排队期的语法/参数等错误可能使EXEC整体拒绝；执行期类型错误则在对应回复中报错，其他已排队命令仍会执行，不能假定都自动回滚。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>一个教学预期轨迹（未跑Redis）：</strong>初始quota=0，MULTI中排入INCR quota、对字符串key错误使用LPUSH、INCR quota；执行期中间那条类型错误不自动撤销两次合法INCR，quota可到2。客户必须检查EXEC中每条结果，不能只看“发过EXEC”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>WATCH用于乐观比较更新：</strong>先监视key、读取并计算，再MULTI提交；被监视值在EXEC前变化会使提交中止，客户端重新读取并有界重试。它不是长期持有的互斥锁，连接状态/连接池使用要正确。Redis7.2中相关过期变化也在监视语义内；不要套用旧版本的例外。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Lua适合把当前限流的读、条件判断和写放到服务器一次执行，执行期间不与其他客户端操作交错；长脚本也会阻塞服务。这里的原子执行不应被理解成遇任何运行错误都自动恢复SQL事务前的状态：先验证类型、参数和上限，再写，并设计失败/重试结果检查。跨数据库/对象服务的副作用更不在脚本原子性里。依据 Redis事务、Pipeline、Lua执行说明；本节不做服务器线程或全局分布式事务教程。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>限流管多快、配额管多少、全局预算拉闸管总花费；依赖故障熔断另管上游健康，按 closed → open → half-open 限量探测，成功恢复、失败再冷却。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>接进真实产品｜为什么：</strong>那边的「护栏」管模型说了什么（结构化输出、内容审核），本章的护栏管花了多少钱。两种护栏都要，别互相替代</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>12-2 讲配额和全局预算怎样原子扣减，以及护栏挂在哪一层。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_13">✅ 检查点</h2>
+  <p>1. 三层护栏分别管什么？各自的单位是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么「每分钟 10 次」的限流挡不住配额要挡的事？给出算式。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 令牌桶的两个参数各对应什么？内部等待秒数怎样转换成合法的数字形式 Retry-After？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 固定窗口的边界漏洞是什么？本章那个实测里两种实现分别放过了几次？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 第 10 秒到达的第三个总结，通过了入口限速却没开始执行。哪项资源用完了？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 限流管「多快」（次/分钟）、配额管「多少」（token 或钱 / 月）、全局预算拉闸管「今天最多亏多少」（钱/天）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 每分钟 10 次 × 1440 分钟 = 一天 14400 次上限。一个用户每分钟 9 次跑一整天，从没触发过限流，但账单是真的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 滴速 = 长期允许的速率，桶容量 = 允许多大的突发。缺的令牌数÷滴速是内部等待秒数；对有限非负原始wait，本例用 str(math.ceil(wait)) 生成ASCII非负整数字段。0.5秒对应头值1，0.004→1、1.004→2；精确零→0合法。不能先做展示舍入；负数和非有限值明确排除。429允许而非强制携带该头，本应用能算出时应主动提供。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 按整分钟分桶，跨桶那一瞬间能放进两倍流量。实测（限「每 60 秒 10 次」）：固定窗口放过 20 次，滑动窗口放过 10 次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 用完的是并发位置。第 10 秒前两个任务都未完成，2 个位置已占满。这一分钟的 3 次到达还没碰到入口速率上限。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="12-限流配额与成本护栏.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12</span>
+          <span class="chapter-card-title">限流、配额与成本护栏</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="12-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12-2</span>
+          <span class="chapter-card-title">配额与全局预算怎样扣才不超？护栏挂在哪一层</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

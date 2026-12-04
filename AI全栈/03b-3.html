@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03b-3 · 状态码怎么返？谁的错、要不要重试 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="03b-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03b-3 · 状态码怎么返？谁的错、要不要重试</span>
+  <span class="prevnext"><a href="03b-2.html" aria-label="上一页">←</a>
+  <a href="03b-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 03b-3</p>
+  <h1 id="page-title">03b-3 · 状态码怎么返？谁的错、要不要重试</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>4xx 是请求侧的错，5xx 是服务器没完成，但要不要重试还得看能否恢复、重发是否安全、预算够不够。401 先处理凭证，403 不能用同一凭证原样重试；「存不存在」本身敏感时，跨租户访问返回 404；校验按「认人 → 归属 → 权限 → 状态」的顺序。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>给一组错误场景选状态码，并说出客户端该重试还是进死信；说出 409 什么时候能靠等待恢复；按顺序写出返回 401、404、403、409 的校验。</p>
+  <p class="prereq"><strong>先修：</strong>03b-2；04 调用层（客户端的重试白名单）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 状态码：判据是「谁的错、要不要重试」</a><a href="#s2">2. 409、跨租户与校验顺序</a><a href="#s3">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>401 和 403 混用。用户登录成功又被跳回登录页，无限循环，日志里全是成功的登录（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 状态码：判据是「谁的错、要不要重试」</h2>
+  <p>状态码先说明处理结果，重试还要单独判断。4xx 表示请求侧错误，5xx 表示服务器未能完成请求；这不是「4xx 永不重试、5xx 一定重试」的开关。先看具体错误能否恢复，再看重发是否安全，最后设次数和时间预算。生成请求超时，也可能已经生成并扣费。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">成功侧</th><th scope="col">意思</th><th scope="col">用在哪</th></tr></thead>
+  <tbody><tr><th scope="row">200</th><td>当前请求处理成功</td><td>例如成功读取任务状态，任务本身可能仍在运行</td></tr><tr><th scope="row">201 Created</th><td>新资源已经存在了</td><td>创建会话后，本例用 Location 给出它的地址</td></tr><tr><th scope="row">202 Accepted</th><td>收到了，但还没答应你它会成功</td><td>接受生成请求，本例提供任务地址供查询</td></tr><tr><th scope="row">204 No Content</th><td>成了，没有 body</td><td>DELETE、纯状态切换。前端别去 JSON.parse(&quot;&quot;)</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">4xx</th><th scope="col">它在回答的问题</th><th scope="col">典型场景</th></tr></thead>
+  <tbody><tr><th scope="row">400</th><td>我根本没读懂你的请求</td><td>body 不是合法 JSON、必需的头缺了</td></tr><tr><th scope="row">401</th><td>我不知道你是谁</td><td>没带 token / 过期。要带 WWW-Authenticate</td></tr><tr><th scope="row">403</th><td>读懂请求，但拒绝执行</td><td>只读 token 想写、免费版调付费模型</td></tr><tr><th scope="row">404</th><td>它不存在（或：我不打算告诉你它存不存在）</td><td>id 写错、跨租户访问</td></tr><tr><th scope="row">409</th><td>请求没问题，是资源现在的状态不允许</td><td>对已经 done 的 job 发取消</td></tr><tr><th scope="row">422</th><td>我读懂了，但内容不合法</td><td>max_tokens=99999、空 message（03 章那行）</td></tr><tr><th scope="row">429</th><td>你太快了 / 额度不够</td><td>协议允许带 Retry-After，并非必带；本项目尽量提供（12 章讲计算）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>401 vs 403 一句话：</strong>401 先按认证挑战处理缺失或无效凭证；403 表示当前请求被拒，不应自动以同凭证原样重试。新凭证或权限/策略改变可能恢复请求，403 也可能与凭证无关，不能一律跳登录页（RFC 9110 §15.5.4）。混用的症状很典型：用户登录成功、被跳回来、又是 403、又跳登录 —— 无限循环，而日志里全是成功的登录。400 vs 422 就没那么要紧（FastAPI 里 Pydantic 校验失败默认 422，两者在重试语义上同一档），写出来只是为了让你知道哪些地方不随便。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 409、跨租户与校验顺序</h2>
+  <p>409 表示请求与资源当前状态冲突。对已完成的 job 发取消，等一会儿也不会重新变成可取消；应查询状态并结束这次动作。若接口明确把短暂锁冲突映射为 409，才可能在有上限的退避后重试；版本冲突往往要先取新版本并合并，不能原样盲发。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>补全后的分诊表 —— 这就是 11 章那条规则缺的另一半：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">服务端返回</th><th scope="col">谁的错</th><th scope="col">客户端该做</th><th scope="col">队列里</th></tr></thead>
+  <tbody><tr><th scope="row">400 / 422</th><td>你</td><td>改请求再发</td><td>死信</td></tr><tr><th scope="row">401</th><td>你（凭证）</td><td>去登录，拿新凭证再发</td><td>死信（后台任务没法「去登录」）</td></tr><tr><th scope="row">403</th><td>你（权限）</td><td>不以同凭证原样自动重试；先核对权限/策略</td><td>死信</td></tr><tr><th scope="row">404</th><td>你（大概）</td><td>别再发了</td><td>死信。例外：刚创建就查会撞时序，退避重试一两次</td></tr><tr><th scope="row">409</th><td>资源状态冲突</td><td>查状态；按错误类型解决冲突</td><td>可恢复且重发安全才有限重试；已完成任务不再取消</td></tr><tr><th scope="row">429</th><td>你太快 / 额度</td><td>有有效 Retry-After 则等待；缺省按本地退避策略，不立即连发</td><td>确认可恢复及重发安全后，在预算内重试</td></tr><tr><th scope="row">5xx / 超时</th><td>我</td><td>判断是否瞬时故障，核对是否已执行</td><td>幂等或有可靠去重保护，且预算允许才退避</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>跨租户到底返 404 还是 403？16 章那条验收项写的是「用 A 的 token 请求 B 的资源 id → 404 / 403」，两个都算过、没说选哪个。判据在这儿：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>403 承认了「这个 id 存在」。id 一旦可枚举，它就成了探测接口 —— 拿一个合法账号就能数出你有多少客户、哪些 id 是活的。判据：如果「存在与否」本身是敏感的，就返 404。代价是你自己排查时也分不清「真没有」和「没权限」，解法是对外统一 404、日志里记真实原因和 trace_id（03 章那条原则）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 五个 4xx 各自在回答哪个问题：判据不是"错了"，是"谁的错、要不要重试"</span>
+<span class="k">from</span><span> fastapi </span><span class="k">import</span><span> FastAPI, Header, HTTPException</span>
+<span class="k">from</span><span> fastapi.testclient </span><span class="k">import</span><span> TestClient</span>
+<span class="k">from</span><span> pydantic </span><span class="k">import</span><span> BaseModel, Field</span>
+
+<span>app = FastAPI()</span>
+<span>TOKENS = {</span><span class="s2">"t_u1"</span><span>: (</span><span class="s2">"u1"</span><span>, </span><span class="k">True</span><span>), </span><span class="s2">"t_ro"</span><span>: (</span><span class="s2">"u1"</span><span>, </span><span class="k">False</span><span>)}   </span><span class="c1"># token -> (谁, 能不能写)</span>
+<span>JOBS = {</span><span class="s2">"j_run"</span><span>: (</span><span class="s2">"u1"</span><span>, </span><span class="s2">"running"</span><span>), </span><span class="s2">"j_done"</span><span>: (</span><span class="s2">"u1"</span><span>, </span><span class="s2">"done"</span><span>), </span><span class="s2">"j_other"</span><span>: (</span><span class="s2">"u2"</span><span>, </span><span class="s2">"running"</span><span>)}</span>
+
+
+<span class="k">class</span><span> CancelIn(BaseModel):</span>
+<span>    reason: </span><span class="nb">str</span><span> = Field(min_length=</span><span class="mi">1</span><span>, max_length=</span><span class="mi">200</span><span>)   </span><span class="c1"># ⭐ 空 reason 进业务之前就被 422 挡掉</span>
+
+
+<span class="nf">@app.post</span><span>(</span><span class="s2">"/jobs/{jid}/cancellation"</span><span>)</span>
+<span class="k">def</span><span class="nf"> cancel</span><span>(jid: </span><span class="nb">str</span><span>, body: CancelIn, authorization: </span><span class="nb">str</span><span> = Header(default=</span><span class="s2">""</span><span>)):</span>
+<span>    who = TOKENS.get(authorization[</span><span class="mi">7</span><span>:]) </span><span class="k">if</span><span> authorization.startswith(</span><span class="s2">"Bearer "</span><span>) </span><span class="k">else</span><span class="k"> None</span>
+<span class="k">    if</span><span> who </span><span class="k">is</span><span class="k"> None</span><span>:                                     </span><span class="c1"># ⭐ 401 = 不知道你是谁，换个凭证可能就行</span>
+<span class="k">        raise</span><span> HTTPException(</span><span class="mi">401</span><span>, </span><span class="s2">"unauthenticated"</span><span>, headers={</span><span class="s2">"WWW-Authenticate"</span><span>: </span><span class="s2">"Bearer"</span><span>})</span>
+<span>    me, can_write = who</span>
+<span>    owner, status = JOBS.get(jid, (</span><span class="k">None</span><span>, </span><span class="k">None</span><span>))</span>
+<span class="k">    if</span><span> owner != me:                                     </span><span class="c1"># ⭐ 别人的也返 404：403 会承认它存在</span>
+<span class="k">        raise</span><span> HTTPException(</span><span class="mi">404</span><span>, </span><span class="s2">"no such job"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> can_write:                                   </span><span class="c1"># ⭐ 403 = 知道你是谁但不许，别跳登录页</span>
+<span class="k">        raise</span><span> HTTPException(</span><span class="mi">403</span><span>, </span><span class="s2">"read-only token"</span><span>)</span>
+<span class="k">    if</span><span> status != </span><span class="s2">"running"</span><span>:                             </span><span class="c1"># ⭐ 409 = 资源【现在的状态】不允许</span>
+<span class="k">        raise</span><span> HTTPException(</span><span class="mi">409</span><span>, </span><span class="s2">"job already "</span><span> + status)</span>
+<span class="k">    return</span><span> {</span><span class="s2">"status"</span><span>: </span><span class="s2">"cancelling"</span><span>}</span>
+
+
+<span>c, ok = TestClient(app), {</span><span class="s2">"reason"</span><span>: </span><span class="s2">"点错了"</span><span>}</span>
+<span class="k">for</span><span> tok, jid, body </span><span class="k">in</span><span> [(</span><span class="s2">""</span><span>, </span><span class="s2">"j_run"</span><span>, ok), (</span><span class="s2">"t_u1"</span><span>, </span><span class="s2">"j_run"</span><span>, {</span><span class="s2">"reason"</span><span>: </span><span class="s2">""</span><span>}),</span>
+<span>                       (</span><span class="s2">"t_u1"</span><span>, </span><span class="s2">"j_other"</span><span>, ok), (</span><span class="s2">"t_ro"</span><span>, </span><span class="s2">"j_run"</span><span>, ok),</span>
+<span>                       (</span><span class="s2">"t_u1"</span><span>, </span><span class="s2">"j_done"</span><span>, ok), (</span><span class="s2">"t_u1"</span><span>, </span><span class="s2">"j_run"</span><span>, ok)]:</span>
+<span>    h = {</span><span class="s2">"Authorization"</span><span>: </span><span class="s2">"Bearer "</span><span> + tok} </span><span class="k">if</span><span> tok </span><span class="k">else</span><span> {}</span>
+<span class="nb">    print</span><span>(c.post(</span><span class="k">f</span><span class="s2">"/jobs/</span><span>{jid}</span><span class="s2">/cancellation"</span><span>, json=body, headers=h).status_code, end=</span><span class="s2">" "</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>六个用例依次是「没带 token / reason 空串 / 别人的 job / 只读 token / 已经 done 了 / 正常」，实跑输出 401 422 404 403 409 200。判断顺序本身也是设计：先认人（401）→ 判归属（404）→ 判权限（403）→ 判状态（409）。颠倒会漏信息 —— 先判状态的话，别人靠「这个 id 返 409 而不是 404」就能推断出它存在且正在运行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>流式请求的分界是响应头已经发出。输入有误且响应还没开始时，可以直接返回 4xx。已经以 200 开始流式响应后，后续失败用正文事件报告，或由客户端根据提前断流判断。见第 05 章。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>状态码说明结果；可恢复性、重发安全和预算共同决定是否重试。201 = 已经成了喏在这儿，202 = 排上了成不成还不知道；401 先处理认证凭证，403 先核对拒绝原因，不以同凭证原样自动重试（混用会造成登录无限循环，而日志里全是成功的登录）。409 要先解决状态冲突；已完成任务的取消不应盲目重试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>跨租户返 404 还是 403：</strong>403 承认了这个 id 存在，所以存在性本身敏感就返 404，代价是自己排查分不清——解法是对外 404、日志记真实原因和 trace_id。判断顺序也是设计：认人 → 归属 → 权限 → 状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>流式响应头发出后，后续失败要看正文事件和流是否正常结束。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>04 · 调用层｜为什么：</strong>那张重试白名单是客户端视角，本章是服务端视角。两张表必须对得上 —— 你返的码，别人正是按那张表处置的</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>05 · 流式输出｜为什么：</strong>唯一一处状态码用不了的地方 —— 所以本章这些码必须在第一个字之前全部用完</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>08 · 认证会话与多租户｜为什么：</strong>401 / 403 / 404 的选择在那一章变成越权防御：本章给「返哪个码」的判据，那一章讲怎么从结构上保证不漏</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>03b-4 把资源、方法和状态码放进一次真实对话：会话、任务和结果消息各有地址。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 401 和 403 分错会造成什么具体症状？跨租户访问该返 404 还是 403，判据和代价各是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 409 是否一定能靠等待恢复？已完成任务取消与短暂锁冲突分别怎么办？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 401 是缺少有效认证凭证，先按认证挑战处理；403 是当前请求被拒，不以同凭证原样自动重试。新凭证或权限/策略改变可能恢复，不能因 403 固定跳登录。混用的症状是登录成功 → 又被跳回登录页 → 无限循环，而日志里全是成功的登录。跨租户判据：403 承认了这个 id 存在，id 可枚举时就成了探测接口，所以「存在与否本身敏感就返 404」。代价是自己排查时分不清「真没有」和「没权限」，解法是对外 404、日志里记真实原因和 trace_id。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 409 是资源状态冲突。已完成的任务不能通过等待变回可取消；短暂锁冲突也只有在契约说明可恢复、重发安全且有预算时才退避。不能按状态码统一决定重试或死信。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03b-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03b-2</span>
+          <span class="chapter-card-title">方法是承诺：为什么不能把删除写成 GET？</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03b-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03b-4</span>
+          <span class="chapter-card-title">一次对话既是资源又是长任务：201、202 与任务查询</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

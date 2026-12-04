@@ -1,0 +1,615 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03b-5 · 错误响应：状态码定大方向，code 定细节；换个栈怎么对应 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="03b-5.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03b-5 · 错误响应：状态码定大方向，code 定细节；换个栈怎么对应</span>
+  <span class="prevnext"><a href="03b-4.html" aria-label="上一页">←</a>
+  <a href="03c-幂等与条件请求.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 03b-5</p>
+  <h1 id="page-title">03b-5 · 错误响应：状态码定大方向，code 定细节；换个栈怎么对应</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>状态码全世界共用，code 是你自己的词表，同一个 code 永远对应同一个状态码。用户超限返回 429，你自己的上游额度不够返回 503。换栈时 HTTP 语义不变，真正会变的是校验失败默认返回哪个状态码。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>为一组错误场景写出状态码和 code；说出用户本月额度用完时，本项目为什么返回 403 + quota_exhausted；说出代码搬到 Node 或 Go 时哪一行会变，为什么监控上看不出来。</p>
+  <p class="prereq"><strong>先修：</strong>03b-3；03 后端骨架（code、message、trace_id 的错误形状）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 错误响应：状态码定大方向，code 定细节</a><a href="#s2">2. 换个栈怎么对应</a><a href="#s3">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>原样透传上游的 429。用户会以为是自己发太快，其实是你的上游额度不够，应返回 503（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 错误响应：状态码定大方向，code 定细节</h2>
+  <p>第 3 章已经把形状定死了（code 机器码 + message 人话 + trace_id），这里只补两条关系：① 状态码全世界共用，code 是你自己的词表 —— prompt_too_long、quota_exhausted 不该编进状态码，更别自定义 4xx 码（比如返 460），中间层不认识它，一律当普通 4xx 处理。② 同一个 code 必须永远对应同一个状态码；把这个映射写成一张表放进代码，别散在各个 raise 里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">场景</th><th scope="col">状态码</th><th scope="col">code</th><th scope="col">队列里</th></tr></thead>
+  <tbody><tr><th scope="row">prompt 超长</th><td>422</td><td>prompt_too_long</td><td>死信</td></tr><tr><th scope="row">内容被安全策略拒绝</th><td>422</td><td>content_blocked</td><td>死信（这是判断结果不是故障，04 章原话）</td></tr><tr><th scope="row">用户发太快</th><td>429 + Retry-After</td><td>rate_limited</td><td>重试</td></tr><tr><th scope="row">你的上游额度不够</th><td>503，恢复时间可估时可带 Retry-After</td><td>upstream_unavailable</td><td>先判断故障能否恢复、重发是否安全，再在预算内等待或重试</td></tr><tr><th scope="row">job 已完成，不能取消</th><td>409</td><td>job_not_cancellable</td><td>不重试，也不算失败</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>倒数第二行是 03 章立的那条：</strong>用户超限 429，你自己的上游额度不够 503 —— 原样透传上游的 429，用户会以为是自己发太快了。这里要向用户说明限制的恢复条件，不能把所有配额问题都表现成「再等一下」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本项目把暂时速率限制与需人工处理的配额耗尽分开编码。能计算恢复时间时提供 Retry-After，但它是否存在不是选择 429 的协议判据。本月额度耗尽且需充值时，本项目选择 403 + quota_exhausted，提示用户处理；其他 API 可以约定为 429。客户端应读业务 code，不能仅凭有无这个头猜测何时恢复。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 换个栈怎么对应</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">概念</th><th scope="col">Python / FastAPI（本板块主栈）</th><th scope="col">Node（Express / Hono）</th><th scope="col">Go</th></tr></thead>
+  <tbody><tr><th scope="row">路由带路径参数</th><td>@app.get(&quot;/conversations/{cid}&quot;)</td><td>app.get('/conversations/:cid')</td><td>Go 1.22+ 标准库：mux.HandleFunc(&quot;GET /conversations/{cid}&quot;, h)</td></tr><tr><th scope="row">指定状态码</th><td>status_code=202</td><td>res.status(202) ／ c.json(x, 202)</td><td>w.WriteHeader(http.StatusAccepted)</td></tr><tr><th scope="row">设 Location 头</th><td>resp.headers[&quot;Location&quot;] = ...</td><td>res.location(url)</td><td>w.Header().Set(&quot;Location&quot;, ...)</td></tr><tr><th scope="row">抛带码的错误</th><td>raise HTTPException(409, ...)</td><td>抛 HTTPException ／ next(err)</td><td>返回 error，自己映射成码</td></tr><tr><th scope="row">校验失败默认给哪个码</th><td>422（Pydantic 自动）</td><td>要自己定（Zod 失败你自己 catch，常写成 400）</td><td>没有默认，全靠自己判</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>表里没有「方法语义、状态码语义」这一行，是因为那一件事三家一模一样 —— 它属于 HTTP，不属于框架，换栈根本不会动它。所以这张表要看出的是：只有最后一行三家真不同，而它恰恰是换栈时最容易被忽略的一行。客户端如果按 422 分诊「参数不合法」，代码搬到 Node 就全掉进 400 分支 —— 而两个码都是 4xx、都进死信，粗粒度监控完全看不出来，只有细粒度的错误分类会静默失真。剩下几行的差别全是拼写差别。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>429 的 Retry-After 是可选字段。暂时速率限制与需充值的配额耗尽，在本项目用不同 code 和处理提示区分，不能拿字段是否存在当协议分界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>03 · 后端骨架｜为什么：</strong>03b-5 第 1 节直接接它的 code / message / trace_id，以及「用户超限 429、上游额度不够 503」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>12 · 限流配额与成本护栏｜为什么：</strong>429 的 Retry-After 怎么算。这是本项目的限流响应约定；协议允许 429 不带该字段，业务配额需结合 code 判断</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>03c 讲怎样让不幂等的 POST 也能安全重发。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 「用户配额用完了」该返 429 还是 403？本章给的判据是哪一句？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 换到 Node 或 Go，本章哪一行会真的变？为什么这个变化在监控上看不出来？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 区分暂时速率限制和需人工处理的配额耗尽，读业务 code。本项目分别使用 429 和 403；这不是协议唯一选择。429 的 Retry-After 可选，缺省不能理解为立即重试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 校验失败默认给哪个码：FastAPI / Pydantic 自动给 422，Node 里 Zod 要你自己 catch（常写成 400），Go 标准库没有默认。看不出来是因为 400 和 422 都是 4xx、都进死信，粗粒度监控完全一致，只有细粒度的错误分类会静默失真。其余几行三家一个字都不用改 —— 它们属于 HTTP 不属于框架。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03b-4.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03b-4</span>
+          <span class="chapter-card-title">一次对话既是资源又是长任务：201、202 与任务查询</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03c-幂等与条件请求.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03c</span>
+          <span class="chapter-card-title">幂等与条件请求：让「重试」变成安全动作</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,729 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-4 · a += b 和 a = a + b：数值梯度检查的事故 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="04-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-4 · a += b 和 a = a + b：数值梯度检查的事故</span>
+  <span class="prevnext"><a href="04-3.html" aria-label="上一页">←</a>
+  <a href="04-5.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 04-4</p>
+  <h1 id="page-title">04-4 · a += b 和 a = a + b：数值梯度检查的事故</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>a += b 原地改那块内存，别人手里的视图看得见；a = a + b 造一个新数组，再把名字重新绑过去。这是本章第二贵的坑的来源：数值梯度检查少写两个 .copy()，三个名字指向同一个数组，+eps 紧接着 -eps，梯度恒等于 0.0，事后打印 W 也看不出痕迹，排查的人会去逐行核对其实没错的反向传播公式。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 a += b 和 a = a + b 的区别，别人手里的视图看不看得见；说出梯度检查为什么必须各自 .copy()，以及这个错误为什么很难查出来。</p>
+  <p class="prereq"><strong>先修：</strong>04-3；03-4（原地运算时广播是单向的）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 3 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. a += b 和 a = a + b（兑现上一章的预告）</a><a href="#s2">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 a = a + b 和 a += b 只是写法不同。前者换了对象，后者改了别人也在用的那块内存（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. a += b 和 a = a + b（兑现上一章的预告）</h2>
+  <p>03-4 第 1 节末尾留了一句「这两个是两件不同的事」，这里是完整版：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">展开完整代码（48 行，原样保留）</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span class="c1"># ---- 同一个数组，两种写法 ----</span>
+<span>a = np.arange(</span><span class="mi">3</span><span>)</span>
+<span>v = a[:]                      </span><span class="c1"># 一个视图，代表「别人手里的引用」</span>
+<span>a += </span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"a += 1     之后  v ="</span><span>, v, </span><span class="s2">"  &#x3C;- 视图跟着变了"</span><span>)</span>
+
+<span>a = np.arange(</span><span class="mi">3</span><span>)</span>
+<span>v = a[:]</span>
+<span>a = a + </span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"a = a + 1  之后  v ="</span><span>, v, </span><span class="s2">"  &#x3C;- 视图没变，a 换了个新数组"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"            现在  np.shares_memory(a, v) ="</span><span>, np.shares_memory(a, v))</span>
+
+<span class="c1"># ---- 同一件事发生在函数参数上 ----</span>
+<span class="k">def</span><span class="nf"> center_inplace</span><span>(x):</span>
+<span>    x -= x.mean()             </span><span class="c1"># ⚠️ 原地：调用者的数组被改了</span>
+<span class="k">    return</span><span> x</span>
+
+<span class="k">def</span><span class="nf"> center_pure</span><span>(x):</span>
+<span>    x = x - x.mean()          </span><span class="c1"># ✅ 新数组：调用者不受影响</span>
+<span class="k">    return</span><span> x</span>
+
+<span>d = np.array([</span><span class="mi">1</span><span>., </span><span class="mi">2</span><span>., </span><span class="mi">3</span><span>.])</span>
+<span>center_inplace(d)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"\ncenter_inplace 之后 调用者的 d ="</span><span>, d, </span><span class="s2">" &#x3C;- 被改了"</span><span>)</span>
+
+<span>d = np.array([</span><span class="mi">1</span><span>., </span><span class="mi">2</span><span>., </span><span class="mi">3</span><span>.])</span>
+<span>center_pure(d)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"center_pure    之后 调用者的 d ="</span><span>, d, </span><span class="s2">" &#x3C;- 没被改"</span><span>)</span>
+
+<span class="c1"># ---- 数值梯度检查：站内那两行 .copy() 是承重的 ----</span>
+<span class="k">def</span><span class="nf"> loss</span><span>(w):</span>
+<span class="k">    return</span><span> (w ** </span><span class="mi">2</span><span>).sum()</span>
+
+<span>W = np.array([</span><span class="mi">3.0</span><span>, </span><span class="mi">4.0</span><span>])</span>
+<span>eps = </span><span class="mi">1e-5</span>
+
+<span>Wp = W.copy(); Wp[</span><span class="mi">0</span><span>] += eps          </span><span class="c1"># ✅ 站内 ml_md/08:207-208 的写法</span>
+<span>Wm = W.copy(); Wm[</span><span class="mi">0</span><span>] -= eps</span>
+<span class="nb">print</span><span>(</span><span class="s2">"\n带 .copy()  数值梯度 ="</span><span>, (loss(Wp) - loss(Wm)) / (</span><span class="mi">2</span><span> * eps), </span><span class="s2">" 解析值 = 6.0"</span><span>)</span>
+
+<span>W = np.array([</span><span class="mi">3.0</span><span>, </span><span class="mi">4.0</span><span>])</span>
+<span>Wp = W; Wp[</span><span class="mi">0</span><span>] += eps                 </span><span class="c1"># ❌ 少写了 .copy()</span>
+<span>Wm = W; Wm[</span><span class="mi">0</span><span>] -= eps</span>
+<span class="nb">print</span><span>(</span><span class="s2">"少 .copy()  数值梯度 ="</span><span>, (loss(Wp) - loss(Wm)) / (</span><span class="mi">2</span><span> * eps), </span><span class="s2">" &#x3C;- 恒等于 0，不报错"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"            Wp is W:"</span><span>, Wp </span><span class="k">is</span><span> W, </span><span class="s2">"  Wm is W:"</span><span>, Wm </span><span class="k">is</span><span> W, </span><span class="s2">"  三个名字同一个数组"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"            事后 W[0] == 3.0 ?"</span><span>, W[</span><span class="mi">0</span><span>] == </span><span class="mi">3.0</span><span>, </span><span class="s2">" &#x3C;- 加完又减完，连现场都没留下"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑输出：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>实验结果：逐项核对，不是执行步骤</caption>
+  <thead><tr><th scope="col">观察项</th><th scope="col">原样结果与说明</th></tr></thead>
+  <tbody><tr><th scope="row">原地加法</th><td>a += 1 之后 v = [1 2 3] &lt;- 视图跟着变了</td></tr><tr><th scope="row">新数组加法</th><td>a = a + 1 之后 v = [0 1 2] &lt;- 视图没变，a 换了个新数组</td></tr><tr><th scope="row">新数组与旧视图</th><td>现在 np.shares_memory(a, v) = False</td></tr><tr><th scope="row">原地中心化</th><td>center_inplace 之后 调用者的 d = [-1. 0. 1.] &lt;- 被改了</td></tr><tr><th scope="row">独立中心化</th><td>center_pure 之后 调用者的 d = [1. 2. 3.] &lt;- 没被改</td></tr><tr><th scope="row">独立扰动的梯度</th><td>带 .copy() 数值梯度 = 6.000000000128124 解析值 = 6.0</td></tr><tr><th scope="row">共享扰动的梯度</th><td>少 .copy() 数值梯度 = 0.0 &lt;- 恒等于 0，不报错</td></tr><tr><th scope="row">三个名字的关系</th><td>Wp is W: True Wm is W: True 三个名字同一个数组</td></tr><tr><th scope="row">实验后的原值</th><td>事后 W[0] == 3.0 ? True &lt;- 加完又减完，连现场都没留下</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>区别只有一句话：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">写法</th><th scope="col">干了什么</th><th scope="col">别人手里的视图看得见吗</th></tr></thead>
+  <tbody><tr><th scope="row">a += b</th><td>就地改 a 指着的那块内存</td><td>看得见</td></tr><tr><th scope="row">a = a + b</th><td>造一个新数组，然后把名字 a 挪过去指它</td><td>看不见（老的那块没动）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>最后那段是本章第二贵的坑：</strong>手写反向传播时的数值梯度检查，少写两个 .copy()，Wp、Wm、W 就是同一个数组 —— +eps 之后紧接着 -eps，两次前向算的是同一个点，数值梯度恒等于 0.0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>它比 K-means 那个还难查，因为：- 不报错，返回一个规规矩矩的浮点数 - 你会以为是「解析梯度写错了」，于是去逐行核对反向传播的公式 —— 而那边根本没问题 - 事后连现场都没有：+eps 和 -eps 正好抵消，实测 W[0] == 3.0 是 True，你就算事后打印 W 也看不出它被动过</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>站内两处数值梯度检查（ML 基础 08 第 216–217 行、附录 C 第 71–72 行）都老老实实写了 zp = z.copy(); zp[i, j] += eps。那两个 .copy() 是承重的，不是风格。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>划一条界：</strong>a = a + b 之后 a 换了个对象但名字还叫 a —— 「名字重新绑到另一个对象」是 Python 语言层的事，归 《Python 会咬你的地方》01。本章只管内存缓冲区这一层：b = a 之后 a is b 为真是那边的题，y = x[:2] 之后是两个对象指同一块内存才是这边的题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s1">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s2">回顾与衔接</h2>
+  <p>K-means 实验只污染 3 行，却有 178/180 个标签相同；梯度检查少了独立拷贝，差分会变成 0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 08 · 反向传播｜为什么：第 216–217 行 W1p = W1.copy(); W1p[0,0] += eps —— 那两个 .copy() 是承重的，第 1 节实测了漏掉之后数值梯度会恒等于 0.0</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>04-5 讲想切断共享时写哪一个，以及函数边界上的三条约定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s2">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 数值梯度检查少写两个 .copy()，算出来的梯度是多少？为什么事后打印 W 也看不出问题？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>1. 恒等于 0.0。因为 Wp is W 和 Wm is W 都是 True，三个名字是同一个数组：+eps 之后紧接着 -eps，两次前向算的是同一个点。</strong></p>
+  <ul class="xm-structured-list"><li>事后看不出来是因为加完又减完正好抵消，实测 W[0] == 3.0 是 True —— 连现场都没留下。
+      </li><li class="xm-list-lead"><strong>注意：</strong>典型的排查路径是去逐行核对反向传播公式，而那边根本没错。站内 ml_md/08:207-208 和 附录C:71-72 都老实写了 .copy()，那是承重的。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="_8">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-3</span>
+          <span class="chapter-card-title">读出是拷贝，不等于不能写回；K-means 初始中心事故</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-5.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-5</span>
+          <span class="chapter-card-title">想切断的时候写哪一个；函数边界上的三条约定</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

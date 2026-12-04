@@ -1,0 +1,855 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>18-3 · PTQ 与 QAT；校准到底在校什么 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="18-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">18-3 · PTQ 与 QAT；校准到底在校什么</span>
+  <span class="prevnext"><a href="18-2.html" aria-label="上一页">←</a>
+  <a href="18-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 18-3</p>
+  <h1 id="page-title">18-3 · PTQ 与 QAT；校准到底在校什么</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>PTQ 在训练后量化，QAT 在训练中模拟量化误差。校准负责选量程和参数，不是最终验收：静态量化的 scale 在校准时定下，动态量化在运行时算；裁剪阈值是取舍，把 87.2 全部包进量程会让 0.3 舍入成 0，裁小一些能保住小值，却让大值饱和。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>分清 PTQ 和 QAT、校准集和评测集；说出静态量化和动态量化的 scale 各在什么时候得到；用同一组数说明裁剪阈值为什么不是越少裁越好。</p>
+  <p class="prereq"><strong>先修：</strong>18-2；09 显存优化全家桶（QLoRA）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 先分清两条路：PTQ 和 QAT</a><a href="#s2">2. 校准到底在校什么</a><a href="#s3">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>拿校准集上的结果当验收。校准只决定量程，关键任务和人群要用独立评测单独看（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 先分清两条路：PTQ 和 QAT</h2>
+  <p>PTQ 不通过常规量化感知训练来适应权重；QAT 则在训练中模拟或引入量化效应。两条路线都可能用于 LLM，不能说 QAT 已经没有用处。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">比较</th><th scope="col">PTQ（训练后量化）</th><th scope="col">QAT（量化感知训练）</th></tr></thead>
+  <tbody><tr><th scope="row">起点</th><td>已训练模型，应用选定量化方法</td><td>已有模型微调或训练流程中加入量化模拟</td></tr><tr><th scope="row">数据需求</th><td>因方法而异；静态校准常需代表性样本，某些动态方法不需预先校准集</td><td>需要适配任务的数据、训练目标与更新流程，不必拿到原始预训练全集</td></tr><tr><th scope="row">计算成本</th><td>取决于模型大小、方法与设备，不保证一张卡或几十分钟</td><td>增加训练成本，但不等于必须从头预训练整个模型</td></tr><tr><th scope="row">质量判断</th><td>INT4 不保证无损</td><td>可能恢复部分量化损失，低比特下也不保证成功</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>可对照 PyTorch 的 LLM QAT 流程。先试较低成本路线合理，但不能用“PTQ 绝对主流”代替自己的质量验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 校准到底在校什么</h2>
+  <p>校准（calibration）不是让模型继续学习答案，而是观察代表性数据经过模型时的数值分布，为量程、scale、zero point、粒度或裁剪阈值提供依据。权重已经存放在模型里，权重量化可以直接统计权重；激活会随输入变化，静态激活量化通常更依赖代表性校准样本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把 PTQ 的最小闭环拆成五步，比较容易发现数据泄漏：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 冻结基线：固定原模型、分词器、提示模板和解码参数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 准备校准集：只用有权使用且经过必要脱敏的代表性输入，覆盖语言、长度、典型流量与高风险分组；它用来定量化参数，不用来宣布最终成绩。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 运行观察器：收集 min/max、直方图或方法需要的层输入统计，再选择 scale、zero point、裁剪阈值和粒度。不同方法并不都只看 min/max。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 生成并加载量化模型：核对保存格式和推理内核真的采用同一套参数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 独立验收：用没有参与校准的评测集比较任务质量、关键分组、时延、吞吐与显存；不合格就调整方案或回退。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>裁剪的数字取舍：</strong>仍用 18-2 第 2 节的 [0.3,0.2,−0.4,0.5,87.2,0.1]。若把最大绝对值 87.2 全部包进对称 INT8，s≈0.687，0.3 会舍入成 0。若候选阈值改为 1.0，s=1/127≈0.007874，0.3 会编码成 round(38.1)=38，反量化约 0.2992；但 87.2 会被截成约 1.0，误差巨大。校准算法是在“多数值更细”和“尾部值别被截坏”之间选取可验证的折中，不是机械寻找最大值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">激活量化方式</th><th scope="col">scale 何时得到</th><th scope="col">主要取舍</th></tr></thead>
+  <tbody><tr><th scope="row">静态量化（static quantization）</th><td>部署前用校准数据确定并保存</td><td>运行期开销较低，但校准分布若不代表线上，量程可能不合适</td></tr><tr><th scope="row">动态量化（dynamic quantization）</th><td>运行时按当前张量、批次或 token 统计</td><td>能适应输入变化，但统计和缩放也有运行成本，且仍需独立质量评测</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>校准集不是测试集。校准数据可能用于估计范围、选择尺度、衡量输入相关性或重建层输出，不同方法不只是在统计 min/max。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>英文百科校准与中文客服流量差异大时，质量可能受影响；但掉分也可能来自位宽、模型结构、实现、提示模板或实际任务，不应未经调查就归因于校准集。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>几百条只是一些方法的实验起点，不是充分性保证。使用有权使用、适当脱敏的代表性样本，覆盖语言、长度和关键场景；再用独立评测集验收，不能直接把所有线上日志当可用数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>校准负责选量程与参数，不是最终验收；自己的关键任务和人群仍要单独测试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 9 章｜这里的位置：</strong>QLoRA 等训练内存路线</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>18-4 讲方法与格式怎么选、质量怎么评，以及 KV Cache 量化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. PTQ/QAT、校准集/评测集各有什么区别？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 静态量化和动态量化的 scale 在什么时候得到？裁剪为什么不是越少越好？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. PTQ 在训练后应用量化，QAT 用训练适应量化效应；校准帮助定方案，独立评测验证是否可用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 静态量化部署前用代表性样本保存 scale；动态量化运行时按当前数据计算。完全不裁剪会让少数极值把格子拉粗，裁剪太多又会让尾部值饱和；应由任务与风险分组验收决定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="18-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">18-2</span>
+          <span class="chapter-card-title">粒度怎样改变误差？离群值为什么是 LLM 量化的难题</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="18-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">18-4</span>
+          <span class="chapter-card-title">方法与格式怎么选、质量怎么评、KV Cache 量化</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

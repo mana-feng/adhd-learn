@@ -1,0 +1,1152 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-1 · 先划清这一章不讲什么；怎么读一份计划 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="09-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-1 · 先划清这一章不讲什么；怎么读一份计划</span>
+  <span class="prevnext"><a href="09-计划里的连接与索引失效.html" aria-label="上一页">←</a>
+  <a href="09-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 09-1</p>
+  <h1 id="page-title">09-1 · 先划清这一章不讲什么；怎么读一份计划</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>执行计划里只有两个动词要认：SCAN 从头读一遍，SEARCH 直接定位；先看动词再看索引名，SCAN … USING COVERING INDEX 依然是把整个索引读一遍。同一个 WHERE，只多要一列 amount，计划就从覆盖索引变成要回表；ORDER BY 索引列不需要额外排序，USE TEMP B-TREE 说明在另外排序或去重。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>读一份 SQLite 计划，说出 SCAN、SEARCH、COVERING INDEX、TEMP B-TREE、AUTOMATIC INDEX 各意味着什么；说出多要一列为什么会改变计划；说出 TEMP B-TREE FOR ORDER BY 什么时候出现。</p>
+  <p class="prereq"><strong>先修：</strong>01 一条查询是怎么跑的。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 判据是动词，不是索引名</a><a href="#s2">2. 先划清这一章不讲什么</a><a href="#s3">3. 怎么读一份计划：两个动词，一个陷阱</a><a href="#s4">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>看到计划里有索引名就以为走了索引。SCAN ev USING COVERING INDEX ix_user 是把整个索引读一遍，动词才是关键（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 判据是动词，不是索引名</h2>
+  <p class="xm-labeled-paragraph"><strong>执行计划里只有两个动词要认：</strong>SCAN = 从头读一遍，SEARCH = 直接定位过去。索引名出现在计划里，不代表索引在起作用 —— 判据是动词，不是索引名。本章只讲两件让 SQL 从「对」变成「快」的事：连接顺序，和写法怎么把已经建好的索引废掉。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 先划清这一章不讲什么</h2>
+  <p class="xm-labeled-paragraph"><strong>01 章第四节留了一句话：</strong>逻辑顺序回答「结果为什么是这样」，物理计划回答「为什么这么慢」，后半句欠到这里。但「慢」这个话题很大，本教程只拿走其中跟怎么写 SQL 有关的那一半：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">话题</th><th scope="col">在哪</th></tr></thead>
+  <tbody><tr><th scope="row">索引该不该建、怎么建、复合索引的列序</th><td>AI 全栈 06 关系数据库（那边有一组 200 次查询 3.802 秒 → 0.0019 秒的实测）</td></tr><tr><th scope="row">覆盖索引该不该建、为什么别把大字段塞进索引</th><td>同上。本章只教你在计划里认出它，不教你建</td></tr><tr><th scope="row">COUNT(*) 在大表上的成本、游标分页怎么用</th><td>AI 全栈 06b 列表接口与分页</td></tr><tr><th scope="row">表怎么设计、事务、连接池、扩容</th><td>不在本教程范围内</td></tr><tr><th scope="row">连接顺序为什么会差十倍</th><td>09-2</td></tr><tr><th scope="row">写法怎么让已有的索引用不上</th><td>09-3 到 09-5</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>还有一条免责声明必须写在最前面：执行计划的长相是每个数据库自己的方言。本章用 SQLite（EXPLAIN QUERY PLAN），Postgres 是 EXPLAIN (ANALYZE, BUFFERS)、MySQL 是 EXPLAIN FORMAT=TREE，输出的字面完全不一样。可迁移的是判据（「有没有做全表扫」「索引用上没有」「有没有额外排序」），不可迁移的是字面。所以下面每一处我都会先说结论、再给 SQLite 的原文，别去背原文。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 怎么读一份计划：两个动词，一个陷阱</h2>
+  <p>一张 20 万行的事件表，user_id 上有索引。六种查询各看一次计划：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3, random</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE ev (id INTEGER PRIMARY KEY, user_id TEXT, ts TEXT, amount REAL)"</span><span>)</span>
+<span>random.seed(</span><span class="mi">3</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO ev VALUES (?,?,?,?)"</span><span>, [</span>
+<span>    (i, </span><span class="s2">"u%05d"</span><span> % random.randint(</span><span class="mi">1</span><span>, </span><span class="mi">50000</span><span>),</span>
+<span class="s2">     "2026-03-%02d"</span><span> % random.randint(</span><span class="mi">1</span><span>, </span><span class="mi">30</span><span>), random.random() * </span><span class="mi">100</span><span>)</span>
+<span class="k">    for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1</span><span>, </span><span class="mi">200001</span><span>)])</span>
+<span>db.execute(</span><span class="s2">"CREATE INDEX ix_user ON ev(user_id)"</span><span>)</span>
+<span>db.commit()</span>
+<span>db.execute(</span><span class="s2">"ANALYZE"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> plan</span><span>(sql):</span>
+<span class="k">    for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"EXPLAIN QUERY PLAN "</span><span> + sql):</span>
+<span class="nb">        print</span><span>(</span><span class="s2">"   "</span><span>, r[</span><span class="mi">3</span><span>])</span>
+
+
+<span class="nb">print</span><span>(</span><span class="s2">"① 没有条件 —— 整张表都要读"</span><span>)</span>
+<span>plan(</span><span class="s2">"SELECT * FROM ev"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"② 条件用上了索引 —— SEARCH"</span><span>)</span>
+<span>plan(</span><span class="s2">"SELECT * FROM ev WHERE user_id = 'u00123'"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"③ 只要索引里有的列 —— COVERING INDEX，不回表"</span><span>)</span>
+<span>plan(</span><span class="s2">"SELECT user_id FROM ev WHERE user_id = 'u00123'"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"④ 多要一列 amount —— 索引里没有，必须回表"</span><span>)</span>
+<span>plan(</span><span class="s2">"SELECT user_id, amount FROM ev WHERE user_id = 'u00123'"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"⑤ 💀 计划里写着 COVERING INDEX，动作却是 SCAN"</span><span>)</span>
+<span>plan(</span><span class="s2">"SELECT COUNT(*) FROM ev WHERE substr(user_id, 2) = '00123'"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"⑥ ORDER BY 能不能白嫖索引的顺序"</span><span>)</span>
+<span>plan(</span><span class="s2">"SELECT user_id FROM ev ORDER BY user_id LIMIT 10"</span><span>)</span>
+<span>plan(</span><span class="s2">"SELECT user_id FROM ev ORDER BY amount LIMIT 10"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测输出（Python 3.13.14 / SQLite 3.50.4）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>① 没有条件 —— 整张表都要读</span>
+<span>    SCAN ev</span>
+<span>② 条件用上了索引 —— SEARCH</span>
+<span>    SEARCH ev USING INDEX ix_user (user_id=?)</span>
+<span>③ 只要索引里有的列 —— COVERING INDEX，不回表</span>
+<span>    SEARCH ev USING COVERING INDEX ix_user (user_id=?)</span>
+<span>④ 多要一列 amount —— 索引里没有，必须回表</span>
+<span>    SEARCH ev USING INDEX ix_user (user_id=?)</span>
+<span>⑤ 💀 计划里写着 COVERING INDEX，动作却是 SCAN</span>
+<span>    SCAN ev USING COVERING INDEX ix_user</span>
+<span>⑥ ORDER BY 能不能白嫖索引的顺序</span>
+<span>    SCAN ev USING COVERING INDEX ix_user</span>
+<span>    SCAN ev</span>
+<span>    USE TEMP B-TREE FOR ORDER BY</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>逐个拆：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">计划里出现</th><th scope="col">意思</th><th scope="col">好还是坏</th></tr></thead>
+  <tbody><tr><th scope="row">SCAN 表名</th><td>把这个东西从头到尾读一遍</td><td>大表上通常是坏消息</td></tr><tr><th scope="row">SEARCH 表名 USING INDEX ix (col=?)</th><td>拿索引直接定位，只读要的那几行</td><td>✅ 通常是好消息</td></tr><tr><th scope="row">USING COVERING INDEX</th><td>要的列全在索引里，连表都不用碰</td><td>✅ 更好一档</td></tr><tr><th scope="row">USE TEMP B-TREE FOR ORDER BY</th><td>结果没法按索引顺序出来，得先全捞出来再排一遍</td><td>数据一大就是主要开销</td></tr><tr><th scope="row">AUTOMATIC …INDEX</th><td>数据库临时给你造了个索引 —— 等于它在说「这儿缺一个」</td><td>见 09-2</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>⑤ 是本章的卖点，也是最容易被计划骗到的一次。它写着 COVERING INDEX ix_user，索引名清清楚楚，看起来「索引用上了」。但动词是 SCAN —— 它把 ix_user 这个索引从头到尾读了一遍，20 万行一行不落，只是省掉了回表而已。这不叫用上了索引，这叫在索引上做全表扫。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据：</strong>先看动词，再看索引名。SCAN … USING … INDEX 依然是全扫。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>反过来也一样：</strong>SEARCH 不等于快。09-3 会看到 WHERE user_id IS NOT NULL 实测是 SEARCH ev USING COVERING INDEX ix_user (user_id&gt;?) —— 动词是 SEARCH，耗时却是 2.5847 ms（同表命中一个 user_id 只要 0.0028 ms）。因为它「定位」到的范围里装着几乎全部的行。动词只告诉你「怎么找」，不告诉你「找到多少」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>③④ 那一对值得单独说一句：</strong>同一个 WHERE，只多要了一列 amount，计划就从 COVERING INDEX 退回 INDEX —— 因为 amount 不在索引里，必须回表拿。这正是 01 章说「SELECT * 往往要求索引之外的列」的完整版。但请别倒过来读成「那就把所有列塞进索引」——AI 全栈 06 明确否掉了这条路（那等于把整张表再复制一遍）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>⑥ 是很多人不知道索引还能干的事：</strong>ORDER BY user_id 不需要排序，因为索引本来就是按 user_id 有序存的，计划里干干净净；换成 ORDER BY amount 就冒出 USE TEMP B-TREE FOR ORDER BY。ORDER BY + LIMIT 的分页查询要是慢，先去计划里找这一行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p class="xm-labeled-paragraph"><strong>执行计划里只有两个动词要认：</strong>SCAN 是从头读一遍，SEARCH 是直接定位过去。索引名出现在计划里，并不代表索引在起作用——判据是动词不是索引名。本章卖点就是那条「SCAN … USING COVERING INDEX」：索引名清清楚楚，动词却是 SCAN，它把索引整个读了一遍，这叫在索引上全表扫。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>反过来 SEARCH 也不等于快：定位到的范围里如果装着几乎所有行，照样慢——动词只说「怎么找」，不说「找到多少」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>另外三个记号：</strong>USING COVERING INDEX（要的列全在索引里，连表都不碰——多要一列就退回回表，这正是「SELECT * 往往要求索引之外的列」的完整版）、USE TEMP B-TREE FOR ORDER BY（分页慢先找它）、AUTOMATIC INDEX（数据库在说「这儿缺一个索引」）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>01-一条查询是怎么跑的.html｜为什么：它欠的就是这一章：「逻辑顺序答为什么是这样，物理计划答为什么这么慢」。它讲的 SELECT * 让覆盖索引失效，在第 3 节 ③④ 有完整实测</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>08-窗口帧.html｜为什么：</strong>上一章。那里的问题是「数对不对」，这一章的问题是「快不快」—— 顺序别反：先把数弄对</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AI 全栈 06b 列表接口与分页｜为什么：那一章实测过 COUNT(*) 走覆盖索引 0.031 ms、命不中索引的 LIKE '%..%' 要 30.7 ms —— 两条都是 SCAN，用第 3 节的动词判据正好能读懂它那张表</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-2 讲连接顺序：同一对表，谁在外层可以差十倍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 执行计划里必须认的两个动词是什么？各代表什么动作？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 看到 SCAN ev USING COVERING INDEX ix_user，该怎么判断？为什么它是本章的卖点？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 同一个 WHERE，SELECT user_id 和 SELECT user_id, amount 的计划为什么不一样？这解释了 01 章的哪句话？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. USE TEMP B-TREE FOR ORDER BY 什么时候出现、什么时候不出现？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. SCAN = 把这个东西从头到尾读一遍；SEARCH = 拿索引直接定位过去，只读要的那几行。判据是动词，不是索引名。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 动词是 SCAN，所以它把 ix_user 这个索引整个读了一遍（20 万行一行不落），只是省掉了回表 —— 这叫在索引上做全表扫，不叫用上了索引。它是卖点因为「索引名清清楚楚出现在计划里」会让人一眼判成「索引生效了」。反过来 SEARCH 也不等于快：IS NOT NULL 是 SEARCH 却要 2.5847 ms（命中单个 user_id 只要 0.0028 ms），因为它定位到的范围里装着几乎所有行。动词只说「怎么找」，不说「找到多少」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 只要 user_id 时索引里什么都有 → SEARCH … USING COVERING INDEX；多要一列 amount 时索引里没有、必须回表 → 退回 SEARCH … USING INDEX。这就是 01 章那句「SELECT * 往往要求索引之外的列」的完整版。但别倒过来把所有列塞进索引（AI 全栈 06 否掉了这条路）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. ORDER BY user_id 时不出现（索引本来就按它有序）；ORDER BY amount 时出现（得先全捞出来再排）。ORDER BY + LIMIT 的分页慢，先去计划里找这一行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-计划里的连接与索引失效.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09</span>
+          <span class="chapter-card-title">执行计划里的连接，和写法怎么毁掉索引</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-2</span>
+          <span class="chapter-card-title">连接顺序：同一对表，谁在外层差十倍</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,825 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15 · 工程落地 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="15-工程落地.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">15 · 工程落地</span>
+  <span class="prevnext"><a href="13-4.html" aria-label="上一页">←</a>
+  <a href="15-1.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 15</p>
+  <h1 id="page-title">15 · 工程落地</h1>
+  <p class="question">一次请求失败时，哪条出口还能给出结果？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>模型给出分数以后，还要把可用的结果及时送到用户面前。上线不是把模型文件放到服务器，而是让整条推荐链路可观察、可降级、可回滚。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>定位当前症状的责任环节，以及继续或停止发布的条件。</p>
+  <p class="prereq"><strong>先修：</strong>前面的召回、排序章节；12 评估与 AB 实验。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 12 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1-1">推理（在线模型计算）（在线推荐）：用已经训练好的模型，把当前输入算成预测分数或其他结果。它不同于训练时更新模型参数。</a><a href="#s1-2">批大小（批量读取与计算）（在线请求）：这里先指一次批量特征读取包含多少个键或物品，不是训练时一次参数更新用了多少样本。后文的推理组批则是把多个输入合并计算。</a><a href="#s1-3">哈希槽与哈希分桶（数据分布）：用确定的规则，把键或 ID 映射到有限个槽或桶。本章的 Redis 哈希槽用于组织数据位置；后文的 Embedding 分桶用于让多个 ID 共享有限的表项。</a><a href="#s1-4">ANN（近似最近邻检索）（候选召回）：寻找与查询向量接近的候选时，允许漏掉部分精确近邻，以换取一种可能更省时或省资源的搜索方式。向量检索也可以采用精确搜索，二者不是同义词。</a><a href="#s1-5">粗排（推荐阶段）：在召回之后，用相对低成本的规则或模型筛选、排序候选，让后续更昂贵的打分处理较小的集合。候选规模与模型大小不是固定标准。</a><a href="#s1-6">精排（推荐阶段）：对筛选后的候选做更细致的预测与排序。输出可以是点击、转化等目标的预测分数，但“精排”不保证得到精确概率，也不要求模型一定最大。</a><a href="#s1-7">显存（GPU 内存）（部署资源）：GPU 使用的内存。推理时常用它存放模型权重、输入和中间张量；是否需要其他缓存取决于具体模型。训练还可能需要梯度与优化器状态。</a><a href="#s1-8">量化（本章以 INT8 为例）（推理优化）：把部分权重或中间数值表示成较少位数的形式，例如 INT8。为了完成这种表示与计算，需要相应的数值映射和受支持的算子。</a><a href="#s1-9">ROC AUC（二分类排序指标）（质量验收）：在正、负样本都存在的二分类评估中，比较正样本是否排在负样本前面；同分配对计半分。它衡量的是排序区分能力，不是预测概率是否准确。</a><a href="#s1-10">Embedding（推荐特征向量）（特征表示）：把用户、物品或类别等 ID 表示成一组可学习的数值。本章主要讨论按 ID 读取向量表，以及这张表的存储、分片、预取和更新。</a><a href="#s1-11">梯度（训练状态）：描述目标函数对各个参数的局部变化率的一组数。梯度是用于更新参数的信息，不等于“梯度下降”这个更新方法本身。</a><a href="#s1-12">GPU（并行计算设备）（部署硬件）：擅长并行数值计算的处理器；GPU 使用的内存通常称为显存。CUDA 是面向 NVIDIA GPU 的软件平台，并非所有 GPU 的通用接口。</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  <script type="application/json" class="lesson-glossary">{"inference":{"title":"推理（在线模型计算）","group":"在线推荐","meaning":"用已经训练好的模型，把当前输入算成预测分数或其他结果。它不同于训练时更新模型参数。","role":"本章把推理看作在线链路中的一个环节：既要检查结果质量，也要检查延迟与资源开销。特征读取、资格过滤和输出响应并不会因此消失。","example":"例如精排模型为当前候选打分；这次计算通常不更新参数，后面仍可能按资格规则和多样性要求调整列表。"},"batch":{"title":"批大小（批量读取与计算）","group":"在线请求","meaning":"这里先指一次批量特征读取包含多少个键或物品，不是训练时一次参数更新用了多少样本。后文的推理组批则是把多个输入合并计算。","role":"批量处理可以减少重复调用，但更大的批次也可能增加返回体积、内存占用或等待。需要同时限制每批规模与超时。","example":"例如把 1000 个物品分成每批 100 个，是 10 个批次；这只是拆分方式，不表示延迟必定降低 10 倍。"},"hash":{"title":"哈希槽与哈希分桶","group":"数据分布","meaning":"用确定的规则，把键或 ID 映射到有限个槽或桶。本章的 Redis 哈希槽用于组织数据位置；后文的 Embedding 分桶用于让多个 ID 共享有限的表项。","role":"这里不是用密码学摘要证明安全。不同键落到同一个 Redis 槽仍是不同的数据；不同 ID 共用一个 Embedding 桶则会共享表示，可能带来相互干扰。","example":"Redis Cluster 的多键操作通常要求相关键处于同一槽。查清槽归属和客户端能力，不能把“都经过了哈希”当成可以任意跨节点合并。"},"b-ann":{"title":"ANN（近似最近邻检索）","group":"候选召回","meaning":"寻找与查询向量接近的候选时，允许漏掉部分精确近邻，以换取一种可能更省时或省资源的搜索方式。向量检索也可以采用精确搜索，二者不是同义词。","role":"本章的“减少 ANN 搜索预算”是在延迟紧张时缩减搜索工作，但可能降低召回质量。需要与精确基准和实际延迟一起比较。","example":"降低 HNSW 的搜索范围后，应重新测同一测试集的 Recall@K 与延迟；不能只看到变快，就认定召回质量没有变化。"},"b-coarse-rank":{"title":"粗排","group":"推荐阶段","meaning":"在召回之后，用相对低成本的规则或模型筛选、排序候选，让后续更昂贵的打分处理较小的集合。候选规模与模型大小不是固定标准。","role":"本章还把已完成的粗排结果作为精排失败时的一种可用结果。只有粗排真正完成，才能使用它；召回候选不等于粗排结果。","example":"预算模拟中，精排超时后返回已完成粗排的顺序；如果粗排本身没完成，就继续检查缓存和热门来源。"},"b-fine-rank":{"title":"精排","group":"推荐阶段","meaning":"对筛选后的候选做更细致的预测与排序。输出可以是点击、转化等目标的预测分数，但“精排”不保证得到精确概率，也不要求模型一定最大。","role":"它提供后续列表选择的重要依据，需验证排序质量；若要把分数当概率使用，还要检查校准。重排、资格规则和其他业务目标仍可能改变最终顺序。","example":"本章用 ID 倒序代替精排，只为看清降级路径；它不是真实模型，也没有测得点击概率。精排完成后仍要留出重排与输出预算。"},"c-vram":{"title":"显存（GPU 内存）","group":"部署资源","meaning":"GPU 使用的内存。推理时常用它存放模型权重、输入和中间张量；是否需要其他缓存取决于具体模型。训练还可能需要梯度与优化器状态。","role":"本章要求把权重大小和额外运行开销分开计算。显存、计算、数据读取和排队都可能成为瓶颈，不能预先认定总是显存不够。","example":"1 亿个 ID、每个 64 维、每个数 4 字节，对应 25.6 GB 权重数据；这不包含训练状态、额外副本、缓存或服务开销。"},"quantization":{"title":"量化（本章以 INT8 为例）","group":"推理优化","meaning":"把部分权重或中间数值表示成较少位数的形式，例如 INT8。为了完成这种表示与计算，需要相应的数值映射和受支持的算子。","role":"可能减少存储或计算开销，但转换本身也有代价。实际速度和质量变化取决于模型、硬件、算子与数据，不能承诺固定加速或固定 AUC 下降。","example":"在同一测试集和部署硬件上，对照量化前后的质量、分组表现、吞吐与请求延迟，再决定是否采用。"},"d-auc":{"title":"ROC AUC（二分类排序指标）","group":"质量验收","meaning":"在正、负样本都存在的二分类评估中，比较正样本是否排在负样本前面；同分配对计半分。它衡量的是排序区分能力，不是预测概率是否准确。","role":"本章用它作为量化等优化后需要复测的一类质量指标。总体 AUC 不能替代分组表现、校准检查或线上业务验证。","example":"只有一正一负且两者分数相同，这个配对得到 0.5；这不表示模型已经能给出可靠的点击概率。"},"embedding":{"title":"Embedding（推荐特征向量）","group":"特征表示","meaning":"把用户、物品或类别等 ID 表示成一组可学习的数值。本章主要讨论按 ID 读取向量表，以及这张表的存储、分片、预取和更新。","role":"查到的向量会参与推荐计算。它们的关系取决于训练目标；不能把任意向量表都解释成通用的文本语义相似度。","example":"一个物品 ID 对应 64 个数，查询这个 ID 就读取相应的向量；预取时仍需核对版本、缓存有效期与本次请求上下文。"},"gradient":{"title":"梯度","group":"训练状态","meaning":"描述目标函数对各个参数的局部变化率的一组数。梯度是用于更新参数的信息，不等于“梯度下降”这个更新方法本身。","role":"本章在估算存储时，把梯度与权重分开：训练可能需要额外保存梯度和优化器状态，普通在线推理通常不需要为更新参数保存这些训练状态。","example":"先算出 Embedding 权重表本身的容量，再按实际训练或推理任务添加所需的额外内存，而不是把同一套状态一律加给所有服务。"},"gpu":{"title":"GPU（并行计算设备）","group":"部署硬件","meaning":"擅长并行数值计算的处理器；GPU 使用的内存通常称为显存。CUDA 是面向 NVIDIA GPU 的软件平台，并非所有 GPU 的通用接口。","role":"本章需要对照具体设备的可用显存与模型运行开销；计算、数据搬运和排队也都可能限制性能，不能只凭设备名判断够不够用或快不快。","example":"先把 25.6 GB 权重与额外开销一起估算，再同目标设备可用显存比较；装得下以后，还要测实际请求延迟。"}}</script>
+  
+  
+<p><strong>本章地图：</strong>15-1 全景与特征平台 → 15-2 时间预算与降级 → 15-3 降级小实验 → 15-4 模型服务与训练更新 → 15-5 监控、事故与上线顺序 → 15-6 技术选型；15-选读是可选深入</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../推荐算法/15-1.html">15-1 · 推荐系统上线的全景：特征平台减少什么分歧</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../推荐算法/15-2.html">15-2 · 在线服务的时间预算与降级</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../推荐算法/15-3.html">15-3 · 小实验：用逻辑时钟走一遍降级</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../推荐算法/15-4.html">15-4 · 模型服务的瓶颈，训练与更新的节奏</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../推荐算法/15-5.html">15-5 · 监控、事故手册与上线顺序</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../推荐算法/15-6.html">15-6 · 技术选型：按职责查，不按名单全装</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="../推荐算法/15-选读.html">15-选读 · CAP 与一致性哈希的两种「一致」</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1-1">推理（在线模型计算）（在线推荐）：用已经训练好的模型，把当前输入算成预测分数或其他结果。它不同于训练时更新模型参数。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>本章把推理看作在线链路中的一个环节：既要检查结果质量，也要检查延迟与资源开销。特征读取、资格过滤和输出响应并不会因此消失。
+      </li><li class="xm-list-lead"><strong>例子：</strong>例如精排模型为当前候选打分；这次计算通常不更新参数，后面仍可能按资格规则和多样性要求调整列表。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-2">批大小（批量读取与计算）（在线请求）：这里先指一次批量特征读取包含多少个键或物品，不是训练时一次参数更新用了多少样本。后文的推理组批则是把多个输入合并计算。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>批量处理可以减少重复调用，但更大的批次也可能增加返回体积、内存占用或等待。需要同时限制每批规模与超时。
+      </li><li class="xm-list-lead"><strong>例子：</strong>例如把 1000 个物品分成每批 100 个，是 10 个批次；这只是拆分方式，不表示延迟必定降低 10 倍。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-3">哈希槽与哈希分桶（数据分布）：用确定的规则，把键或 ID 映射到有限个槽或桶。本章的 Redis 哈希槽用于组织数据位置；后文的 Embedding 分桶用于让多个 ID 共享有限的表项。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>这里不是用密码学摘要证明安全。不同键落到同一个 Redis 槽仍是不同的数据；不同 ID 共用一个 Embedding 桶则会共享表示，可能带来相互干扰。
+      </li><li class="xm-list-lead"><strong>例子：</strong>Redis Cluster 的多键操作通常要求相关键处于同一槽。查清槽归属和客户端能力，不能把“都经过了哈希”当成可以任意跨节点合并。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-4">ANN（近似最近邻检索）（候选召回）：寻找与查询向量接近的候选时，允许漏掉部分精确近邻，以换取一种可能更省时或省资源的搜索方式。向量检索也可以采用精确搜索，二者不是同义词。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>本章的“减少 ANN 搜索预算”是在延迟紧张时缩减搜索工作，但可能降低召回质量。需要与精确基准和实际延迟一起比较。
+      </li><li class="xm-list-lead"><strong>例子：</strong>降低 HNSW 的搜索范围后，应重新测同一测试集的 Recall@K 与延迟；不能只看到变快，就认定召回质量没有变化。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-5">粗排（推荐阶段）：在召回之后，用相对低成本的规则或模型筛选、排序候选，让后续更昂贵的打分处理较小的集合。候选规模与模型大小不是固定标准。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>本章还把已完成的粗排结果作为精排失败时的一种可用结果。只有粗排真正完成，才能使用它；召回候选不等于粗排结果。
+      </li><li class="xm-list-lead"><strong>例子：</strong>预算模拟中，精排超时后返回已完成粗排的顺序；如果粗排本身没完成，就继续检查缓存和热门来源。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-6">精排（推荐阶段）：对筛选后的候选做更细致的预测与排序。输出可以是点击、转化等目标的预测分数，但“精排”不保证得到精确概率，也不要求模型一定最大。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>它提供后续列表选择的重要依据，需验证排序质量；若要把分数当概率使用，还要检查校准。重排、资格规则和其他业务目标仍可能改变最终顺序。
+      </li><li class="xm-list-lead"><strong>例子：</strong>本章用 ID 倒序代替精排，只为看清降级路径；它不是真实模型，也没有测得点击概率。精排完成后仍要留出重排与输出预算。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-7">显存（GPU 内存）（部署资源）：GPU 使用的内存。推理时常用它存放模型权重、输入和中间张量；是否需要其他缓存取决于具体模型。训练还可能需要梯度与优化器状态。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>本章要求把权重大小和额外运行开销分开计算。显存、计算、数据读取和排队都可能成为瓶颈，不能预先认定总是显存不够。
+      </li><li class="xm-list-lead"><strong>例子：</strong>1 亿个 ID、每个 64 维、每个数 4 字节，对应 25.6 GB 权重数据；这不包含训练状态、额外副本、缓存或服务开销。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-8">量化（本章以 INT8 为例）（推理优化）：把部分权重或中间数值表示成较少位数的形式，例如 INT8。为了完成这种表示与计算，需要相应的数值映射和受支持的算子。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>可能减少存储或计算开销，但转换本身也有代价。实际速度和质量变化取决于模型、硬件、算子与数据，不能承诺固定加速或固定 AUC 下降。
+      </li><li class="xm-list-lead"><strong>例子：</strong>在同一测试集和部署硬件上，对照量化前后的质量、分组表现、吞吐与请求延迟，再决定是否采用。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-9">ROC AUC（二分类排序指标）（质量验收）：在正、负样本都存在的二分类评估中，比较正样本是否排在负样本前面；同分配对计半分。它衡量的是排序区分能力，不是预测概率是否准确。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>本章用它作为量化等优化后需要复测的一类质量指标。总体 AUC 不能替代分组表现、校准检查或线上业务验证。
+      </li><li class="xm-list-lead"><strong>例子：</strong>只有一正一负且两者分数相同，这个配对得到 0.5；这不表示模型已经能给出可靠的点击概率。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-10">Embedding（推荐特征向量）（特征表示）：把用户、物品或类别等 ID 表示成一组可学习的数值。本章主要讨论按 ID 读取向量表，以及这张表的存储、分片、预取和更新。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>查到的向量会参与推荐计算。它们的关系取决于训练目标；不能把任意向量表都解释成通用的文本语义相似度。
+      </li><li class="xm-list-lead"><strong>例子：</strong>一个物品 ID 对应 64 个数，查询这个 ID 就读取相应的向量；预取时仍需核对版本、缓存有效期与本次请求上下文。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-11">梯度（训练状态）：描述目标函数对各个参数的局部变化率的一组数。梯度是用于更新参数的信息，不等于“梯度下降”这个更新方法本身。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>本章在估算存储时，把梯度与权重分开：训练可能需要额外保存梯度和优化器状态，普通在线推理通常不需要为更新参数保存这些训练状态。
+      </li><li class="xm-list-lead"><strong>例子：</strong>先算出 Embedding 权重表本身的容量，再按实际训练或推理任务添加所需的额外内存，而不是把同一套状态一律加给所有服务。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s1-12">GPU（并行计算设备）（部署硬件）：擅长并行数值计算的处理器；GPU 使用的内存通常称为显存。CUDA 是面向 NVIDIA GPU 的软件平台，并非所有 GPU 的通用接口。</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>作用：</strong>本章需要对照具体设备的可用显存与模型运行开销；计算、数据搬运和排队也都可能限制性能，不能只凭设备名判断够不够用或快不快。
+      </li><li class="xm-list-lead"><strong>例子：</strong>先把 25.6 GB 权重与额外开销一起估算，再同目标设备可用显存比较；装得下以后，还要测实际请求延迟。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="13-4.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">13-4</span>
+          <span class="chapter-card-title">从单次选择到一组展示；探索与生态、预算和随机日志</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="15-1.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15-1</span>
+          <span class="chapter-card-title">推荐系统上线的全景：特征平台减少什么分歧</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1177 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12-1 · 搜索总得停下：Shannon 的两条路与评估函数 · 不靠数据的AI</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="不靠数据的AI" data-progress-key="gofai-progress" data-progress-file="12-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">12-1 · 搜索总得停下：Shannon 的两条路与评估函数</span>
+  <span class="prevnext"><a href="12-评估函数与棋类AI.html" aria-label="上一页">←</a>
+  <a href="12-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">不靠数据的AI · 12-1</p>
+  <h1 id="page-title">12-1 · 搜索总得停下：Shannon 的两条路与评估函数</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>搜不到终局，就在搜索边界估计局面好坏；这个估计能帮助选招，但不是胜负证明。粗略模型每层 35 个选择、深 100 层，叶节点约 2.6×10¹⁵⁴，理想排序的 α-β 也只把指数约减半，仍有约 1.6×10⁷⁷。线性评估 EVAL(s) = Σ wᵢfᵢ(s)：MAX 多一车、少一象，位置项 −0.5，得 5 − 3 − 0.5 = 1.5。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 Shannon 的 Type A 和 Type B 怎样分配搜索预算；用特征加权和手算一个教学局面的评估值；说出对固定 Minimax 树，什么样的分数变换能保持选择，要满足哪些条件。</p>
+  <p class="prereq"><strong>先修：</strong>11 剪枝（α-β）；10 博弈树与 Minimax。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. Shannon 1950 的两条路</a><a href="#s2">2. 评估函数：先从特征加权和学起</a><a href="#s3">3. 对固定 Minimax 树，保留严格次序有什么用</a><a href="#s4">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把边界估分当成胜负证明。终局必须按胜负规则赋值，MAX 下一步会被将死时，「多一车」也没用（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. Shannon 1950 的两条路</h2>
+  <p>全部算完太贵，所以要决定“算到哪里停”和“停下后怎么估”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>沿用第 10 章的粗略模型：</strong>每层 35 个选择，向下 100 层，叶节点量级为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>3</mn><msup><mn>5</mn><mn>100</mn></msup><mo>≈</mo><mn>2.6</mn><mo>×</mo><mn>1</mn><msup><mn>0</mn><mn>154</mn></msup></mrow><annotation encoding="application/x-tex">35^{100}\approx 2.6\times10^{154}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord">3</span><span class="mord"><span class="mord">5</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">100</span></span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">≈</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">2.6</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord">1</span><span class="mord"><span class="mord">0</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">154</span></span></span></span></span></span></span></span></span></span></span></span>。这是固定分支的教学估算，不是国际象棋所有合法对局的精确计数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 11 章的 α-β 在理想走法排序下，可把深度指数约减半；这里仍有 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>3</mn><msup><mn>5</mn><mn>50</mn></msup><mo>≈</mo><mn>1.6</mn><mo>×</mo><mn>1</mn><msup><mn>0</mn><mn>77</mn></msup></mrow><annotation encoding="application/x-tex">35^{50}\approx1.6\times10^{77}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord">3</span><span class="mord"><span class="mord">5</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">50</span></span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">≈</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">1.6</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.8141em;"></span><span class="mord">1</span><span class="mord"><span class="mord">0</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8141em;"><span style="top:-3.063em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight">77</span></span></span></span></span></span></span></span></span></span></span></span> 的量级。一般排序没有这个最好情况的保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">搜索思路</th><th scope="col">怎样分配计算</th></tr></thead>
+  <tbody><tr><th scope="row">Type A</th><td>对给定深度内的合法走法做全宽度搜索</td></tr><tr><th scope="row">Type B</th><td>用棋类知识挑选更有希望的分支，把预算用在更深处</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是 Shannon 1950 年论文中的两类思路，不是“现代引擎只能二选一”。实际引擎可结合走法排序、选择性延伸、剪枝、评估等；不同剪枝是否保持原树结果，要看条件。历史入口见 Computer History Museum 的早期理论资料。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>现在可以先往下：</strong>我们就练“边界上怎样估分”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 评估函数：先从特征加权和学起</h2>
+  <p><strong>约定：</strong>本节所有分数从 MAX 方看，越高越有利。终局直接按胜负规则赋值；尚未终局才使用近似评估。不能同一棵树里有时给白方打分、有时给轮到的一方打分而不转换符号。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一种容易理解的线性评估是：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi mathvariant="normal">EVAL</mi><mo>⁡</mo><mo stretchy="false">(</mo><mi>s</mi><mo stretchy="false">)</mo><mo>=</mo><munder><mo>∑</mo><mi>i</mi></munder><msub><mi>w</mi><mi>i</mi></msub><msub><mi>f</mi><mi>i</mi></msub><mo stretchy="false">(</mo><mi>s</mi><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">\operatorname{EVAL}(s)=\sum_i w_i f_i(s)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mop"><span class="mord mathrm">EVAL</span></span><span class="mopen">(</span><span class="mord mathnormal">s</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.3277em;vertical-align:-1.2777em;"></span><span class="mop op-limits"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.05em;"><span style="top:-1.8723em;margin-left:0em;"><span class="pstrut" style="height:3.05em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span><span style="top:-3.05em;"><span class="pstrut" style="height:3.05em;"></span><span><span class="mop op-symbol large-op">∑</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.2777em;"><span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:-0.0269em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.10764em;">f</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:-0.1076em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">i</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mopen">(</span><span class="mord mathnormal">s</span><span class="mclose">)</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>s 是局面；fᵢ 是从局面提取的第 i 个特征；wᵢ 表示这个特征对分数的影响。先算每项贡献，再相加。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>子力：</strong>先用后 9、车 5、象和马各 3、兵 1 作粗略示意，计算双方数量差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>位置：</strong>例如马在某个格子的奖励，来自位置表，不是“所有位置都是固定小数”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>交互：</strong>某个子被保护、被攻击，或两个子协同造成的影响。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>其他：</strong>兵型、机动性、王的安全等。单位必须统一，不能把任意比例的分数直接相加。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>可手算的教学局面：</strong>其他子力差相互抵消，MAX 多一车、少一象，位置项暂记 −0.5。那么子力项为 5 − 3 = 2，总分为 1.5 个兵的单位。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>这不是实际棋局的胜负判断：</strong>如果 MAX 下一步会被将死，“多一车”也没用。终局胜负必须高于普通子力比较，王也不能简单定一个普通棋子的交换价。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么特征多，仍可能算得快？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 64 个指示量表示“己方后在哪个格子”，在恰有一个后的局面里，只有一个量为 1，其余为 0。这说明了稀疏表示；升变产生多个后时，不能仍说“永远只有一个非零项”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一步棋通常只改变部分特征，可以增量更新。注意：有稀疏特征，不等于所有特征都稀疏，也不保证整个评估器一定快。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>KnightCap 是用 TDLeaf 与搜索结合学习线性评估参数的历史实例；原文报告的是具体训练实验，不宜背一个没有对应版本依据的“2000 个特征”。想看学习机制，接到强化学习基础；原始实验见 Baxter 等人的论文。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 对固定 Minimax 树，保留严格次序有什么用</h2>
+  <p>先固定一棵只有 MAX / MIN 节点的树：MAX 在根，两个孩子都是 MIN。左边叶子 1、2；右边叶子 2、4。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 712 332" role="img" aria-label="固定 Minimax 树：左支最小值为 1，右支最小值为 2，根选右" class="wb-svg" data-wb-styled="1" style="--wb-max-w:502px">
+<path aria-hidden="true" d="M2 3 Q336 -2 698 3 L697 317 Q385 322 2 317 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<path d="M340 64 L170 122 M340 64 L510 122 M170 162 L95 233 M170 162 L245 233 M510 162 L435 233 M510 162 L585 233" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" />
+<path d="M340 64 L510 122" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="3" />
+<rect x="270" y="22" width="140" height="44" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" />
+<text x="340" y="50" text-anchor="middle" font-size="20" fill="var(--wb-ink,#344453)">MAX：2</text>
+<rect x="100" y="120" width="140" height="44" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="170" y="149" text-anchor="middle" font-size="20" fill="var(--wb-ink,#344453)">MIN：1</text>
+<rect x="440" y="120" width="140" height="44" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" />
+<text x="510" y="149" text-anchor="middle" font-size="20" fill="var(--wb-ink,#344453)">MIN：2</text>
+<text x="95" y="255" text-anchor="middle" font-size="22" fill="var(--wb-ink,#344453)">1</text>
+<text x="245" y="255" text-anchor="middle" font-size="22" fill="var(--wb-ink,#344453)">2</text>
+<text x="435" y="255" text-anchor="middle" font-size="22" fill="var(--wb-ink,#344453)">2</text>
+<text x="585" y="255" text-anchor="middle" font-size="22" fill="var(--wb-ink,#344453)">4</text>
+</svg>
+
+<figcaption>先在两支各取最小，再由根取最大。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">看哪一层</th><th scope="col">原分数</th><th scope="col">变换后</th></tr></thead>
+  <tbody><tr><th scope="row">左边叶子</th><td>1、2</td><td>1、20</td></tr><tr><th scope="row">右边叶子</th><td>2、4</td><td>20、400</td></tr><tr><th scope="row">左 MIN</th><td>1</td><td>1</td></tr><tr><th scope="row">右 MIN</th><td>2</td><td>20</td></tr><tr><th scope="row">根选择</th><td>右</td><td>右</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>最右列用同一个严格递增映射把 1→1、2→20、4→400。每一步取最大或最小的次序都没有变，所以选择仍为右。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>条件别丢：</strong>固定搜索树、统一变换所有叶子评分（含终局值）、变换严格递增，并使用一致的平局处理。递减变换会反转偏好；仅非递减的变换可能制造新的平局。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这讲的是固定 Minimax 树的保序性质。实际引擎若依赖分数幅度决定剪枝或扩展，变换后连搜索树都变了，就不能用它保证走法不变；也不能把它直接推广到随机收益的比较。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>边界估分不是终局证明，线性公式只是一个入门模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>12-2 讲有限视野会怎样误导走法，以及骰子进来后为什么不能随便改分数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. Type A 与 Type B 怎样分配搜索预算？α-β 总能把指数减半吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 线性评估怎样得到示例中的 1.5？对固定 Minimax 树，哪种变换可以保持选择？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. Type A 给定深度内全宽度搜索；Type B 有选择地深入。α-β 的指数约减半是理想排序下的量级，不是所有实际搜索都能达到。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 5 − 3 − 0.5 = 1.5。固定 MAX/MIN 树上，对所有叶子统一做严格递增变换并保持平局规则，可保持选择；实际引擎的搜索树不能随变换改变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="12-评估函数与棋类AI.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12</span>
+          <span class="chapter-card-title">评估函数与棋类 AI</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="12-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12-2</span>
+          <span class="chapter-card-title">地平线效应与期望极小极大</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

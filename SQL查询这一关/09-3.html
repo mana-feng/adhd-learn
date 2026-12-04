@@ -1,0 +1,917 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-3 · sargability：六种把索引废掉的写法 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="09-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-3 · sargability：六种把索引废掉的写法</span>
+  <span class="prevnext"><a href="09-2.html" aria-label="上一页">←</a>
+  <a href="09-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 09-3</p>
+  <h1 id="page-title">09-3 · sargability：六种把索引废掉的写法</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>索引在，写法也可能让它用不上：对本例的普通列索引，substr(ts, 1, 10)、date(ts)、CAST(user_id AS TEXT)、amount * 2 &gt; 199、前导通配的 LIKE、不等于都走 SCAN；user_id IS NOT NULL 虽是 SEARCH，也要 2.58 ms。在语义等价的前提下，把变形从列这边挪到常量那边：date(ts) = '2026-03-05' 改成 ts &gt;= '2026-03-05' AND ts &lt; '2026-03-06'，amount * 2 &gt; 199 改成 amount &gt; 99.5，右端一律用半开区间。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>认出六种让普通列索引用不上的写法；把函数包列的条件改写成原列与常量范围的比较，说出右端为什么用 &lt;；说出表达式索引是另一条路。</p>
+  <p class="prereq"><strong>先修：</strong>09-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 3 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. sargability：六种把索引废掉的写法</a><a href="#s2">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把日期条件改写成 ts &lt;= '2026-03-05 23:59:59'。闭区间会漏掉那一秒里的毫秒，右端要用 &lt;（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. sargability：六种把索引废掉的写法</h2>
+  <p>前面都是「索引够不够」，这一节反过来 —— 索引明明在，是你的写法让它用不上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对本例的普通列索引，将条件写成原列与常量范围的比较，通常更容易利用索引；用 substr(ts,...) 包住列未必能使用原来的 ts 索引。表达式索引、生成列索引、优化器改写是例外，最终仍需查看实际计划与耗时。参见 SQLite 表达式索引。日期筛选使用 ts &gt;= 起点 AND ts &lt; 下一天，避免漏掉秒内的小数部分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>20 万行，user_id 和 ts 上都有索引：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3, random, time</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE ev (id INTEGER PRIMARY KEY, user_id TEXT, ts TEXT, amount REAL)"</span><span>)</span>
+<span>random.seed(</span><span class="mi">3</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO ev VALUES (?,?,?,?)"</span><span>, [</span>
+<span>    (i, </span><span class="s2">"u%05d"</span><span> % random.randint(</span><span class="mi">1</span><span>, </span><span class="mi">50000</span><span>),</span>
+<span class="s2">     "2026-03-%02d %02d:00:00"</span><span> % (random.randint(</span><span class="mi">1</span><span>, </span><span class="mi">30</span><span>), random.randint(</span><span class="mi">0</span><span>, </span><span class="mi">23</span><span>)),</span>
+<span>     random.random() * </span><span class="mi">100</span><span>)</span>
+<span class="k">    for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1</span><span>, </span><span class="mi">200001</span><span>)])</span>
+<span>db.execute(</span><span class="s2">"CREATE INDEX ix_user ON ev(user_id)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE INDEX ix_ts   ON ev(ts)"</span><span>)</span>
+<span>db.commit()</span>
+<span>db.execute(</span><span class="s2">"ANALYZE"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> show</span><span>(label, sql):</span>
+<span>    p = [r[</span><span class="mi">3</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"EXPLAIN QUERY PLAN "</span><span> + sql)]</span>
+<span>    db.execute(sql).fetchall()                      </span><span class="c1"># 预热</span>
+<span>    t = time.perf_counter()</span>
+<span class="k">    for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">20</span><span>):</span>
+<span>        db.execute(sql).fetchone()</span>
+<span>    ms = (time.perf_counter() - t) / </span><span class="mi">20</span><span> * </span><span class="mi">1000</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"%-24s %9.4f ms   %s"</span><span> % (label, ms, p[</span><span class="mi">0</span><span>]))</span>
+
+
+<span class="nb">print</span><span>(</span><span class="s2">"== ① 函数包住列 =="</span><span>)</span>
+<span>show(</span><span class="s2">"substr(ts,1,10)='...'"</span><span>, </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE substr(ts,1,10)='2026-03-05'"</span><span>)</span>
+<span>show(</span><span class="s2">"date(ts)='...'"</span><span>,        </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE date(ts)='2026-03-05'"</span><span>)</span>
+<span>show(</span><span class="s2">"✅ 半开区间"</span><span>,            </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE ts>='2026-03-05' AND ts&#x3C;'2026-03-06'"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"== ② CAST 包住列 =="</span><span>)</span>
+<span>show(</span><span class="s2">"CAST(user_id AS TEXT)"</span><span>, </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE CAST(user_id AS TEXT)='u00123'"</span><span>)</span>
+<span>show(</span><span class="s2">"✅ 直接比"</span><span>,              </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id='u00123'"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"== ③ 列上做算术 =="</span><span>)</span>
+<span>show(</span><span class="s2">"amount*2 > 199"</span><span>,       </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE amount*2 > 199"</span><span>)</span>
+<span>show(</span><span class="s2">"user_id||'' = 'u00123'"</span><span>, </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id||''='u00123'"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"== ④ 前导通配 =="</span><span>)</span>
+<span>show(</span><span class="s2">"LIKE '%00123'"</span><span>,        </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id LIKE '%00123'"</span><span>)</span>
+<span>show(</span><span class="s2">"✅ 范围改写"</span><span>,            </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id>='u00123' AND user_id&#x3C;'u00124'"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"== ⑤ 否定条件 =="</span><span>)</span>
+<span>show(</span><span class="s2">"user_id &#x3C;> 'u00123'"</span><span>,  </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id&#x3C;>'u00123'"</span><span>)</span>
+<span>show(</span><span class="s2">"user_id IS NOT NULL"</span><span>,  </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id IS NOT NULL"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"== ⑥ OR 一侧没索引 =="</span><span>)</span>
+<span>show(</span><span class="s2">"OR amount>99.9"</span><span>,       </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id='u00123' OR amount>99.9"</span><span>)</span>
+<span>show(</span><span class="s2">"OR 两侧都有索引"</span><span>,        </span><span class="s2">"SELECT COUNT(*) FROM ev WHERE user_id='u00123' OR ts>='2026-03-30'"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">== ① 函数包住列 ==
+substr(ts,1,10)=&#39;...&#39;      16.2629 ms   SCAN ev USING COVERING INDEX ix_ts
+date(ts)=&#39;...&#39;             26.2926 ms   SCAN ev USING COVERING INDEX ix_ts
+✅ 半开区间                      0.2750 ms   SEARCH ev USING COVERING INDEX ix_ts (ts&gt;? AND ts&lt;?)
+== ② CAST 包住列 ==
+CAST(user_id AS TEXT)      10.5548 ms   SCAN ev USING COVERING INDEX ix_user
+✅ 直接比                       0.0028 ms   SEARCH ev USING COVERING INDEX ix_user (user_id=?)
+== ③ 列上做算术 ==
+amount*2 &gt; 199             11.7823 ms   SCAN ev
+user_id||&#39;&#39; = &#39;u00123&#39;     12.0084 ms   SCAN ev USING COVERING INDEX ix_user
+== ④ 前导通配 ==
+LIKE &#39;%00123&#39;              14.0207 ms   SCAN ev USING COVERING INDEX ix_user
+✅ 范围改写                      0.0042 ms   SEARCH ev USING COVERING INDEX ix_user (user_id&gt;? AND user_id&lt;?)
+== ⑤ 否定条件 ==
+user_id &lt;&gt; &#39;u00123&#39;         9.9813 ms   SCAN ev USING COVERING INDEX ix_user
+user_id IS NOT NULL         2.5847 ms   SEARCH ev USING COVERING INDEX ix_user (user_id&gt;?)
+== ⑥ OR 一侧没索引 ==
+OR amount&gt;99.9             21.2903 ms   SCAN ev
+OR 两侧都有索引                   0.6862 ms   MULTI-INDEX OR</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>绝对毫秒数随机器和缓存状态变，量级差异是结构性的。一张表读完：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  
+  <thead><tr><th scope="col">#</th><th scope="col">写法</th><th scope="col">计划动词</th><th scope="col">实测</th><th scope="col">为什么</th><th scope="col">✅ 怎么改</th></tr></thead>
+  <tbody><tr><th scope="row">①</th><td>substr(ts,1,10)='2026-03-05'</td><td>SCAN</td><td>16.2629 ms</td><td>索引存的是 ts 的值，不是 substr(ts) 的值</td><td>半开区间 ts&gt;='2026-03-05' AND ts&lt;'2026-03-06'，0.2750 ms（约 59 倍）</td></tr><tr><th scope="row">①</th><td>date(ts)='2026-03-05'</td><td>SCAN</td><td>26.2926 ms</td><td>同上，而且函数更贵</td><td>同上</td></tr><tr><th scope="row">②</th><td>CAST(user_id AS TEXT)='u00123'</td><td>SCAN</td><td>10.5548 ms</td><td>CAST 也是函数</td><td>直接比，0.0028 ms（约 3800 倍）</td></tr><tr><th scope="row">③</th><td>amount*2 &gt; 199</td><td>SCAN</td><td>11.7823 ms</td><td>列上做了算术</td><td>把算术挪到另一边：amount &gt; 99.5</td></tr><tr><th scope="row">③</th><td>user_id 拼上空串再比（上面代码块第三段）</td><td>SCAN</td><td>12.0084 ms</td><td>字符串拼接也是把列包住了</td><td>把那个拼接去掉，直接比</td></tr><tr><th scope="row">④</th><td>user_id LIKE '%00123'</td><td>SCAN</td><td>14.0207 ms</td><td>索引按前缀有序，不知道后缀在哪</td><td>没有等价改写。真要按后缀查就换工具（全文索引 / 反转列）</td></tr><tr><th scope="row">⑤</th><td>user_id &lt;&gt; 'u00123'</td><td>SCAN</td><td>9.9813 ms</td><td>「不等于」意味着几乎所有行都要，索引帮不上忙</td><td>通常没法改 —— 这条本来就该全扫</td></tr><tr><th scope="row">⑤</th><td>user_id IS NOT NULL</td><td>SEARCH</td><td>2.5847 ms</td><td>动词是 SEARCH，但范围覆盖几乎全表</td><td>SEARCH ≠ 快，见 09-1 第 3 节</td></tr><tr><th scope="row">⑥</th><td>… OR amount&gt;99.9</td><td>SCAN</td><td>21.2903 ms</td><td>amount 没索引，本例顶层 OR 选择全扫；整条查询仍须看其他条件与成本</td><td>见 09-4</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>①②③说明的是本例普通列索引的限制。原索引按列值组织；对列再做 substr()、date()、CAST()、*2 或 || '' 等变换，查询未必还能直接使用原列索引定位。本例 substr(ts,1,10) 的计划不能推广成“列外只要包一层，所有索引都不能用”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>表达式/函数索引、适当的生成列索引，或优化器可证明的等价改写，可能提供其他访问路径。SQLite 的表达式索引要求查询中的表达式与索引表达式匹配（容许空白等少量语法差异），不依赖数学上等价就自动交换写法；其中函数须满足确定性要求。是否实际采用仍看计划与成本，不能承诺更快。这里按 SQLite 的条件解释；其他引擎与版本要分别核对支持和限制，不能直接套用。依据：SQLite 官方 Indexes On Expressions。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>本例优先尝试：</strong>在语义等价的前提下，把变形从列这边挪到常量那边，再核实际计划。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>date(ts) = '2026-03-05' → ts &gt;= '2026-03-05' AND ts &lt; '2026-03-06'</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>amount * 2 &gt; 199 → amount &gt; 99.5</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>YEAR(created) = 2026 → created &gt;= '2026-01-01' AND created &lt; '2027-01-01'</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>注意右端一律用 &lt; 不用 &lt;=（半开区间）—— 用 &lt;= '2026-03-05 23:59:59' 会漏掉那一秒里的毫秒。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>另一条路是给表达式本身建索引（Postgres/SQLite 的表达式索引、MySQL 的生成列索引）。它有效，但属于「索引怎么建」，是 AI 全栈 06 的题目。本教程的立场：先核对改写前后的语义、类型与排序规则，再在目标引擎版本、索引、统计和数据下核计划与耗时。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">回顾与衔接</h2>
+  <p>对本例的普通 ts 列索引，substr(ts,...) 条件未必能直接用它定位；语义等价的原列范围比较可作为候选改写。不能排除匹配的表达式/函数/生成列索引或可证明的优化器改写。SQLite 表达式索引还要求表达式匹配与函数确定性，其他引擎/版本另核；最终看实际计划与耗时。参见 SQLite 表达式索引。日期筛选的半开区间保留，避免漏掉秒内的小数部分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>04-NULL与三值逻辑.html｜为什么：IS NOT NULL 实测是 SEARCH 却要 2.5847 ms —— 想清楚 NULL 的语义之后，还得看它到底筛掉了多少行</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>AI 全栈 06 关系数据库｜为什么：</strong>索引怎么建全在那边（复合索引列序、覆盖索引该不该建、200 次查询 3.802 秒 → 0.0019 秒）。本章看到 AUTOMATIC INDEX 或「这列压根没索引」时，就是去那一章的时候</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-4 讲 OR 的三种命运，以及前缀 LIKE 的意外。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 本例普通 ts 列索引为何未直接服务 substr(ts,1,10)='2026-03-05'？范围改写的结果和历史耗时怎样？若有匹配的表达式索引，结论还能直接照搬吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. amount * 2 &gt; 199 和 YEAR(created) = 2026 分别该怎么改写？为什么右端要用 &lt; 不用 &lt;=？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 对本例的普通 ts 列索引，substr(ts,...) 条件未必能直接用它定位；语义等价的原列范围比较可作为候选改写。不能排除匹配的表达式/函数/生成列索引或可证明的优化器改写。SQLite 表达式索引还要求表达式匹配与函数确定性，其他引擎/版本另核；最终看实际计划与耗时。参见 SQLite 表达式索引。日期筛选的半开区间保留，避免漏掉秒内的小数部分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. amount*2 &gt; 199 → amount &gt; 99.5；YEAR(created)=2026 → created &gt;= '2026-01-01' AND created &lt; '2027-01-01'。这些改写要先确认语义等价，再核目标引擎的实际计划。右端用 &lt; 是因为 &lt;= '2026-03-05 23:59:59' 会漏掉那一秒里的毫秒。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-2</span>
+          <span class="chapter-card-title">连接顺序：同一对表，谁在外层差十倍</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-4</span>
+          <span class="chapter-card-title">OR 的三种命运，和一个 LIKE 的意外</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

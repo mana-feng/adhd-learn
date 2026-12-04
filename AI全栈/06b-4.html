@@ -1,0 +1,912 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06b-4 · 沿两次 GET 翻完会话列表；批量接口的部分失败怎么报 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="06b-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06b-4 · 沿两次 GET 翻完会话列表；批量接口的部分失败怎么报</span>
+  <span class="prevnext"><a href="06b-3.html" aria-label="上一页">←</a>
+  <a href="07-向量检索落地.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 06b-4</p>
+  <h1 id="page-title">06b-4 · 沿两次 GET 翻完会话列表；批量接口的部分失败怎么报</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>第一次 GET 不带游标，多取一条判断还有没有下一页，用最后返回给用户的那条记录生成令牌；第二次带着令牌接着取，中间有新增或边界行被删都不影响。批量操作部分失败时返回 207，正文逐项给出结果，再汇总成功数和失败数。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>按「确定范围 → 多取一条 → 返回并记边界」写出两次请求的响应；说出误把第 3 条候选当游标会少哪一条；为一次批量删除写出 207 响应的正文。</p>
+  <p class="prereq"><strong>先修：</strong>06b-3；03 后端骨架（统一错误形状）；08 认证会话与多租户（按身份限定范围）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 沿两次 GET 翻完会话列表</a><a href="#s2">2. 顺带：批量接口的部分失败怎么报</a><a href="#s3">3. 换个栈怎么对应</a><a href="#s4">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>用多取的那一条当游标。下一次只查严格小于它的记录，它自己就被漏掉了（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 沿两次 GET 翻完会话列表</h2>
+  <p>小林打开自己的「进行中」会话，界面每次只显示两条。服务端已从会话验证出当前用户是 u1。假设时间单位为秒，测试数据中这位用户的进行中会话按时间和编号降序排列为 (100,4)、(100,3)、(100,2)、(99,1)。同一用户已归档的 5 和另一用户的 6 都排在更晚的第 101 秒，仍须先被过滤。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 确定范围：</strong>用服务端已核验的用户与请求的状态筛出四条。
+      </li><li class="xm-list-lead"><strong>② 多取一条：</strong>按时间与编号都降序取 2 + 1 条，得到 4、3、2。
+      </li><li class="xm-list-lead"><strong>③ 返回两条并记边界：</strong>返回 4、3，用最后交给用户的 3 记住 (100,3)。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第一次请求用 GET /conversations?status=open&amp;limit=2。响应是 200 OK，JSON 正文为 {&quot;items&quot;:[{&quot;id&quot;:4,&quot;updated_at&quot;:100},{&quot;id&quot;:3,&quot;updated_at&quot;:100}],&quot;next_cursor&quot;:&quot;&lt;实际令牌&gt;&quot;}。客户端把 next_cursor 的实际值原样带进第二次请求的 cursor 参数，继续使用同一个 status。多读出的第 3 条只用来判断还有下一页。如果用它做边界，下一页会跳过 id=2。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两次请求之间，新会话 (101,7) 来了，边界行 id=3 被删除。第二次发 GET /conversations?status=open&amp;limit=2&amp;cursor=&lt;实际令牌&gt;，仍查 (updated_at, id) &lt; (100,3)。先比时间，同一秒再比编号，于是取到 id=2、id=1。响应为 200 OK，JSON 正文为 {&quot;items&quot;:[{&quot;id&quot;:2,&quot;updated_at&quot;:100},{&quot;id&quot;:1,&quot;updated_at&quot;:99}],&quot;next_cursor&quot;:null}。更晚的 7 留给刷新后第一页。修改排序字段仍可能让记录跨过边界，本接口逐次读取当前数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面把这份接口合同做成可以直接运行的 Python 3 + SQLite 练习。函数返回 HTTP 状态码和 JSON 对应的数据结构，整个过程只用内存数据库，错误响应里的 trace_id 使用固定演示值。固定排序对应索引中的 updated_at DESC, id DESC。令牌是随机的，服务端字典只保存它对应的范围与边界。真实服务须在每次请求重新核对身份和访问范围，持久化或统一管理令牌及有效期。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> secrets</span>
+<span class="k">import</span><span> sqlite3</span>
+<span class="k">from</span><span> contextlib </span><span class="k">import</span><span> closing</span>
+
+
+<span class="k">def</span><span class="nf"> bad_request</span><span>(code, message):</span>
+<span class="k">    return</span><span class="mi"> 400</span><span>, {</span><span class="s2">"error"</span><span>: {</span><span class="s2">"code"</span><span>: code, </span><span class="s2">"message"</span><span>: message, </span><span class="s2">"trace_id"</span><span>: </span><span class="s2">"demo-06b"</span><span>}}</span>
+
+
+<span class="k">def</span><span class="nf"> list_conversations</span><span>(db, cursors, user_id, status, limit, cursor=</span><span class="k">None</span><span>):</span>
+<span class="c1">    # user_id 由调用者从已验证会话取得，本例用固定测试身份。</span>
+<span class="k">    if</span><span> status </span><span class="k">not</span><span class="k"> in</span><span> {</span><span class="s2">"open"</span><span>, </span><span class="s2">"archived"</span><span>}:</span>
+<span class="k">        return</span><span> bad_request(</span><span class="s2">"invalid_status"</span><span>, </span><span class="s2">"不支持的状态筛选"</span><span>)</span>
+<span class="k">    if</span><span class="nb"> type</span><span>(limit) </span><span class="k">is</span><span class="k"> not</span><span class="nb"> int</span><span class="k"> or</span><span class="k"> not</span><span class="mi"> 1</span><span> &#x3C;= limit &#x3C;= </span><span class="mi">20</span><span>:</span>
+<span class="k">        return</span><span> bad_request(</span><span class="s2">"invalid_limit"</span><span>, </span><span class="s2">"limit 必须是 1 到 20 的整数"</span><span>)</span>
+
+<span>    scope = (user_id, status)</span>
+<span>    sql = </span><span class="s2">"SELECT id, updated_at FROM conversations WHERE user_id = ? AND status = ?"</span>
+<span>    values = </span><span class="nb">list</span><span>(scope)</span>
+<span class="k">    if</span><span> cursor </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span>:</span>
+<span>        saved = </span><span class="k">None</span>
+<span class="k">        if</span><span class="nb"> isinstance</span><span>(cursor, </span><span class="nb">str</span><span>) </span><span class="k">and</span><span class="mi"> 1</span><span> &#x3C;= </span><span class="nb">len</span><span>(cursor) &#x3C;= </span><span class="mi">128</span><span>:</span>
+<span>            saved = cursors.get(cursor)</span>
+<span class="k">        if</span><span> saved </span><span class="k">is</span><span class="k"> None</span><span>:</span>
+<span class="k">            return</span><span> bad_request(</span><span class="s2">"cursor_expired"</span><span>, </span><span class="s2">"请从第一页重新加载"</span><span>)</span>
+<span>        saved_scope, boundary = saved</span>
+<span class="k">        if</span><span> saved_scope != scope:</span>
+<span class="k">            return</span><span> bad_request(</span><span class="s2">"cursor_scope_mismatch"</span><span>, </span><span class="s2">"查询范围已变化，请从第一页加载"</span><span>)</span>
+<span>        sql += </span><span class="s2">" AND (updated_at, id) &#x3C; (?, ?)"</span>
+<span>        values.extend(boundary)</span>
+
+<span>    sql += </span><span class="s2">" ORDER BY updated_at DESC, id DESC LIMIT ?"</span>
+<span>    rows = db.execute(sql, (*values, limit + </span><span class="mi">1</span><span>)).fetchall()</span>
+<span>    items = rows[:limit]</span>
+<span>    next_cursor = </span><span class="k">None</span>
+<span class="k">    if</span><span class="nb"> len</span><span>(rows) > limit:</span>
+<span>        next_cursor = secrets.token_urlsafe(</span><span class="mi">16</span><span>)</span>
+<span>        last = items[-</span><span class="mi">1</span><span>]</span>
+<span>        cursors[next_cursor] = (scope, (last[</span><span class="s2">"updated_at"</span><span>], last[</span><span class="s2">"id"</span><span>]))</span>
+<span class="k">    return</span><span class="mi"> 200</span><span>, {</span><span class="s2">"items"</span><span>: [</span><span class="nb">dict</span><span>(row) </span><span class="k">for</span><span> row </span><span class="k">in</span><span> items], </span><span class="s2">"next_cursor"</span><span>: next_cursor}</span>
+
+
+<span class="k">with</span><span> closing(sqlite3.connect(</span><span class="s2">":memory:"</span><span>)) </span><span class="k">as</span><span> db:</span>
+<span>    db.row_factory = sqlite3.Row</span>
+<span>    db.executescript(</span><span class="s2">"""</span>
+<span class="s2">        CREATE TABLE conversations (</span>
+<span class="s2">            id INTEGER PRIMARY KEY,</span>
+<span class="s2">            user_id TEXT NOT NULL,</span>
+<span class="s2">            status TEXT NOT NULL,</span>
+<span class="s2">            updated_at INTEGER NOT NULL</span>
+<span class="s2">        );</span>
+<span class="s2">        CREATE INDEX conversations_page</span>
+<span class="s2">            ON conversations(user_id, status, updated_at DESC, id DESC);</span>
+<span class="s2">        INSERT INTO conversations VALUES</span>
+<span class="s2">            (1, 'u1', 'open', 99), (2, 'u1', 'open', 100),</span>
+<span class="s2">            (3, 'u1', 'open', 100), (4, 'u1', 'open', 100),</span>
+<span class="s2">            (5, 'u1', 'archived', 101), (6, 'u2', 'open', 101);</span>
+<span class="s2">    """</span><span>)</span>
+<span>    cursors = {}</span>
+<span>    http, first = list_conversations(db, cursors, </span><span class="s2">"u1"</span><span>, </span><span class="s2">"open"</span><span>, </span><span class="mi">2</span><span>)</span>
+<span>    first_ids = [row[</span><span class="s2">"id"</span><span>] </span><span class="k">for</span><span> row </span><span class="k">in</span><span> first[</span><span class="s2">"items"</span><span>]]</span>
+<span>    token = first[</span><span class="s2">"next_cursor"</span><span>]</span>
+<span class="k">    assert</span><span> http == </span><span class="mi">200</span><span class="k"> and</span><span> first_ids == [</span><span class="mi">4</span><span>, </span><span class="mi">3</span><span>] </span><span class="k">and</span><span> token</span>
+<span class="k">    assert</span><span> cursors[token] == ((</span><span class="s2">"u1"</span><span>, </span><span class="s2">"open"</span><span>), (</span><span class="mi">100</span><span>, </span><span class="mi">3</span><span>))</span>
+<span class="nb">    print</span><span>(http, first_ids, token </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span>)</span>
+
+<span class="k">    with</span><span> db:</span>
+<span>        db.execute(</span><span class="s2">"INSERT INTO conversations VALUES (7, 'u1', 'open', 101)"</span><span>)</span>
+<span>        db.execute(</span><span class="s2">"DELETE FROM conversations WHERE id = 3"</span><span>)</span>
+<span>    http, second = list_conversations(db, cursors, </span><span class="s2">"u1"</span><span>, </span><span class="s2">"open"</span><span>, </span><span class="mi">2</span><span>, token)</span>
+<span>    second_ids = [row[</span><span class="s2">"id"</span><span>] </span><span class="k">for</span><span> row </span><span class="k">in</span><span> second[</span><span class="s2">"items"</span><span>]]</span>
+<span class="k">    assert</span><span> http == </span><span class="mi">200</span><span class="k"> and</span><span> second_ids == [</span><span class="mi">2</span><span>, </span><span class="mi">1</span><span>] </span><span class="k">and</span><span> second[</span><span class="s2">"next_cursor"</span><span>] </span><span class="k">is</span><span class="k"> None</span>
+<span class="nb">    print</span><span>(http, second_ids, second[</span><span class="s2">"next_cursor"</span><span>] </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span>)</span>
+
+<span class="k">    def</span><span class="nf"> expect_error</span><span>(result, expected):</span>
+<span>        http, body = result</span>
+<span class="k">        assert</span><span> http == </span><span class="mi">400</span><span class="k"> and</span><span> body[</span><span class="s2">"error"</span><span>][</span><span class="s2">"code"</span><span>] == expected</span>
+<span class="nb">        print</span><span>(http, body[</span><span class="s2">"error"</span><span>][</span><span class="s2">"code"</span><span>])</span>
+
+<span>    expect_error(list_conversations(db, cursors, </span><span class="s2">"u1"</span><span>, </span><span class="s2">"archived"</span><span>, </span><span class="mi">2</span><span>, token),</span>
+<span class="s2">                 "cursor_scope_mismatch"</span><span>)</span>
+<span class="k">    del</span><span> cursors[token]  </span><span class="c1"># 模拟服务端令牌到期</span>
+<span>    expect_error(list_conversations(db, cursors, </span><span class="s2">"u1"</span><span>, </span><span class="s2">"open"</span><span>, </span><span class="mi">2</span><span>, token),</span>
+<span class="s2">                 "cursor_expired"</span><span>)</span>
+<span>    expect_error(list_conversations(db, cursors, </span><span class="s2">"u1"</span><span>, </span><span class="s2">"open"</span><span>, </span><span class="mi">0</span><span>),</span>
+<span class="s2">                 "invalid_limit"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>前两行输出分别是 200 [4, 3] True 与 200 [2, 1] False，最后一列表示有没有 next_cursor。接着依次得到 400 cursor_scope_mismatch、400 cursor_expired 和 400 invalid_limit。换状态或令牌失效时，前端清掉旧列表，从第一页重载。页大小无效时，先修正 limit 再发送。错误码与请求编号的用法见 03b · 错误响应。两列比较的求值顺序见 SQLite 行值比较文档。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">先预测 · 如果误把第 3 条候选当成游标，会少哪条？</h3>
+  <p>会少 id=2。候选第 3 条是 (100,2)，下一次查询只取严格小于该值的记录，2 自己也被排除。游标应指向已经返回的 (100,3)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 顺带：批量接口的部分失败怎么报</h2>
+  <p>列表选中多项后「批量删除 / 批量归档」是列表接口的孪生兄弟。它有个独有的坑：十条里第三条失败了，你返 200 还是 500？都不对——200 骗人（有失败），500 也骗人（大部分成了，而且客户端不知道该不该整批重试）。正确做法是逐项报：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">def</span><span class="nf"> delete_one</span><span>(doc_id):</span>
+<span class="k">    if</span><span> doc_id == </span><span class="mi">3</span><span>: </span><span class="k">raise</span><span class="nb"> PermissionError</span><span>(</span><span class="s2">"不是你的文档"</span><span>)</span>
+<span class="k">    if</span><span> doc_id == </span><span class="mi">99</span><span>: </span><span class="k">raise</span><span class="nb"> KeyError</span><span>(</span><span class="s2">"不存在"</span><span>)</span>
+
+<span class="k">def</span><span class="nf"> batch_delete</span><span>(ids):</span>
+<span>    results = []</span>
+<span class="k">    for</span><span> i </span><span class="k">in</span><span> ids:</span>
+<span class="k">        try</span><span>: delete_one(i); results.append({</span><span class="s2">"id"</span><span>: i, </span><span class="s2">"status"</span><span>: </span><span class="s2">"ok"</span><span>})</span>
+<span class="k">        except</span><span class="nb"> PermissionError</span><span>: results.append({</span><span class="s2">"id"</span><span>: i, </span><span class="s2">"status"</span><span>: </span><span class="s2">"error"</span><span>, </span><span class="s2">"code"</span><span>: </span><span class="s2">"forbidden"</span><span>})</span>
+<span class="k">        except</span><span class="nb"> KeyError</span><span>:        results.append({</span><span class="s2">"id"</span><span>: i, </span><span class="s2">"status"</span><span>: </span><span class="s2">"error"</span><span>, </span><span class="s2">"code"</span><span>: </span><span class="s2">"not_found"</span><span>})</span>
+<span>    ok = </span><span class="nb">sum</span><span>(</span><span class="mi">1</span><span class="k"> for</span><span> r </span><span class="k">in</span><span> results </span><span class="k">if</span><span> r[</span><span class="s2">"status"</span><span>] == </span><span class="s2">"ok"</span><span>)</span>
+<span>    http = </span><span class="mi">200</span><span class="k"> if</span><span> ok == </span><span class="nb">len</span><span>(results) </span><span class="k">else</span><span> (</span><span class="mi">207</span><span class="k"> if</span><span> ok </span><span class="k">else</span><span class="mi"> 422</span><span>)   </span><span class="c1"># ⭐ 部分成功用 207</span>
+<span class="k">    return</span><span> http, {</span><span class="s2">"succeeded"</span><span>: ok, </span><span class="s2">"failed"</span><span>: </span><span class="nb">len</span><span>(results) - ok, </span><span class="s2">"results"</span><span>: results}</span>
+
+<span class="nb">print</span><span>(batch_delete([</span><span class="mi">1</span><span>, </span><span class="mi">3</span><span>, </span><span class="mi">99</span><span>, </span><span class="mi">2</span><span>]))   </span><span class="c1"># HTTP 207，results 里每项各带自己的 status/code</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>实测：</strong>[1,3,99,2] 返回 HTTP 207，body 逐项给出 ok / forbidden / not_found，再汇总 succeeded:2, failed:2。每项的 code 仍用03 章的「机器码 + 人话」形状。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>除非业务真要求原子性，别让整批共享一个事务而全成或全败；多数批量删除更需要「删掉能删的，并告诉我哪些没删成」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 换个栈怎么对应</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">概念</th><th scope="col">Python/FastAPI（本板块主栈）</th><th scope="col">Node（Express/Hono）</th><th scope="col">Go</th></tr></thead>
+  <tbody><tr><th scope="row">游标分页</th><td>手写 WHERE (col,id) &lt; (?,?)</td><td>手写 / Prisma cursor + skip:1</td><td>手写 / sqlc 查询</td></tr><tr><th scope="row">游标编码</th><td>base64.urlsafe_b64encode(json…)</td><td>Buffer.from(JSON…).toString('base64url')</td><td>base64.RawURLEncoding</td></tr><tr><th scope="row">排序白名单</th><td>dict 映射 + get</td><td>Record&lt;string,string&gt; 查表</td><td>map[string]string 查表</td></tr><tr><th scope="row">部分失败</th><td>手拼 207 + results[]</td><td>同</td><td>同</td></tr><tr><th scope="row">GraphQL 里的对应物</th><td>Relay Connections</td><td>同</td><td>同</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>这张表要看出的是：</strong>游标分页没有一个框架级的「分页组件」帮你，三个栈都是手写同一套 WHERE (排序列, 唯一列) &lt; (游标值)。它是一个 SQL/HTTP 层的模式，不是某个库的功能——所以「换栈要重学的只有 base64 和 map 的语法」。（Prisma 的 cursor 参数底层也是 keyset，但它默认仍需要你排一个唯一字段，道理一样。）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>精确 COUNT(*) 带上不命中索引的过滤会全表扫描。无限下滑只需知道「还有没有下一页」，多取一条（LIMIT 21），用最后返回给客户端的那条记录生成令牌。批量接口若部分失败，返回 207 并在 results[] 逐项带状态，别把整批误报成全成或全败。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>03-后端骨架.html｜为什么：</strong>批量接口里每一项的 code / message，用的就是它那套统一错误形状；本章只是把它从「一个错」扩成「一批错」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>07 向量检索落地。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 批量删除十条，第三条没权限，该返什么 HTTP 状态码？body 里放什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 返 207（部分成功；全成 200，全败 4xx 如 422）。body 里放逐项结果 results:[{id, status, code}] 加一个 succeeded/failed 汇总，每项的 code 用 03 章那套机器码。别让整批共享一个「全成全败」的事务，除非业务真要求原子性。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06b-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06b-3</span>
+          <span class="chapter-card-title">排序参数为什么只能走白名单？总数要不要给</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="07-向量检索落地.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07</span>
+          <span class="chapter-card-title">向量检索落地</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

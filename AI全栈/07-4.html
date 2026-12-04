@@ -1,0 +1,1130 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07-4 · embedding 在哪算、换模型要付什么？什么时候真该上专用向量库 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="07-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">07-4 · embedding 在哪算、换模型要付什么？什么时候真该上专用向量库</span>
+  <span class="prevnext"><a href="07-3.html" aria-label="上一页">←</a>
+  <a href="07b-文件上传与对象存储.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 07-4</p>
+  <h1 id="page-title">07-4 · embedding 在哪算、换模型要付什么？什么时候真该上专用向量库</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>文档片段在写入时提前算向量，走队列；每次查询只算问题的向量。查询和文档向量必须来自同一个兼容的向量空间，换 embedding 模型就要为仍需检索的片段全部重算，所以要记录模型和版本。真该上专用库的信号里，没有一条是「因为它是专门做这个的」。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 embedding 该在写入时算还是查询时算、为什么；说出换模型的代价，以及该提前存哪两列；列出三条真该上专用向量库的信号。</p>
+  <p class="prereq"><strong>先修：</strong>07-3；11 长任务与队列。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. embedding 在哪算、什么时候算</a><a href="#s2">2. 什么时候真该上专用向量库</a><a href="#s3">3. 换个栈怎么对应</a><a href="#s4">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为向量长度一样就能混用。同样长的向量也可能来自互不兼容的空间，必须按模型版本隔离搜索范围和索引（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. embedding 在哪算、什么时候算</h2>
+  <p>文档片段在写入阶段提前算向量，每次查询只计算问题的向量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>因果链</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上传文档 → 切分 → 算 embedding → 连同文本一起入库</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>↑ 慢，几十秒起步，所以走队列（第 11 章）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用户提问 → 算 query 的 embedding → 查询</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>↑ 快，一次一条，可以同步做</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>查询和文档向量必须来自兼容的同一个向量空间。通常使用同一个模型版本，并各自采用模型文档要求的查询侧和文档侧输入约定。有的模型要求两侧用不同前缀。同样长的向量也可能来自互不兼容的空间，数据库的维度检查只能拦住长度不符。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>换 embedding 模型 = 全部重算。这件事的代价要提前知道：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一百万个 chunk，按常见的 embedding 定价，重算一次是一笔真金白银</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>维度不同时要用兼容的存储结构。即使维度相同，也要分版本隔离搜索范围和索引</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>可建新表或新版本的检索路径，回填、核对覆盖率和检索质量后，再同时切换查询编码与目标索引</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>实践建议：</strong>记录模型和版本，例如在表里加 embedding_model、embedding_version，再结合文档版本判断哪些片段需要重算。上文 SQL 的演示表只放单一版本。写入与查询时都要校验维度，使用余弦距离时还要拦截零向量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 什么时候真该上专用向量库</h2>
+  <p>前面全在劝你别上。但确实存在该上的时候 —— 判断信号：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">信号</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">向量数超过千万级</th><td>pgvector 的索引构建和内存占用开始成为运维负担</td></tr><tr><th scope="row">QPS 很高且延迟敏感</th><td>专用库在纯向量检索这一件事上做了更多优化</td></tr><tr><th scope="row">需要 Postgres 没有的检索能力</th><td>比如 GPU 加速检索、放不进内存的磁盘索引。量化压缩不在此列 —— pgvector 已经支持标量量化（halfvec）和二值量化，别拿一个不成立的理由去多养一个数据库（版本相关，用前查文档）</td></tr><tr><th scope="row">向量和业务数据本来就分离</th><td>比如向量来自离线批处理，和在线库没有一致性要求 —— 这时 07-1 第 2 节那个理由不成立了</td></tr><tr><th scope="row">团队已经在运维那个库了</th><td>边际成本为零，那就用</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>注意上面没有一条是「因为它是专门做这个的」。技术选型的成本不在「学会用」，在「长期运维」 —— 多一个有状态的组件，就多一个会在凌晨出问题的东西。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 换个栈怎么对应</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">Python（本章主栈）</th><th scope="col">Node</th><th scope="col">Go</th></tr></thead>
+  <tbody><tr><th scope="row">驱动</th><td>psycopg / asyncpg</td><td>pg / postgres.js</td><td>pgx</td></tr><tr><th scope="row">向量类型</th><td>pgvector 官方客户端 </td><td>同</td><td>同</td></tr><tr><th scope="row">ORM 集成</th><td>SQLAlchemy + pgvector</td><td>Drizzle / Prisma（向量支持较新，先查）</td><td>sqlc / GORM</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>核心概念三家完全一致 —— 建表、&lt;=&gt; 运算符、索引、过滤，都是 SQL 层的事。这一章的内容几乎全部是 SQL 和数据建模，换语言不影响 —— 这也是选 pgvector 的一个附带好处：你的知识不绑定在某个 SDK 上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>（上表的包名和各家 ORM 的向量支持程度都在变，用前先查。官方客户端的仓库名带语言后缀（pgvector-python / -node / -go），但包管理器里的安装名不一定带 —— 以 PyPI / npm / Go module 上的实际名字为准，别照着仓库名去装。）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>换向量模型需要为仍要检索的片段重算。记录模型版本，隔离新旧搜索范围，回填并验证后再切换。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>真该上专用库的信号里没有一条是「因为它是专门做这个的」——技术选型的成本不在学会用，在长期运维：多一个有状态组件，就多一个会在凌晨出问题的东西。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>11 · 长任务与队列｜为什么：</strong>算 embedding 是几十秒的活，HTTP 请求等不了 —— 必须走队列</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>大模型全景导论 08 · RAG 深水区｜为什么：分工：那一章讲 RAG 策略（怎么切分、要不要重排、怎么评估检索质量），本章讲怎么真的存进库里。两章合起来才完整</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>07b · 文件上传与对象存储｜为什么：07-4 第 1 节那张流程图的第一步就是「上传文档」 —— 而这一步本章一个字没讲。那一章补上入口：为什么不能让文件流过你的后端、413 是怎么来的、预签名直传的形状、传完之后怎么触发切分</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数据这一关 17 · 版本与血缘｜为什么：「换 embedding 模型要全部重算」是一个典型的血缘问题 —— 那一章讲怎么系统地记录「这份数据是怎么来的」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>07b 文件上传与对象存储。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. embedding 该在写入时算还是查询时算？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 换 embedding 模型的代价是什么？该提前存哪一列来降低这个代价？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 什么时候真该上专用向量库？列三条信号。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 文档片段提前算，查询侧每次为问题算。两边要遵守同一向量空间的编码约定，同维不能证明兼容。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 迁移时要为仍需检索的片段重算，按版本隔离候选与索引。提前记录 embedding_model 和 embedding_version，便于确定回填范围。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 任选三条：向量数超千万级、QPS 高且延迟敏感、需要 Postgres 没有的检索能力（GPU 加速、放不进内存的磁盘索引；量化压缩不算 —— pgvector 已经有 halfvec 和二值量化，拿它当理由是不成立的）、向量和业务数据本来就分离（来自离线批处理、无一致性要求 —— 这时 07-1 第 2 节的理由不成立）、团队已经在运维那个库。注意没有一条是「因为它是专门做这个的」 —— 技术选型的成本不在「学会用」，在「长期运维」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="07-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07-3</span>
+          <span class="chapter-card-title">过滤 + 向量检索：差别到底在哪？</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="07b-文件上传与对象存储.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07b</span>
+          <span class="chapter-card-title">文件上传与对象存储：从 413 到预签名直传</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

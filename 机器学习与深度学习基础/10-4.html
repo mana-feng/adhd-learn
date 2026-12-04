@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-4 · 标签平滑；怎么组合；正则化不是越多越好 · 机器学习与深度学习基础</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+
+</head><body class="lesson-page" data-module="机器学习与深度学习基础" data-progress-key="mlbase-progress" data-progress-file="10-4.md" data-legacy-lesson="ml-10">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-4 · 标签平滑；怎么组合；正则化不是越多越好</span>
+  <span class="prevnext"><a href="10-3.html" aria-label="上一页">←</a>
+  <a href="11-训练调试手册.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">机器学习与深度学习基础 · 10-4</p>
+  <h1 id="page-title">10-4 · 标签平滑；怎么组合；正则化不是越多越好</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>标签平滑把 one-hot 和全部 K 类的均匀分布混合：三类、ε = 0.1 时目标变成约 (0.0333, 0.9333, 0.0333)；只分给非真类的约定是 (0.05, 0.90, 0.05)，两种 ε 不能直接比。各类任务有可以先试的组合配方，但都要逐项验证。正则化不是越多越好：太弱过拟合，太强连训练 loss 都降不下去；先确认模型能在小数据上过拟合，再一次加一种正则。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>手算标签平滑后的目标分布，分清两种 ε 约定；为一类任务挑一组正则起点；用训练、验证 loss 的诊断表判断该加还是该减正则。</p>
+  <p class="prereq"><strong>先修：</strong>10-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 武器⑦：标签平滑 Label Smoothing</a><a href="#s2">2. 怎么组合（候选起点，逐项验证）</a><a href="#s3">3. 正则化不是越多越好</a><a href="#s4">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>训练 loss 高、验证 loss 低，就以为模型很健康。轻微时是 Dropout 和 BN 在训练时加难度，严重时要怀疑验证集太简单或数据泄漏（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 武器⑦：标签平滑 Label Smoothing</h2>
+  <p>平滑先改变的是训练目标分布，不是在预测后直接把概率截小。PyTorch的 CrossEntropyLoss(label_smoothing=ε) 把one-hot与全部K类的均匀分布混合：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>q</mi><mi>k</mi></msub><mo>=</mo><mo stretchy="false">(</mo><mn>1</mn><mo>−</mo><mi>ε</mi><mo stretchy="false">)</mo><mn mathvariant="bold">1</mn><mo stretchy="false">[</mo><mi>k</mi><mo>=</mo><mi>y</mi><mo stretchy="false">]</mo><mo>+</mo><mfrac><mi>ε</mi><mi>K</mi></mfrac><mo separator="true">,</mo><mspace width="2em"/><mi>L</mi><mo>=</mo><mo>−</mo><munder><mo>∑</mo><mi>k</mi></munder><msub><mi>q</mi><mi>k</mi></msub><mi>log</mi><mo>⁡</mo><msub><mi>p</mi><mi>k</mi></msub></mrow><annotation encoding="application/x-tex">q_k=(1-\varepsilon)\mathbf{1}[k=y]+\frac{\varepsilon}{K},\qquad L=-\sum_k q_k\log p_k</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.625em;vertical-align:-0.1944em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.03148em;">k</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">ε</span><span class="mclose">)</span><span class="mord mathbf">1</span><span class="mopen">[</span><span class="mord mathnormal" style="margin-right:0.03148em;">k</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="mclose">]</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1.7936em;vertical-align:-0.686em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.1076em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.07153em;">K</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal">ε</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:2em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">L</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.3521em;vertical-align:-1.3021em;"></span><span class="mord">−</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mop op-limits"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.05em;"><span style="top:-1.8479em;margin-left:0em;"><span class="pstrut" style="height:3.05em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.03148em;">k</span></span></span><span style="top:-3.05em;"><span class="pstrut" style="height:3.05em;"></span><span><span class="mop op-symbol large-op">∑</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.3021em;"><span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">q</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.03148em;">k</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mop">lo<span style="margin-right:0.01389em;">g</span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">p</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight" style="margin-right:0.03148em;">k</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一个ε，先说清分给哪些类</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三类、真类为第二类、ε＝0.1。分给全部类得到 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>1</mn><mi mathvariant="normal">/</mi><mn>30</mn><mo separator="true">,</mo><mn>28</mn><mi mathvariant="normal">/</mi><mn>30</mn><mo separator="true">,</mo><mn>1</mn><mi mathvariant="normal">/</mi><mn>30</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(1/30,28/30,1/30)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">1/30</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">28/30</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">1/30</span><span class="mclose">)</span></span></span></span>，约为(0.0333,0.9333,0.0333)；真类也分到ε/3，三个分量相加为1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>另一种只分给非真类的约定则是(0.05,0.90,0.05)。它与上面的ε含义不同，不能直接拿同一个数值比较强度；使用API或复现论文时先核对定义。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>无正则的one-hot交叉熵在单个训练样本上逼近0时，正确类相对其他类的logit差距可持续增大；这不等于硬标签本身有害，也不证明模型必然过拟合。平滑让训练目标保留非真类概率质量，可能缓解某些设置下的过度自信，但是否提高泛化或校准取决于任务、数据、模型和ε。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>按用途分别验证收益与代价</caption>
+  <thead><tr><th scope="col">用途</th><th scope="col">收益与代价怎样核对</th></tr></thead>
+  <tbody><tr><th scope="row">需要可信概率</th><td>保留硬标签基线，在独立验证数据上比较任务质量、NLL/Brier及校准曲线；若报告ECE，说明分箱与样本量。NLL/Brier也受区分能力影响，不能单独等同校准。必要时另用校准数据拟合校准器，不凭“平滑压低置信度”一律禁用。</td></tr><tr><th scope="row">知识蒸馏教师</th><td>原研究观察到平滑可能削弱logits中的类别相似信息并影响学生；在具体教师/学生、温度和训练配方下比较学生质量。教师输出也不是已知的真实条件分布，不能据此写成所有教师都禁止平滑。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先在训练/验证划分内选ε与校准方案，固定后再评估最终测试集；把分类效果、概率质量和蒸馏效果分别记录。这里的三类数字只是目标分布手算，没有跑模型或校准实验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">平滑语义与概率评估的一手依据</h3>
+  <p>PyTorch CrossEntropyLoss给出均匀混合约定；When Does Label Smoothing Help?报告校准与蒸馏中的具体观察；scikit-learn概率校准指南说明评分规则、区分能力与校准的区别。论文观察不是所有任务的性能保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 怎么组合（候选起点，逐项验证）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">场景</th><th scope="col">配方</th></tr></thead>
+  <tbody><tr><th scope="row">表格数据 MLP</th><td>早停 + weight_decay(0.01) + Dropout(0.2~0.3)</td></tr><tr><th scope="row">树模型 / GBDT</th><td>max_depth + min_child_weight + subsample + colsample + 小 learning_rate + 早停</td></tr><tr><th scope="row">CNN 图像</th><td>早停 + 数据增强 + BN + weight_decay(1e-4)</td></tr><tr><th scope="row">Transformer/NLP</th><td>早停 + 合适的归一化 + 可选Dropout + AdamW/warmup；标签平滑另行验证</td></tr><tr><th scope="row">微调预训练模型</th><td>小学习率 + 早停 + 冻结前几层（正则化基本靠预训练本身）</td></tr><tr><th scope="row">数据极少</th><td>加数据 &gt; 强增强 &gt; 强正则 &gt; 换更小的模型 / 用预训练</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>调试顺序：</strong>先确认模型能过拟合（在小数据上跑到训练 loss ≈ 0），再加正则往回收。一上来就堆正则，你分不清是欠拟合还是模型有 bug。—— 这条是第 11 章的核心方法论。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 正则化不是越多越好</h2>
+  <p>加大 Dropout 后，训练和验证都变差，可能是约束过强。每次只改一项，比较固定验证集上的结果；别用测试集选择强度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>信息关系</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>正则太弱 → 过拟合（训练好测试差）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>正则太强 → 欠拟合（两边都差）← 新手常见！</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>加了 Dropout(0.5) + weight_decay(0.1) + 强增强 + 早停</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型什么都学不会，训练 loss 都降不下去</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每次只加一种，看验证集怎么变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_6">一张诊断表</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">训练 loss</th><th scope="col">验证 loss</th><th scope="col">诊断</th><th scope="col">该动哪件武器</th></tr></thead>
+  <tbody><tr><th scope="row">低</th><td>高</td><td>过拟合</td><td>加正则（按性价比顺序：数据→增强→早停→衰减→Dropout）</td></tr><tr><th scope="row">高</th><td>高</td><td>欠拟合</td><td>减正则 / 加大模型 / 训久一点 / 调学习率</td></tr><tr><th scope="row">低</th><td>低</td><td>✅ 健康</td><td>可以试着加大模型再来一轮</td></tr><tr><th scope="row">高</th><td>低</td><td>异常</td><td>多半是 bug：验证集太简单、泄漏、或 Dropout 没关（训练 loss 被 Dropout 抬高了）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最后一行值得记住：</strong>验证 loss 比训练 loss 还低时，先怀疑 Dropout 和 BN—— 训练时它们在给模型&quot;加难度&quot;，所以训练 loss 天然偏高。轻微的这种现象是正常的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>根据验证曲线逐项尝试，记录收益；训练和推理模式要正确切换。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 4 章 GBDT 的 learning_rate、树深限制｜这里的对应：树模型的正则化手段</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>Kaggle 第 2 章｜这里的对应：</strong>竞赛实战版（含 FGM/R-Drop 等进阶手段）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 11-训练调试手册.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer="a" role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">单选</span>1. 标签平滑「全类均匀混合」约定下，目标分布是？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">q = (1 − ε)·one-hot + ε/K</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">真类为 1，其他类为 ε</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">q = ε·one-hot</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="d"><span class="ml-q-key">D</span><span class="ml-q-text">真类为 ε，其他类为 (1 − ε)/K</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：A</strong></p>
+  <p>全类均匀混合为q=(1−ε)one-hot+ε/K；只给非真类则真类为1−ε、其他为ε/(K−1)。概率任务不能一律禁用：对照硬标签基线，同时评估任务质量、NLL/Brier和校准曲线/ECE，必要时独立校准。蒸馏可能损失类别相似信息，应比较具体教师/学生和温度配置的学生效果，不把教师输出当真实分布。</p>
+  </details>
+  </div><div class="ml-q" data-answer="b" role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">单选</span>2. 训练 loss 高但验证 loss 低，该怀疑什么？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">学习率太小</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">多半是 Dropout/BN 训练时加难度的正常效应；差得严重时怀疑验证集太简单或数据泄漏</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">模型太小</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="d"><span class="ml-q-key">D</span><span class="ml-q-text">一定是过拟合</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：B</strong></p>
+  <p>多半是 bug 或正常的 Dropout/BN 效应：训练时 Dropout/BN 在加难度，训练 loss 天然偏高（轻微正常）。严重时怀疑验证集太简单或数据泄漏。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-3</span>
+          <span class="chapter-card-title">BatchNorm、LayerNorm、GroupNorm：先写形状与统计轴</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="11-训练调试手册.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11</span>
+          <span class="chapter-card-title">训练调试手册</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+<script src="../assets/quiz.js"></script>
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

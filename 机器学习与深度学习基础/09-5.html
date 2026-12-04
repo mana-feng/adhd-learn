@@ -1,0 +1,1103 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-5 · 接进训练循环：调度器放哪，显存不够怎么办 · 机器学习与深度学习基础</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+
+</head><body class="lesson-page" data-module="机器学习与深度学习基础" data-progress-key="mlbase-progress" data-progress-file="09-5.md" data-legacy-lesson="ml-09">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-5 · 接进训练循环：调度器放哪，显存不够怎么办</span>
+  <span class="prevnext"><a href="09-4.html" aria-label="上一页">←</a>
+  <a href="10-正则化全家桶.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">机器学习与深度学习基础 · 09-5</p>
+  <h1 id="page-title">09-5 · 接进训练循环：调度器放哪，显存不够怎么办</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>PyTorch 训练循环里依次清梯度、反向传播、可选的梯度裁剪、optimizer.step()，按轮或按更新推进的调度器在对应的更新之后调用。显存不够时先找出占用来源，再在梯度累积、混合精度和激活检查点里选；梯度累积要先把样本梯度求和，再除以实际样本总数。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>指出 zero_grad、clip_grad_norm_、step、scheduler.step 在循环里的位置和原因；手算尾批的累积梯度（14/3，不是 5.5）；按显存压力的类型选一种办法。</p>
+  <p class="prereq"><strong>先修：</strong>08 反向传播里的 PyTorch 训练循环；09-4（调度器）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 接回第 08 章的 PyTorch 训练循环</a><a href="#s2">2. 显存不够时的三个招</a><a href="#s3">3. 梯度累积：先求和，再除以总数</a><a href="#s4">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>调度器按轮配置，却在每批之后调用，计划会被过早走完（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 接回第 08 章的 PyTorch 训练循环</h2>
+  <p>下面是接入自己项目的骨架。这里按轮推进余弦调度，T_max 用轮数；例子中的衰减和裁剪值都需要验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 🧩 骨架：`model` 来自你自己的代码，这一段只看写法</span>
+<span class="k">import</span><span> torch</span>
+
+<span>optimizer = torch.optim.AdamW(model.parameters(), lr=</span><span class="mi">1e-3</span><span>, weight_decay=</span><span class="mi">0.01</span><span>)</span>
+<span>scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)</span>
+
+<span class="k">for</span><span> epoch </span><span class="k">in</span><span class="nb"> range</span><span>(epochs):</span>
+<span class="k">    for</span><span> xb, yb </span><span class="k">in</span><span> train_loader:</span>
+<span>        optimizer.zero_grad()             </span><span class="c1"># 按批独立更新时先清空旧梯度</span>
+<span>        loss = criterion(model(xb), yb)</span>
+<span>        loss.backward()</span>
+<span>        torch.nn.utils.clip_grad_norm_(model.parameters(), </span><span class="mi">1.0</span><span>)   </span><span class="c1"># 可选：限制梯度范数</span>
+<span>        optimizer.step()</span>
+<span>    scheduler.step()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. zero_grad() 清除上一步梯度；计划做梯度累积时，改在一组小批量的边界清除。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. clip_grad_norm_ 在反向传播后、更新前限制总梯度范数。梯度范数（Gradient Norm）是所有梯度合起来的长度。默认二范数下，梯度 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>3</mn><mo separator="true">,</mo><mn>4</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(3,4)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">3</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">4</span><span class="mclose">)</span></span></span></span> 的长度是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msqrt><mrow><msup><mn>3</mn><mn>2</mn></msup><mo>+</mo><msup><mn>4</mn><mn>2</mn></msup></mrow></msqrt><mo>=</mo><mn>5</mn></mrow><annotation encoding="application/x-tex">\sqrt{3^2+4^2}=5</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.04em;vertical-align:-0.1266em;"></span><span class="mord sqrt"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.9134em;"><span class="svg-align" style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord" style="padding-left:0.833em;"><span class="mord"><span class="mord">3</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.7401em;"><span style="top:-2.989em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord"><span class="mord">4</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.7401em;"><span style="top:-2.989em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span></span></span><span style="top:-2.8734em;"><span class="pstrut" style="height:3em;"></span><span class="hide-tail" style="min-width:0.853em;height:1.08em;"><svg xmlns="http://www.w3.org/2000/svg" width="400em" height="1.08em" viewBox="0 0 400000 1080" preserveAspectRatio="xMinYMin slice"><path d="M95,702
+c-2.7,0,-7.17,-2.7,-13.5,-8c-5.8,-5.3,-9.5,-10,-9.5,-14
+c0,-2,0.3,-3.3,1,-4c1.3,-2.7,23.83,-20.7,67.5,-54
+c44.2,-33.3,65.8,-50.3,66.5,-51c1.3,-1.3,3,-2,5,-2c4.7,0,8.7,3.3,12,10
+s173,378,173,378c0.7,0,35.3,-71,104,-213c68.7,-142,137.5,-285,206.5,-429
+c69,-144,104.5,-217.7,106.5,-221
+l0 -0
+c5.3,-9.3,12,-14,20,-14
+H400000v40H845.2724
+s-225.272,467,-225.272,467s-235,486,-235,486c-2.7,4.7,-9,7,-19,7
+c-6,0,-10,-1,-12,-3s-194,-422,-194,-422s-65,47,-65,47z
+M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.1266em;"><span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">5</span></span></span></span>，限制为 1 时约缩为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>0.6</mn><mo separator="true">,</mo><mn>0.8</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(0.6,0.8)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">0.6</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">0.8</span><span class="mclose">)</span></span></span></span>。遇到非有限梯度时先定位来源。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. scheduler.step() 按步数或轮数推进的调度器，在对应的优化器更新之后调用。根据指标决定是否衰减的调度器，在指标算出之后调用。日志记下优化器实际使用的学习率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. weight_decay 控制 AdamW 的解耦衰减强度，第 10 章会用验证集判断是否有益。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>scheduler.step() 的位置是个高频错误：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">调度器</th><th scope="col">该在哪调用</th></tr></thead>
+  <tbody><tr><th scope="row">CosineAnnealingLR、StepLR</th><td>按配置的单位推进。上例以轮数设置 T_max，所以每轮一次；按更新设计时需用对应的更新次数。</td></tr><tr><th scope="row">OneCycleLR、以更新次数定义的预热</th><td>每次实际优化器更新后推进一次；做梯度累积时按更新计数。</td></tr><tr><th scope="row">ReduceLROnPlateau</th><td>算出监控指标后调用 scheduler.step(metric)。例如配置为每轮验证一次，就在验证结束后调用 scheduler.step(val_loss)。PyTorch 示例</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>放错位置的症状：</strong>比如设定 10 轮的余弦下降，每轮 100 次更新，却误在每次更新后推进。计划在第 10 轮末达到下限，实际只用第 1 轮的前 10 次更新就走完首段。继续推进还可能离开下限，具体看实现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>训练时记录 optimizer.param_groups[0][&quot;lr&quot;] 和实际更新次数，与计划曲线核对。CosineAnnealingLR、OneCycleLR</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 显存不够时的三个招</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">招</th><th scope="col">做什么</th><th scope="col">代价</th></tr></thead>
+  <tbody><tr><th scope="row">梯度累积</th><td>攒多组小批量的梯度，再按总样本数平均后更新</td><td>一次更新需要多次前向和反向；同样样本预算下的耗时依硬件和批量而定</td></tr><tr><th scope="row">混合精度 AMP</th><td>由自动混合精度（Automatic Mixed Precision, AMP）为适合的算子选择较低精度</td><td>速度、显存和数值稳定性取决于设备、算子和训练配置</td></tr><tr><th scope="row">梯度检查点</th><td>少保存部分中间激活，在反向传播时重算</td><td>以额外计算换取激活显存，幅度需测量</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="ml09-memory-choice">先定位是哪部分占显存</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>同一模型遇到三类显存压力时，可以先试什么</caption>
+  <thead><tr><th scope="col">观察到的限制</th><th scope="col">先试的办法</th></tr></thead>
+  <tbody><tr><th scope="row">8 条样本一起前向放不下，2 条能放下</th><td>试 4 个大小为 2 的小批，每组更新一次。按 8 条样本归一化。检查批间统计会不会改变结果。</td></tr><tr><th scope="row">小批已能放下，常用算子支持低精度</th><td>对照全精度和 AMP，比较峰值显存、耗时和验证指标，检查是否出现非有限梯度。</td></tr><tr><th scope="row">批量为 1 时，深层中间激活仍占大量显存</th><td>试激活检查点（Activation Checkpointing），把部分保存开销换成反向时重算。若主要占用来自权重或优化器状态，要先处理那部分。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>激活检查点改变的是一次前向和反向之间保存的内容。恢复训练用的检查点是保存权重等状态的文件。PyTorch 激活检查点</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 梯度累积：先求和，再除以总数</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 骨架：model、optimizer、loader、criterion 由训练项目提供。</span>
+<span class="c1"># criterion 返回逐样本损失的均值。此例用非空小批量且不使用 AMP。</span>
+<span class="k">def</span><span class="nf"> step_with_average_gradient</span><span>(sample_count):</span>
+<span class="k">    for</span><span> parameter </span><span class="k">in</span><span> model.parameters():</span>
+<span class="k">        if</span><span> parameter.grad </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span>:</span>
+<span>            parameter.grad.div_(sample_count)</span>
+<span>    optimizer.step()</span>
+<span>    optimizer.zero_grad()</span>
+
+<span>accum = </span><span class="mi">4</span>
+<span>samples = </span><span class="mi">0</span>
+<span>optimizer.zero_grad()</span>
+
+<span class="k">for</span><span> batch_index, (xb, yb) </span><span class="k">in</span><span class="nb"> enumerate</span><span>(loader, start=</span><span class="mi">1</span><span>):</span>
+<span>    batch_samples = </span><span class="nb">len</span><span>(xb)</span>
+<span>    loss = criterion(model(xb), yb) * batch_samples</span>
+<span>    loss.backward()</span>
+<span>    samples += batch_samples</span>
+<span class="k">    if</span><span> batch_index % accum == </span><span class="mi">0</span><span>:</span>
+<span>        step_with_average_gradient(samples)</span>
+<span>        samples = </span><span class="mi">0</span>
+
+<span class="k">if</span><span> samples > </span><span class="mi">0</span><span>:</span>
+<span>    step_with_average_gradient(samples)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>手算尾批：</strong>两批分别给出逐样本梯度 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>2</mn><mo separator="true">,</mo><mn>4</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(2,4)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">2</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">4</span><span class="mclose">)</span></span></span></span> 和 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>8</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(8)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">8</span><span class="mclose">)</span></span></span></span>。先加总 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>2</mn><mo>+</mo><mn>4</mn><mo>+</mo><mn>8</mn><mo>=</mo><mn>14</mn></mrow><annotation encoding="application/x-tex">2+4+8=14</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">2</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">4</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">8</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">14</span></span></span></span>，再除以总样本数 3，梯度为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>14</mn><mi mathvariant="normal">/</mi><mn>3</mn></mrow><annotation encoding="application/x-tex">14/3</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">14/3</span></span></span></span>；把两批均值直接平均则是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>3</mn><mo>+</mo><mn>8</mn><mo stretchy="false">)</mo><mi mathvariant="normal">/</mi><mn>2</mn><mo>=</mo><mn>5.5</mn></mrow><annotation encoding="application/x-tex">(3+8)/2=5.5</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">3</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">8</span><span class="mclose">)</span><span class="mord">/2</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">5.5</span></span></span></span>，会给尾批更大的权重。上面用损失均值乘批量大小恢复样本和，最后才除以总数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 每攒满 4 批更新一次并重置计数。迭代结束后，尾组用实际样本数做最后一次更新。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 如果损失按有效 token、像素或权重平均，就乘回该批的有效数量或权重和，最后按整组同一口径归一化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 批归一化（BatchNorm）使用批内统计，随机失活（Dropout）引入随机掩码。它们可能使小批累积的结果与一次大批不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>自动混合精度的额外一步。以使用 GradScaler 的 FP16 训练为例，它先放大损失以保住很小的梯度。若原梯度是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>3</mn><mo separator="true">,</mo><mn>4</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(3,4)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">3</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">4</span><span class="mclose">)</span></span></span></span>，演示缩放因子为 8，梯度暂存为 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mo stretchy="false">(</mo><mn>24</mn><mo separator="true">,</mo><mn>32</mn><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">(24,32)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mopen">(</span><span class="mord">24</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord">32</span><span class="mclose">)</span></span></span></span>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一累积组内保持缩放因子不变。否则不同小批的梯度会以不同尺度相加，最后用一次除法无法还原。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>等这一组的反向传播做完，对这个优化器调用一次 scaler.unscale_(optimizer)，把梯度除回原尺度。随后按总数归一化，需要时再裁剪，最后调用 scaler.step(optimizer) 和 scaler.update()。如果梯度非有限，缩放器可跳过这次参数更新。PyTorch AMP 示例</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>先核对分母。若把四个等大小批的梯度均值直接求和，漏除以 4，普通 SGD 的那一步位移会变成正确值的 4 倍（没有动量、裁剪等其他操作）。代码累积的是样本梯度和，所以应除以实际样本数。Adam 的自适应缩放还要考虑矩状态与分母。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>到这里。先找显存主要花在哪里，再决定改小批、精度还是激活保存。累积之后的学习率调度仍要核对实际的参数更新次数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p class="xm-labeled-paragraph"><strong>训练不动先检查更新链路：</strong>梯度、清零、参数更新、调度器调用频率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>显存不足再选工具：</strong>梯度累积、混合精度或检查点；按实际配置衡量显存、速度与精度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本章用训练损失看参数是否走得动，再用验证集选择步长。即使训练损失继续下降，验证表现也可能开始退步。第 10 章会用正则化和早停处理这个问题；实际遇到参数不动或数值异常时，可去第 11 章顺着更新链路排查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer="b" role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">单选</span>1. 忘了 zero_grad() 会怎样？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">只会让训练变慢</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">在计划每批独立更新时，旧梯度残留到下一步，会改变本次更新</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">没有影响</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="d"><span class="ml-q-key">D</span><span class="ml-q-text">参数会被清零</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：B</strong></p>
+  <p>backward() 默认累加。残留梯度与当前梯度可能同向，也可能相互抵消；有意做梯度累积时应按组归一化、更新和清零。</p>
+  </details>
+  </div><div class="ml-q" data-answer="d" role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">单选</span>2. scheduler.step() 本来按轮配置，却在每批之后调用，怎样发现？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">loss 立刻变 NaN；看损失曲线</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">训练变快；看计时</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">显存溢出；看 nvidia-smi</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="d"><span class="ml-q-key">D</span><span class="ml-q-text">计划被过早推进，记录实际更新次数和 optimizer.param_groups[0][&quot;lr&quot;]</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：D</strong></p>
+  <p>每轮 100 个批次时，调度器每轮会推进 100 次。记录每次更新前的实际学习率与计数，核对下限出现的时点。</p>
+  </details>
+  </div><div class="ml-q" data-answer="a" role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">单选</span>3. 按样本数累积梯度和时，哪个错误会让平均梯度算错？</p>
+  <ol class="ml-q-options">
+  <li><button type="button" data-choice="a"><span class="ml-q-key">A</span><span class="ml-q-text">更新前漏除以这一组的总样本数</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="b"><span class="ml-q-key">B</span><span class="ml-q-text">同时用了梯度检查点</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="c"><span class="ml-q-key">C</span><span class="ml-q-text">batch 设得太小</span><span class="ml-q-mark"></span></button></li><li><button type="button" data-choice="d"><span class="ml-q-key">D</span><span class="ml-q-text">忘了开混合精度</span><span class="ml-q-mark"></span></button></li>
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  <p><strong>答案：A</strong></p>
+  <p>分母要覆盖实际贡献梯度的样本，包括不足一组的尾批。若按 token 或权重定义损失均值，分母也应使用相应的 token 数或权重和。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-4.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-4</span>
+          <span class="chapter-card-title">学习率怎样随训练变化？范围测试、调度与预热</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-正则化全家桶.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10</span>
+          <span class="chapter-card-title">正则化全家桶</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1028 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14 · Hooks 与函数式变换 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="14-Hooks与函数式变换.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">14 · Hooks 与函数式变换</span>
+  <span class="prevnext"><a href="13-混合精度与GradScaler.html" aria-label="上一页">←</a>
+  <a href="15-compile编译器栈与DDP机制.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 14</p>
+  <h1 id="page-title">14 · Hooks 与函数式变换</h1>
+  <p class="question">只拿到 <code>.grad</code> 不够时，怎样观察反向，怎样拿到每个样本的梯度？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>钩子观察指定时点的梯度；若要保留每个样本的梯度，要对单样本求梯度，再沿样本轴批量执行。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>选对张量钩子，手算逐样本梯度，估算简化模型里的重算内存。</p>
+  <p class="prereq"><strong>先修：</strong>知道<a href="02-autograd怎么建图.html#_4">反向为何留中间值</a>，以及<a href="02-autograd怎么建图.html#grad">叶子张量何时得到 <code>.grad</code></a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#hooks">1. 在哪里观察梯度与保存值？</a><a href="#samples">2. 怎样让样本梯度各留一份？</a><a href="#code">3. 让参数显式进损失函数</a><a href="#check">✅ 检查点</a><a href="#review">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 259" role="img" aria-label="同一叶子两种钩子，读到的不是同一个时刻" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 251 Q330 255 7 251 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q164.73 -4 323 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">同一叶子两种钩子，读到的不是同一个时刻</text>
+<path d="M32 67 Q110.667 64 189.333 67 Q194.333 66 193.333 72 L193.333 95 Q194.333 101 188.333 100 Q110.667 103 33 100 Q27 101 28 95 L28 72 Q27 66 32 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">本次传来梯度 3</text>
+<path d="M197.333 84 Q206.333 82 213.333 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 67 Q300 64 378.667 67 Q383.667 66 382.667 72 L382.667 95 Q383.667 101 377.667 100 Q300 103 222.333 100 Q216.333 101 217.333 95 L217.333 72 Q216.333 66 221.333 67 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">累加原 .grad=2</text>
+<path d="M386.667 84 Q395.667 82 402.667 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 67 Q489.333 64 568 67 Q573 66 572 72 L572 95 Q573 101 567 100 Q489.333 103 411.667 100 Q405.667 101 406.667 95 L406.667 72 Q405.667 66 410.667 67 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">累积完成 .grad=5</text>
+<path d="M32 120 Q159.5 117 287 120 Q292 119 291 125 L291 195 Q292 201 286 200 Q159.5 203 33 200 Q27 201 28 195 L28 125 Q27 119 32 120 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">register_hook</text>
+<text x="38" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">观察传入的梯度 3</text>
+<text x="38" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">可以返回替换梯度</text>
+<path d="M313 120 Q440.5 117 568 120 Q573 119 572 125 L572 195 Q573 201 567 200 Q440.5 203 314 200 Q308 201 309 195 L309 125 Q308 119 313 120 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">叶子 post-accumulate</text>
+<text x="319" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">观察已经累加后的张量</text>
+<text x="319" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">示例 .grad 是 5</text>
+<text x="27" y="229" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">只画同一叶子的时序，不定义不同节点之间的全局次序。</text>
+</g>
+</svg>
+<figcaption>沿反向找钩子能看到的位置，再区分观察已有梯度与换一种方式求梯度。依据：<a href="https://docs.pytorch.org/docs/stable/notes/autograd.html#backward-hooks-execution" target="_blank" rel="noopener">PyTorch autograd</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="hooks">1. 在哪里观察梯度与保存值？</h2>
+  <p>看当前传到张量的梯度，用 <code>register_hook</code>；看叶子的 <code>.grad</code> 已累加后的值，用 <code>register_post_accumulate_grad_hook</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>一个钩子收到本次梯度，另一个收到叶子张量，二者不能当作同一份数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>钩子（hook）是框架在指定事件发生时调用的函数。若叶子已有梯度 2，这次再收到 3，梯度钩子接到的是 3；在累积后观察 <code>.grad</code> 则看到 <code>2+3=5</code>。这里只讲同一叶子，不能用来推断所有节点的全局顺序。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>反向不只用输入和输出，还可能要用前向的中间值（activation，激活）。若要减少保存量，可用激活检查点（activation checkpointing）：只保留段的输入等需要的值，反向走到该段时再重算。它和打印梯度的钩子解决的是不同问题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">想做什么</th><th scope="col">从哪入手</th><th scope="col">注意什么</th></tr></thead>
+  <tbody><tr><th scope="row">看传来的梯度</th><td><code>x.register_hook(fn)</code></td><td>不原地改实参；若返回新张量，可替换梯度</td></tr><tr><th scope="row">看累加后的 <code>.grad</code></th><td><code>x.register_post_accumulate_grad_hook(fn)</code></td><td>仅限叶子；<code>fn</code> 接收张量自身</td></tr><tr><th scope="row">少保存一段前向的值</th><td><code>checkpoint(fn, ...)</code></td><td>用更多计算换少保存，重算要与原前向一致</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>工程补充：只算激活的分段模型</summary>
+  <p>设单链有 <code>L</code> 层、每份激活为 <code>M MiB</code>，等分成 <code>k</code> 段且 <code>k</code> 整除 <code>L</code>。假定普通反向需留每层一份激活，粗算 <code>L×M</code>；分段只估算 <code>k</code> 份段边界和当前一段的 <code>L/k</code> 份激活，合计约 <code>(k+L/k)×M</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>自编演示：</strong><code>L=64</code>、<code>k=8</code>、<code>M=4 MiB</code>。普通保存 <code>64×4=256 MiB</code>；分段重算按上式 <code>（8+64/8）×4=64 MiB</code>。忽略边界重叠、参数、梯度、临时缓冲和其它活跃值；不是 PyTorch 的实际峰值保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在现行 API 中显式给 <code>use_reentrant=False</code>。带随机数或可变状态时，要核对重算与原前向的一致性；不能广泛假定代码副作用会只执行一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong><a href="https://docs.pytorch.org/docs/stable/notes/autograd.html#backward-hooks-execution" target="_blank" rel="noopener">钩子执行说明</a>、<a href="https://docs.pytorch.org/docs/stable/checkpoint.html" target="_blank" rel="noopener">激活检查点文档</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="samples">2. 怎样让样本梯度各留一份？</h2>
+  <p><code>grad</code> 把单样本损失变成单样本梯度函数，<code>vmap</code> 批量应用它；样本轴变，参数不变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>只观察已经聚合的 <code>.grad</code>，通常无法还原每一项。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>取一个参数 <code>w</code>、单样本输入 <code>x</code> 和标签 <code>y</code>。预测为 <code>wx</code>，误差为 <code>wx−y</code>。用平方损失 <code>ℓ=(wx−y)²</code>，其外层导数是误差乘 2，内层误差对 <code>w</code> 的导数是 <code>x</code>；根据链式法则相乘：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>g</mi><mo stretchy="false">(</mo><mi>w</mi><mo separator="true">;</mo><mi>x</mi><mo separator="true">,</mo><mi>y</mi><mo stretchy="false">)</mo><mo>=</mo><mfrac><mrow><mi mathvariant="normal">∂</mi><mi mathvariant="normal">ℓ</mi></mrow><mrow><mi mathvariant="normal">∂</mi><mi>w</mi></mrow></mfrac><mo>=</mo><mn>2</mn><mo stretchy="false">(</mo><mi>w</mi><mi>x</mi><mo>−</mo><mi>y</mi><mo stretchy="false">)</mo><mi>x</mi></mrow><annotation encoding="application/x-tex">g(w;x,y)=\frac{\partial\ell}{\partial w}=2(wx-y)x</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">g</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="mpunct">;</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">x</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.0574em;vertical-align:-0.686em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3714em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord" style="margin-right:0.05556em;">∂</span><span class="mord mathnormal" style="margin-right:0.02691em;">w</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord" style="margin-right:0.05556em;">∂</span><span class="mord">ℓ</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord">2</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="mord mathnormal">x</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="mclose">)</span><span class="mord mathnormal">x</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>取 <code>w=2</code>，三个样本只换输入和标签：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"><code>(x,y)</code></th><th scope="col">残差</th><th scope="col">单样本梯度</th></tr></thead>
+  <tbody><tr><th scope="row"><code>(1,0)</code></th><td><code>2×1−0=2</code></td><td><code>2×2×1=4</code></td></tr><tr><th scope="row"><code>(2,1)</code></th><td><code>2×2−1=3</code></td><td><code>2×3×2=12</code></td></tr><tr><th scope="row"><code>(3,2)</code></th><td><code>2×3−2=4</code></td><td><code>2×4×3=24</code></td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>按样本求和只留下 <code>4+12+24=40</code>；平均只留下 <code>40/3</code>。知道其中一个结果，无法分辨这三项原值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 236" role="img" aria-label="求每样本梯度时，参数不沿样本轴变化" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 228 Q330 232 7 228 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q147.39 -4 289 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">求每样本梯度时，参数不沿样本轴变化</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">共用参数 w=2；梯度函数一次接收一对 (x,y)</text>
+<path d="M32 92 Q112.667 89 193.333 92 Q198.333 91 197.333 97 L197.333 147 Q198.333 153 192.333 152 Q112.667 155 33 152 Q27 153 28 147 L28 97 Q27 91 32 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="113" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">样本 (1,0)</text>
+<text x="38" y="134" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">梯度 4</text>
+<path d="M219.333 92 Q300 89 380.667 92 Q385.667 91 384.667 97 L384.667 147 Q385.667 153 379.667 152 Q300 155 220.333 152 Q214.333 153 215.333 147 L215.333 97 Q214.333 91 219.333 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="225.333" y="113" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">样本 (2,1)</text>
+<text x="225.333" y="134" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">梯度 12</text>
+<path d="M406.667 92 Q487.333 89 568 92 Q573 91 572 97 L572 147 Q573 153 567 152 Q487.333 155 407.667 152 Q401.667 153 402.667 147 L402.667 97 Q401.667 91 406.667 92 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="412.667" y="113" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">样本 (3,2)</text>
+<text x="412.667" y="134" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">梯度 24</text>
+<path d="M32 171 Q110.667 168 189.333 171 Q194.333 170 193.333 176 L193.333 199 Q194.333 205 188.333 204 Q110.667 207 33 204 Q27 205 28 199 L28 176 Q27 170 32 171 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="192" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">先构建 grad 函数</text>
+<path d="M197.333 188 Q206.333 186 213.333 188 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 171 Q300 168 378.667 171 Q383.667 170 382.667 176 L382.667 199 Q383.667 205 377.667 204 Q300 207 222.333 204 Q216.333 205 217.333 199 L217.333 176 Q216.333 170 221.333 171 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="192" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">按样本轴 vmap</text>
+<path d="M386.667 188 Q395.667 186 402.667 188 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 171 Q489.333 168 568 171 Q573 170 572 176 L572 199 Q573 205 567 204 Q489.333 207 411.667 204 Q405.667 205 406.667 199 L406.667 176 Q405.667 170 410.667 171 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="192" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">保留 [4,12,24]</text>
+</g>
+</svg>
+<figcaption>看哪一轴在变化，哪一个输入始终是同一份。依据：<a href="https://docs.pytorch.org/tutorials/intermediate/per_sample_grads.html" target="_blank" rel="noopener">PyTorch 逐样本梯度教程</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>函数式变换（function transform）接收一个函数，返回行为变换后的函数。<code>grad(loss_one)</code> 对第一个参数求导；<code>vmap(..., in_dims=(None,0,0))</code> 对参数不切片，沿 <code>x</code>、<code>y</code> 的第 0 轴切片。这适用于单样本损失可独立定义的情况；不能据此把训练态 BatchNorm 的整批计算当成独立样本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="code">3. 让参数显式进损失函数</h2>
+  <p>示例用同一套输入对应上表；输出是按样本轴排列的梯度张量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">from</span><span> torch.func </span><span class="k">import</span><span> grad, vmap</span>
+
+<span class="k">def</span><span class="nf"> loss_one</span><span>(w, x, y):</span>
+<span class="k">    return</span><span> (w * x - y).square()</span>
+
+<span>w = torch.tensor(</span><span class="mi">2.0</span><span>)</span>
+<span>x = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>, </span><span class="mi">3.0</span><span>])</span>
+<span>y = torch.tensor([</span><span class="mi">0.0</span><span>, </span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>])</span>
+<span>grads = vmap(grad(loss_one), in_dims=(</span><span class="k">None</span><span>, </span><span class="mi">0</span><span>, </span><span class="mi">0</span><span>))(w, x, y)</span>
+<span class="nb">print</span><span>(grads)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>使用 <code>nn.Module</code> 时，通常先用 <code>torch.func.functional_call</code> 把参数与缓冲区显式传入。函数变换有算子与副作用限制，不要求你手写一个 Python 循环。代码仅做语法核验，表中数值来自独立计算，不作为 PyTorch 实测输出。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="check">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">计算</span>1. 改成 <code>w=3</code>，<code>(x,y)</code> 分别为 <code>(1,2)</code> 和 <code>(2,0)</code>。求各自梯度与平均梯度。</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>残差分别为 <code>3×1−2=1</code> 与 <code>3×2−0=6</code>。梯度分别为 <code>2×1×1=2</code> 与 <code>2×6×2=24</code>，平均为 <code>(2+24)/2=13</code>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">计算</span>2. 按折叠区的激活模型，<code>L=36</code>、<code>k=6</code>、<code>M=2 MiB</code>，普通保存与分段保存的估算各是多少？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>普通保存 <code>36×2=72 MiB</code>；分段 <code>（6+36/6）×2=24 MiB</code>。只是单链、等长、等激活大小的模型。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">复习</span>3. 自定义算子的反向需要前向的输入，为什么要显式保存它？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>反向函数并不重新收到原前向参数；用 <code>save_for_backward</code> 留下需要的张量，让框架按反向的生命周期管理它。回看 <a href="09-自定义算子.html#ctxsave_for_backwardx-ctxx-x">09 · 保存给反向的张量</a>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-4">
+  <p class="ml-q-stem" id="mlq-4"><span class="ml-q-tag">总结</span>4. 用一两句话说清：观察梯度、少保存激活、得到每个样本的梯度，分别改的是哪件事？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>参考：钩子选观察时点；检查点改保存和重算策略；<code>grad</code> 与 <code>vmap</code> 改计算梯度的组织方式，让样本项不被聚合。要点：观察、存储、输出粒度分开。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="review">本节回顾</h2>
+  <p>需要改变观察粒度时，先辨认你要的是本次传来的值、累积值，还是从未聚合的值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>下一章把视角拉到整个图和多个进程：</strong><a href="15-compile编译器栈与DDP机制.html">15 · compile 编译器栈与 DDP 机制</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="13-混合精度与GradScaler.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">13</span>
+          <span class="chapter-card-title">混合精度与 GradScaler</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="15-compile编译器栈与DDP机制.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15</span>
+          <span class="chapter-card-title">compile 编译器栈与 DDP 机制</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+
+
+<script src="../assets/analytics.js"></script>
+</body></html>

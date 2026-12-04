@@ -1,0 +1,1028 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02-2 · SWA 与对比学习；早停与 EMA；知识蒸馏；训练稳定性与收敛排查 · Kaggle竞赛方法论</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="Kaggle竞赛方法论" data-progress-key="kaggle-progress" data-progress-file="02-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02-2 · SWA 与对比学习；早停与 EMA；知识蒸馏；训练稳定性与收敛排查</span>
+  <span class="prevnext"><a href="02-1.html" aria-label="上一页">←</a>
+  <a href="02-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">Kaggle竞赛方法论 · 02-2</p>
+  <h1 id="page-title">02-2 · SWA 与对比学习；早停与 EMA；知识蒸馏；训练稳定性与收敛排查</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>SWA 在训练末期维持较高的固定学习率，对最后几个 epoch 的权重取算术平均；EMA 在训练中持续维护参数的指数移动平均，decay 通常取 0.999 或 0.9999。对比学习把同类样本的表征拉近、异类推远，SimCSE 让同一句子两次通过带 Dropout 的模型得到正样本对，温度取 0.5 通常比 0.07 更好。早停、检查点、知识蒸馏和训练稳定性设置也在这一页。训飞时先查 Warmup、梯度截断和学习率。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 SWA 和 EMA 的做法与区别；用 SimCSE 构造正负样本对，说出表征坍缩是什么；设置早停的耐心值；写出知识蒸馏的损失；按步骤排查一次训飞。</p>
+  <p class="prereq"><strong>先修：</strong>02-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 9 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. SWA（随机权重平均）</a><a href="#s2">2. 对比学习（Contrastive Learning）</a><a href="#s3">3. 早停法与模型检查点</a><a href="#s4">4. EMA（指数移动平均）</a><a href="#s5">5. 知识蒸馏基础</a><a href="#s6">6. 训练稳定性综合保障</a><a href="#s7">7. 模型收敛问题排查</a><a href="#s8">回顾与衔接</a><a href="#ckpt">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>训飞了就先加正则或换模型。应先查 Warmup 是否设置、梯度截断是否开启、学习率是否过大（第 7 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. SWA（随机权重平均）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">问题背景</th><td>防止单次验证集保存的最佳模型出现&quot;有偏估计&quot;</td></tr><tr><th scope="row">实现方式</th><td>在训练末期的最后几个Epoch内维持一个较高的固定学习率进行额外训练</td></tr><tr><th scope="row">权重处理</th><td>将这几个Epoch生成的模型权重（Checkpoints）进行算术平均</td></tr><tr><th scope="row">最终效果</th><td>作为最终更加稳健的融合权重</td></tr><tr><th scope="row">CV中的应用</th><td>训练末期最后5~10个epoch，维持较高固定学习率，对权重取算术平均；有交叉验证时SWA收益更明显</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 对比学习（Contrastive Learning）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="81">8.1 有监督对比学习</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">Supervised Contrastive Learning</th><td>利用标签信息将具有相同标签的样本在向量空间中拉近，不同标签的推远，为分类器提供更好的特征表示</td></tr><tr><th scope="row">实现方式</th><td>在分类任务中直接增加对比学习损失，与交叉熵损失加权求和</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="82-simcse">8.2 SimCSE框架</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心方法</th><td>让同一句子两次通过带Dropout的BERT模型，利用Dropout的随机性产生两个不同表征作为正样本对，Batch内其他样本作为负样本</td></tr><tr><th scope="row">优势</th><td>实现更优雅，代码持续维护，优先使用SimCSE方案</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="83-consert">8.3 ConSERT框架</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心方法</th><td>在Embedding层直接施加Dropout作为数据扩充，构造正负样本对进行对比学习</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="84">8.4 深度细节优化</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">引入标签特征（Label Embedding）</th><td>将分类层的权重参数矩阵视作&quot;类别的向量表征&quot;加入对比学习损失计算</td></tr><tr><th scope="row">温度参数（Temperature）调优</th><td>通常基于经验选取0.5的效果会比0.07更好</td></tr><tr><th scope="row">构造困难负样本（Hard Negatives）</th><td>故意抽取不同类别但极易混淆的句子作为困难负样本辅助训练</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="85-representation-collapse">8.5 避免表征坍缩（Representation Collapse）</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">问题背景</th><td>普通BERT不做处理时，往往会将所有句子的相似度压缩在0.6~1.0之间，导致无法有效区分差异</td></tr><tr><th scope="row">坍缩表现</th><td>BERT将所有句子编码到语义空间的某个局部区域，本质不同的句子完全无法区分</td></tr><tr><th scope="row">评估指标</th><td>利用Alignment（正样本对齐度）和Uniformity（整体分布均匀度）两个指标来评估模型</td></tr><tr><th scope="row">SimCSE/ConSERT改进</th><td>能显著改善表征分布，使不同语义句子在向量空间中均匀分布</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="86">8.6 对比学习的级联迁移训练</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">第一阶段（外部有监督NLI预热）</th><td>寻找外部开源的NLI数据集，利用标签明确的句子对进行第一波对比学习训练</td></tr><tr><th scope="row">第二阶段（领域内自监督迁移）</th><td>将NLI任务上训练好的模型移步到赛题官方提供的无标签脱敏语料上，再进行一轮自监督的对比学习微调</td></tr><tr><th scope="row">核心优势</th><td>经过&quot;外部知识注入→领域内适应→最终任务微调&quot;的级联过程，句向量表征质量大幅超越单一数据集训练</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 早停法与模型检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">早停法（Early Stopping）</th><td>监控验证集性能，性能不提升时停止训练，防止过拟合</td></tr><tr><th scope="row">耐心值（Patience）</th><td>设置等待轮数，如3-5轮无提升则停止</td></tr><tr><th scope="row">模型检查点</th><td>保存最佳模型权重，支持断点续训</td></tr><tr><th scope="row">多模型融合基础</th><td>保存多个检查点用于后续模型融合</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. EMA（指数移动平均）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>训练过程中维护一份模型参数的指数移动平均版本，推理时使用平均后的参数</td></tr><tr><th scope="row">更新公式</th><td>shadow_param = decay * shadow_param + (1 - decay) * model_param，decay通常取0.999或0.9999</td></tr><tr><th scope="row">与SWA区别</th><td>EMA是逐步累积平均，SWA是训练末期对几个checkpoint取算术平均</td></tr><tr><th scope="row">效果</th><td>平滑参数更新轨迹，提升泛化能力，在CV竞赛中广泛使用</td></tr><tr><th scope="row">适用场景</th><td>大模型微调、CV分类/检测任务</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 知识蒸馏基础</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>用大模型（Teacher）的输出概率分布指导小模型（Student）训练</td></tr><tr><th scope="row">软标签</th><td>Teacher输出的概率分布比one-hot硬标签包含更丰富的类间关系信息</td></tr><tr><th scope="row">温度参数</th><td>蒸馏时提高softmax温度T（如T=4~20），使概率分布更平滑，传递更多暗知识</td></tr><tr><th scope="row">损失函数</th><td>loss = alpha * KL(soft_teacher, soft_student) + (1-alpha) * CE(hard_label, student_output)</td></tr><tr><th scope="row">适用场景</th><td>Code Submission赛等对推理时间和内存有严格限制的比赛</td></tr><tr><th scope="row">与Self-Distillation区别</th><td>Self-Distillation是同模型内部的知识迁移，传统蒸馏是跨模型的知识迁移</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">6. 训练稳定性综合保障</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">Warmup比例</th><td>建议设置为总训练步数的0.1（10%），或大约1个Epoch</td></tr><tr><th scope="row">Scheduler选择</th><td>Cosine调度器比线性递减更优，被比赛中广泛采用</td></tr><tr><th scope="row">Dropout推理时关闭</th><td>推理时Dropout会自动关闭，训练时用了多个Dropout不影响推理一致性</td></tr><tr><th scope="row">断点续训</th><td>训练中断后直接加载模型权重进行Inference即可，不需要重新训练</td></tr><tr><th scope="row">数据打乱</th><td>增加随机性表现，提高网络泛化性能，避免batch数据过于有规律</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s7">7. 模型收敛问题排查</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">训飞表现</th><td>第一轮有Evaluation结果，第二轮第三轮Evaluation直接变成零</td></tr><tr><th scope="row">排查步骤</th><td>检查Warmup是否设置、梯度截断是否开启、学习率是否过大</td></tr><tr><th scope="row">解决方案</th><td>设置Warmup为0.1，开启Gradient Clipping，降低学习率</td></tr><tr><th scope="row">验证方法</th><td>观察训练Loss曲线是否平稳下降，验证集分数是否稳定</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s8">回顾与衔接</h2>
+  <p>SWA 和 EMA 都是对训练轨迹上的权重取平均，几乎零成本；训飞时先查 Warmup、梯度截断和学习率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>ML基础 11 训练调试手册｜为什么：</strong>梯度爆炸 / 不收敛 / loss 变 NaN 的系统排查法</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>02-3 讲显存优化，以及 R-Drop、FreeLB、SAM、Lookahead 等一组正则与优化技巧。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="ckpt">✅ 检查点</h2>
+  <p>1. SWA 和 EMA 有什么共同点？它们为什么几乎总能小幅提分？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 模型训不动时，排查顺序应该是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 共同点：都是对训练轨迹上的多个权重做平均（SWA 平均若干检查点，EMA 做指数滑动平均）。几乎总能小幅提分是因为平均会把 SGD 的随机抖动抹掉，落到更平坦的极小值上，而平坦极小值泛化更好。而且它们几乎零成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ①先在极小数据上看能不能过拟合（不能就是有 bug，别调参）②检查梯度是否在流、loss 是不是 NaN ③学习率是否离谱（试 1e-3/1e-4/1e-5 三档）④再看数据/标签对齐 ⑤最后才是加技巧。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-1</span>
+          <span class="chapter-card-title">先让模型收敛：Warmup、梯度截断与累加、学习率调度；Multi-Dropout 与对抗训练</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="02-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-3</span>
+          <span class="chapter-card-title">显存优化；R-Drop、FreeLB、SAM、Lookahead；解冻、课程学习、Flooding、DropPath</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

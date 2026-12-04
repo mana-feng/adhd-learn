@@ -1,0 +1,1707 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03-3 · 把那张 calls 表的看板真写出来；切片、钻取与上卷 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="03-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03-3 · 把那张 calls 表的看板真写出来；切片、钻取与上卷</span>
+  <span class="prevnext"><a href="03-2.html" aria-label="上一页">←</a>
+  <a href="03-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 03-3</p>
+  <h1 id="page-title">03-3 · 把那张 calls 表的看板真写出来；切片、钻取与上卷</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>看板的六个指标用六种零件：调用数 COUNT(*)、用户数 COUNT(DISTINCT user_id)、总花费 SUM(COALESCE(cents, 0))、失败数用条件计数、失败率用 AVG(CASE WHEN ok = 0 THEN 1.0 ELSE 0.0 END)（chat 是 2/4 = 50.0%）、有耗时的行数 COUNT(ms)。上卷时对已汇总的次数要用 SUM，不能用 COUNT(*)。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>为看板的每个指标选对聚合零件，说出写成别的会错在哪；写出占比的独立分母；用一份调用数据做切片、钻取和上卷，说出上卷为什么用 SUM(call_count)。</p>
+  <p class="prereq"><strong>先修：</strong>03-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 把那张 calls 表的看板真写出来</a><a href="#s2">2. 同一批调用，怎样只看一个模型、拆开日总数，再合回去</a><a href="#s3">3. 可选深入：同一份 calls，按模型分行还是固定列</a><a href="#s4">回顾与衔接</a><a href="#_5">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>在已汇总的记录上写 COUNT(*) 做上卷。那数的是汇总行数，每天只得到 2，不是调用次数（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 把那张 calls 表的看板真写出来</h2>
+  <p>前面都是零件，这一节把它们装成一张真看板。八次模型调用，其中两次失败（一次耗时没记上、一次计费没记上）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"""CREATE TABLE calls(</span>
+<span class="s2">                 id INTEGER PRIMARY KEY, user_id TEXT, feature TEXT,</span>
+<span class="s2">                 model TEXT, cents REAL, ms INT, ok INT, dt TEXT)"""</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO calls(user_id,feature,model,cents,ms,ok,dt) VALUES(?,?,?,?,?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="s2">"u1"</span><span>, </span><span class="s2">"chat"</span><span>,      </span><span class="s2">"small"</span><span>,  </span><span class="mi">0.056</span><span>,  </span><span class="mi">120</span><span>, </span><span class="mi">1</span><span>, </span><span class="s2">"2026-08-01"</span><span>),</span>
+<span>    (</span><span class="s2">"u1"</span><span>, </span><span class="s2">"summary"</span><span>,   </span><span class="s2">"big"</span><span>,    </span><span class="mi">2.64</span><span>,   </span><span class="mi">900</span><span>, </span><span class="mi">1</span><span>, </span><span class="s2">"2026-08-01"</span><span>),</span>
+<span>    (</span><span class="s2">"u2"</span><span>, </span><span class="s2">"summary"</span><span>,   </span><span class="s2">"big"</span><span>,   </span><span class="mi">10.2</span><span>,   </span><span class="mi">3100</span><span>, </span><span class="mi">1</span><span>, </span><span class="s2">"2026-08-02"</span><span>),</span>
+<span>    (</span><span class="s2">"u2"</span><span>, </span><span class="s2">"chat"</span><span>,      </span><span class="s2">"small"</span><span>,  </span><span class="mi">0.03</span><span>,  </span><span class="k">None</span><span>, </span><span class="mi">0</span><span>, </span><span class="s2">"2026-08-02"</span><span>),   </span><span class="c1"># 失败，耗时没记上</span>
+<span>    (</span><span class="s2">"u3"</span><span>, </span><span class="s2">"translate"</span><span>, </span><span class="s2">"big"</span><span>,    </span><span class="mi">0.40</span><span>,   </span><span class="mi">450</span><span>, </span><span class="mi">1</span><span>, </span><span class="s2">"2026-08-02"</span><span>),</span>
+<span>    (</span><span class="s2">"u3"</span><span>, </span><span class="s2">"chat"</span><span>,      </span><span class="s2">"small"</span><span>,  </span><span class="mi">0.02</span><span>,    </span><span class="mi">90</span><span>, </span><span class="mi">1</span><span>, </span><span class="s2">"2026-08-03"</span><span>),</span>
+<span>    (</span><span class="s2">"u1"</span><span>, </span><span class="s2">"chat"</span><span>,      </span><span class="s2">"small"</span><span>,  </span><span class="k">None</span><span>,   </span><span class="mi">110</span><span>, </span><span class="mi">0</span><span>, </span><span class="s2">"2026-08-03"</span><span>),   </span><span class="c1"># 失败，计费没记上</span>
+<span>    (</span><span class="s2">"u4"</span><span>, </span><span class="s2">"summary"</span><span>,   </span><span class="s2">"big"</span><span>,    </span><span class="mi">1.10</span><span>,   </span><span class="mi">700</span><span>, </span><span class="mi">1</span><span>, </span><span class="s2">"2026-08-03"</span><span>),</span>
+<span>])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"=== 按 feature 的看板（一条查询六个指标）==="</span><span>)</span>
+<span>sql = </span><span class="s2">"""</span>
+<span class="s2">SELECT feature,</span>
+<span class="s2">       COUNT(*)                                        AS 调用数,</span>
+<span class="s2">       COUNT(DISTINCT user_id)                         AS 用户数,</span>
+<span class="s2">       ROUND(SUM(COALESCE(cents,0)), 3)                AS 总花费,</span>
+<span class="s2">       SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END)           AS 失败数,</span>
+<span class="s2">       ROUND(AVG(CASE WHEN ok=0 THEN 1.0 ELSE 0.0 END)*100, 1) AS 失败率百分比,</span>
+<span class="s2">       COUNT(ms)                                       AS 有耗时的行数</span>
+<span class="s2">FROM calls</span>
+<span class="s2">GROUP BY feature</span>
+<span class="s2">ORDER BY 总花费 DESC</span>
+<span class="s2">"""</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(sql):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"=== 同一件事用 FILTER 写（SQLite 3.30+ / Postgres 支持，MySQL 不支持）==="</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">SELECT feature,</span>
+<span class="s2">       COUNT(*)                       AS 调用数,</span>
+<span class="s2">       COUNT(*) FILTER (WHERE ok=0)   AS 失败数,</span>
+<span class="s2">       ROUND(SUM(cents) FILTER (WHERE model='big'), 3) AS big花费</span>
+<span class="s2">FROM calls GROUP BY feature ORDER BY feature"""</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"=== 占比：分母是全表，不是本组 ==="</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"""</span>
+<span class="s2">SELECT feature,</span>
+<span class="s2">       ROUND(SUM(COALESCE(cents,0)), 3) AS 花费,</span>
+<span class="s2">       ROUND(SUM(COALESCE(cents,0)) * 100.0 /</span>
+<span class="s2">             (SELECT SUM(COALESCE(cents,0)) FROM calls), 1) AS 占比</span>
+<span class="s2">FROM calls GROUP BY feature ORDER BY 花费 DESC"""</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"=== 多键分组：一行 = 一个 (dt, model) 组合 ==="</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT dt, model, COUNT(*), ROUND(SUM(COALESCE(cents,0)),3) "</span>
+<span class="s2">                    "FROM calls GROUP BY dt, model ORDER BY dt, model"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">=== 按 feature 的看板（一条查询六个指标）===
+   (&#39;summary&#39;, 3, 3, 13.94, 0, 0.0, 3)
+   (&#39;translate&#39;, 1, 1, 0.4, 0, 0.0, 1)
+   (&#39;chat&#39;, 4, 3, 0.106, 2, 50.0, 3)
+
+=== 同一件事用 FILTER 写（SQLite 3.30+ / Postgres 支持，MySQL 不支持）===
+   (&#39;chat&#39;, 4, 2, None)
+   (&#39;summary&#39;, 3, 0, 13.94)
+   (&#39;translate&#39;, 1, 0, 0.4)
+
+=== 占比：分母是全表，不是本组 ===
+   (&#39;summary&#39;, 13.94, 96.5)
+   (&#39;translate&#39;, 0.4, 2.8)
+   (&#39;chat&#39;, 0.106, 0.7)
+
+=== 多键分组：一行 = 一个 (dt, model) 组合 ===
+   (&#39;2026-08-01&#39;, &#39;big&#39;, 1, 2.64)
+   (&#39;2026-08-01&#39;, &#39;small&#39;, 1, 0.056)
+   (&#39;2026-08-02&#39;, &#39;big&#39;, 2, 10.6)
+   (&#39;2026-08-02&#39;, &#39;small&#39;, 1, 0.03)
+   (&#39;2026-08-03&#39;, &#39;big&#39;, 1, 1.1)
+   (&#39;2026-08-03&#39;, &#39;small&#39;, 2, 0.02)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>六个指标，六种零件，各解决一个问题：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">指标</th><th scope="col">零件</th><th scope="col">为什么不能写成别的</th></tr></thead>
+  <tbody><tr><th scope="row">调用数</th><td>COUNT(*)</td><td>写成 COUNT(cents) 会漏掉那次「计费没记上」的失败调用（chat 就变成 3 了）</td></tr><tr><th scope="row">用户数</th><td>COUNT(DISTINCT user_id)</td><td>写成 COUNT(user_id) 数的是调用次数：chat 有 4 次调用但只有 3 个人</td></tr><tr><th scope="row">总花费</th><td>SUM(COALESCE(cents,0))</td><td>套 COALESCE 是为了「全组都缺时给 0 而不是空白」（03-1 第 3 节那条判据）</td></tr><tr><th scope="row">失败数</th><td>SUM(CASE WHEN ok=0 THEN 1 ELSE 0 END)</td><td>条件计数的标准形状：满足就加 1，不满足加 0</td></tr><tr><th scope="row">失败率</th><td>AVG(CASE WHEN ok=0 THEN 1.0 ELSE 0.0 END)</td><td>AVG 一列 0/1，得到的就是比例 —— chat 是 2/4 = 50.0%</td></tr><tr><th scope="row">有耗时的行数</th><td>COUNT(ms)</td><td>这次故意用 COUNT(列)：它就是在问「有几行记上了耗时」，chat 4 次调用只有 3 次有耗时</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AVG(CASE WHEN 条件 THEN 1.0 ELSE 0.0 END) 这个形状值得单独记：它把「满足条件的比例」压成一个聚合，比「先算分子再算分母再相除」短得多，也不会写错分母。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>FILTER 版的 ('chat', 4, 2, None) 里那个 None 又是同一件事：chat 没有任何 model='big' 的行，SUM 在零个值上返回 NULL。FILTER (WHERE …) 是 CASE WHEN 的语法糖，读起来干净得多 —— 但 MySQL 不支持，跨库的代码还是老老实实写 CASE WHEN。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>「占比」那段有一个结构上的要点：</strong>分母 (SELECT SUM(…) FROM calls) 是一个独立的子查询，和外面的 GROUP BY 无关。如果你直接写 SUM(cents)/SUM(cents) 得到的永远是 1，因为两个 SUM 都是本组的。分母要跨出当前组，就得另开一个标量子查询（05 章的第一种形状），或者用 SUM(...) OVER ()（07 章）—— 后者写起来短得多。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>按 dt, model 分组的结果，每行代表一个实际出现的日期和模型组合。改变分组键，也就改变了每行的含义。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>顺带回收 02 章的一个伏笔：</strong>那一章治扇出的修法②「先把右表聚合成一行一键再连」，写的正是 (SELECT order_id, COUNT(*) FROM tags GROUP BY order_id) —— 本章讲的这个 GROUP BY，就是那个修法的零件本身。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 同一批调用，怎样只看一个模型、拆开日总数，再合回去</h2>
+  <p>日报显示第一天有 5 次调用、第二天有 12 次。现在想知道每天各模型贡献了几次。上一章用调用事件说明筛选怎样改变留下的行。这里另造一份演示数据，每个事件号对应一条调用事件，日期表示哪天发生，模型是新加的观察角度。本例统计全部事件，状态不参与筛选。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每条原始记录代表一次调用事件，这就是原表的粒度。日期和模型是维度，决定按什么观察。调用次数是度量，决定每组算什么，单位是次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>两个日期的调用次数（次）</caption>
+  <thead><tr><th scope="col">日期</th><th scope="col">模型 1</th><th scope="col">模型 2</th><th scope="col">日合计</th></tr></thead>
+  <tbody><tr><th scope="row">8 月 1 日</th><td>2</td><td>3</td><td>2 + 3 = 5</td></tr><tr><th scope="row">8 月 2 日</th><td>5</td><td>7</td><td>5 + 7 = 12</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>从上表读出三种分析操作</caption>
+  <thead><tr><th scope="col">操作</th><th scope="col">怎样读上表</th><th scope="col">查询结果的每行含义</th></tr></thead>
+  <tbody><tr><th scope="row">切片（slice）</th><td>固定模型 1，只读这一列，得到 2、5。</td><td>一天内模型 1 的调用次数。</td></tr><tr><th scope="row">钻取（drill-down）</th><td>从日合计往细处看，把同一天拆成两个模型的计数。</td><td>一天内一个模型的调用次数，共四行。</td></tr><tr><th scope="row">上卷（roll-up）</th><td>把当天两个模型合到「全部模型」，回到 5、12。</td><td>一天内全部模型的调用次数。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>钻取需要原始事件或更细的汇总。只保存日合计 5，原来是 2 加 3 还是 1 加 4 已经看不出来。这个例子中每次事件只归一个模型、计入口径一致，所以各模型计数可以直接相加。依据：Oracle OLAP 多维数据模型、Gray 等人的 Data Cube 论文。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 SQLite 验算。先在事件表用 WHERE 固定模型值，再按日计数。钻取时保留两个分组键 dt, model。上卷时从这四条已汇总的记录按日 SUM(call_count)。在汇总记录上写 COUNT(*)，每天会数出 2 条模型汇总行。当前 SQLite 示例用普通 GROUP BY。有些其他数据库另提供 ROLLUP 语法。依据：SQLite 筛选、分组、计数与求和。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"""</span>
+<span class="s2">    CREATE TABLE call_events (</span>
+<span class="s2">        event_id INTEGER PRIMARY KEY,</span>
+<span class="s2">        dt TEXT NOT NULL,</span>
+<span class="s2">        model TEXT NOT NULL</span>
+<span class="s2">    )</span>
+<span class="s2">"""</span><span>)</span>
+<span class="c1"># 演示输入。每组重复次数决定插入多少条独立的调用事件。</span>
+<span>fixtures = [</span>
+<span>    (</span><span class="s2">"2026-08-01"</span><span>, </span><span class="s2">"model1"</span><span>, </span><span class="mi">2</span><span>),</span>
+<span>    (</span><span class="s2">"2026-08-01"</span><span>, </span><span class="s2">"model2"</span><span>, </span><span class="mi">3</span><span>),</span>
+<span>    (</span><span class="s2">"2026-08-02"</span><span>, </span><span class="s2">"model1"</span><span>, </span><span class="mi">5</span><span>),</span>
+<span>    (</span><span class="s2">"2026-08-02"</span><span>, </span><span class="s2">"model2"</span><span>, </span><span class="mi">7</span><span>),</span>
+<span>]</span>
+<span>events = [(dt, model) </span><span class="k">for</span><span> dt, model, count </span><span class="k">in</span><span> fixtures </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(count)]</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO call_events(dt, model) VALUES (?, ?)"</span><span>, events)</span>
+
+<span>daily = db.execute(</span><span class="s2">"""</span>
+<span class="s2">    SELECT dt, COUNT(*) FROM call_events GROUP BY dt ORDER BY dt</span>
+<span class="s2">"""</span><span>).fetchall()</span>
+<span>sliced = db.execute(</span><span class="s2">"""</span>
+<span class="s2">    SELECT dt, COUNT(*)</span>
+<span class="s2">    FROM call_events WHERE model = ?</span>
+<span class="s2">    GROUP BY dt ORDER BY dt</span>
+<span class="s2">"""</span><span>, (</span><span class="s2">"model1"</span><span>,)).fetchall()</span>
+
+<span>by_day_model = </span><span class="s2">"""</span>
+<span class="s2">    SELECT dt, model, COUNT(*) AS call_count</span>
+<span class="s2">    FROM call_events GROUP BY dt, model</span>
+<span class="s2">"""</span>
+<span>drilled = db.execute(by_day_model + </span><span class="s2">" ORDER BY dt, model"</span><span>).fetchall()</span>
+<span>rolled = db.execute(</span><span class="k">f</span><span class="s2">"""</span>
+<span class="s2">    WITH counts AS (</span><span>{by_day_model}</span><span class="s2">)</span>
+<span class="s2">    SELECT dt, SUM(call_count) FROM counts GROUP BY dt ORDER BY dt</span>
+<span class="s2">"""</span><span>).fetchall()</span>
+
+<span class="k">assert</span><span class="nb"> len</span><span>(events) == </span><span class="mi">17</span>
+<span class="k">assert</span><span> daily == rolled == [(</span><span class="s2">"2026-08-01"</span><span>, </span><span class="mi">5</span><span>), (</span><span class="s2">"2026-08-02"</span><span>, </span><span class="mi">12</span><span>)]</span>
+<span class="k">assert</span><span> sliced == [(</span><span class="s2">"2026-08-01"</span><span>, </span><span class="mi">2</span><span>), (</span><span class="s2">"2026-08-02"</span><span>, </span><span class="mi">5</span><span>)]</span>
+<span class="k">assert</span><span> drilled == fixtures</span>
+<span class="k">for</span><span> label, rows </span><span class="k">in</span><span> [</span>
+<span>    (</span><span class="s2">"原日报"</span><span>, daily), (</span><span class="s2">"切片"</span><span>, sliced),</span>
+<span>    (</span><span class="s2">"钻取"</span><span>, drilled), (</span><span class="s2">"上卷"</span><span>, rolled),</span>
+<span>]:</span>
+<span class="nb">    print</span><span>(label)</span>
+<span class="k">    for</span><span> row </span><span class="k">in</span><span> rows:</span>
+<span class="nb">        print</span><span>(row)</span>
+<span>db.close()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>原日报</span>
+<span>('2026-08-01', 5)</span>
+<span>('2026-08-02', 12)</span>
+<span>切片</span>
+<span>('2026-08-01', 2)</span>
+<span>('2026-08-02', 5)</span>
+<span>钻取</span>
+<span>('2026-08-01', 'model1', 2)</span>
+<span>('2026-08-01', 'model2', 3)</span>
+<span>('2026-08-02', 'model1', 5)</span>
+<span>('2026-08-02', 'model2', 7)</span>
+<span>上卷</span>
+<span>('2026-08-01', 5)</span>
+<span>('2026-08-02', 12)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>放到分析系统里看。联机分析处理（Online Analytical Processing，OLAP）让使用者围绕同一个度量，反复换维度或汇总层级追问。Pendse 提出的 FASMI 用五项判断系统是否支持这种工作。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Fast（快速）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>结果返回够快，连续追问才跟得上人的思路。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Analysis（分析）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>目标使用者能完成业务所需的分析与计算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Shared（共享）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>按权限多人共用。业务需要多人写入时，还要控制并发更新。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Multidimensional（多维）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>按日期、模型等多个维度组织度量，支持沿一个或多个层级观察。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Information（信息）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>让分析能取得应用所需的原始数据和派生信息。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这段 SQLite 实验核对筛选、分组粒度和计数。响应速度、多人访问权限和业务所需信息能否取得，要在实际分析系统中分别验证。依据：Nigel Pendse，What is OLAP?</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>表中把模型排成固定列，方便并排比较。接下来看已有的条件聚合示例怎样改变结果的行列布局，以及布局转换保留了多少信息。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 可选深入：同一份 calls，按模型分行还是固定列</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="fixed-pivot-unpivot">条件聚合转固定列，再用 UNION ALL 展开</h3>
+  <p>上面的看板按 feature 出一行。若产品固定要 big / small 两列，先想好没有这个模型与有调用但 cents 全 NULL是否都显示为空。下面不写 ELSE 0，所以这两种情况的金额列都保留 NULL；需要区分时，再并列记录匹配调用数和非 NULL 金额数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE calls(feature TEXT, model TEXT, cents REAL)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO calls VALUES(?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="s2">"chat"</span><span>,</span><span class="s2">"small"</span><span>,</span><span class="mi">1</span><span>.),(</span><span class="s2">"chat"</span><span>,</span><span class="s2">"big"</span><span>,</span><span class="mi">2</span><span>.),</span>
+<span>    (</span><span class="s2">"summary"</span><span>,</span><span class="s2">"big"</span><span>,</span><span class="mi">3</span><span>.),(</span><span class="s2">"summary"</span><span>,</span><span class="s2">"big"</span><span>,</span><span class="k">None</span><span>),</span>
+<span>    (</span><span class="s2">"failed"</span><span>,</span><span class="s2">"big"</span><span>,</span><span class="k">None</span><span>),(</span><span class="s2">"translate"</span><span>,</span><span class="k">None</span><span>,</span><span class="mi">4</span><span>.)])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"按模型分行:"</span><span>, db.execute(</span><span class="s2">"SELECT feature,model,SUM(cents) FROM calls GROUP BY feature,model ORDER BY feature,model"</span><span>).fetchall())</span>
+<span>wide = </span><span class="s2">"""SELECT feature,</span>
+<span class="s2">    SUM(CASE WHEN model='big' THEN cents END) AS big,</span>
+<span class="s2">    SUM(CASE WHEN model='small' THEN cents END) AS small</span>
+<span class="s2">    FROM calls GROUP BY feature"""</span>
+<span>rows = db.execute(wide + </span><span class="s2">" ORDER BY feature"</span><span>).fetchall()</span>
+<span class="k">assert</span><span> rows == [(</span><span class="s2">"chat"</span><span>,</span><span class="mi">2</span><span>.,</span><span class="mi">1</span><span>.),(</span><span class="s2">"failed"</span><span>,</span><span class="k">None</span><span>,</span><span class="k">None</span><span>),(</span><span class="s2">"summary"</span><span>,</span><span class="mi">3</span><span>.,</span><span class="k">None</span><span>),(</span><span class="s2">"translate"</span><span>,</span><span class="k">None</span><span>,</span><span class="k">None</span><span>)]</span>
+<span class="nb">print</span><span>(</span><span class="s2">"转固定列:"</span><span>, rows)</span>
+<span>long_sql = </span><span class="s2">"""WITH wide AS ("""</span><span> + wide + </span><span class="s2">""")</span>
+<span class="s2">    SELECT feature,'big' AS model,big AS cents FROM wide</span>
+<span class="s2">    UNION ALL SELECT feature,'small',small FROM wide</span>
+<span class="s2">    ORDER BY feature,model"""</span>
+<span>expanded = db.execute(long_sql).fetchall()</span>
+<span class="k">assert</span><span class="nb"> len</span><span>(expanded) == </span><span class="mi">8</span>
+<span class="nb">print</span><span>(</span><span class="s2">"固定列展开:"</span><span>, expanded)</span>
+<span class="k">assert</span><span> db.execute(</span><span class="s2">"SELECT COUNT(CASE WHEN model='big' THEN 1 END), COUNT(CASE WHEN model='big' THEN cents END) FROM calls WHERE feature='failed'"</span><span>).fetchone() == (</span><span class="mi">1</span><span>,</span><span class="mi">0</span><span>)</span>
+<span>db.close()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>固定列不自动容纳新模型：</strong>示例中 model=NULL 的 4 元仍在按模型分行的结果里，却不进入 big/small 两列。需要保留它就显式增加“其他/未知”列或先明确筛选范围。COALESCE(SUM(...),0) 可以把空值显示成 0，但这是业务选择，别误读成“确认没有成本”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>列转行只展开当前的汇总形状：</strong>UNION ALL 保留两列对应的行，包括空值；要删空值须另加过滤。它不能恢复聚合前每次调用的明细。任意动态模型列名需要另外生成受控 SQL 或使用特定方言工具，固定 CASE 例子不是通用动态 pivot；也不是 pandas 接口教学。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>作者在 SQLite 3.53.1 内存库核过这些断言；其他数据库需核对自身方言。依据：SQLite 聚合函数、CASE 表达式、复合 SELECT / UNION ALL。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>每个指标先问数的是行还是值、分母是谁。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>02-JOIN的几种语义.html｜为什么：那一章治扇出的修法②「先把右表聚合成一行一键再连」，写的就是本章的 GROUP BY；反过来，扇出之后再聚合，本章所有的数都会被放大</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>05-子查询的三种形状.html｜为什么：第 1 节那个「占比」的分母是一个独立子查询，跨出了当前组。子查询的三种形状和什么时候该用哪种，在那一章</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>03-4 讲 AVG 会骗人的两件事，以及五个安静的坑。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">✅ 检查点</h2>
+  <p>1. 看板里「失败率」用了 AVG(CASE WHEN ok=0 THEN 1.0 ELSE 0.0 END)，chat 得到多少？为什么「用户数」不能写 COUNT(user_id)？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 切到模型 2 后，两天各有多少次调用？把四条日期 × 模型汇总行按日期再汇总时，为什么用 SUM(call_count)？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. chat 是 2 次失败 / 4 次调用 = 50.0%。AVG 一列 0/1 得到的就是比例。「用户数」写 COUNT(user_id) 数的是调用次数：chat 有 4 次调用但只有 3 个人，必须 COUNT(DISTINCT user_id)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 模型 2 切片得到 3 次和 7 次。上卷时每条输入行已经存着该组的调用次数，所以当天加得 2 + 3 = 5 次、5 + 7 = 12 次。若用 COUNT(*)，每天只得到 2 条模型汇总行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-2</span>
+          <span class="chapter-card-title">GROUP BY 之后能放什么；WHERE 筛行，HAVING 筛组</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-4</span>
+          <span class="chapter-card-title">AVG 会骗你的两件事；五个安静的坑</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

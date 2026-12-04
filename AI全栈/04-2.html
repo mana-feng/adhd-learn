@@ -1,0 +1,801 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-2 · 返回 200 就算成功了吗？让代码读懂模型的结果 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="04-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-2 · 返回 200 就算成功了吗？让代码读懂模型的结果</span>
+  <span class="prevnext"><a href="04-1.html" aria-label="上一页">←</a>
+  <a href="04-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 04-2</p>
+  <h1 id="page-title">04-2 · 返回 200 就算成功了吗？让代码读懂模型的结果</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>HTTP 200 只说明响应可以读，不说明生成已经完成、字段能解析、来源符合业务规则；调用层要依次核对完成状态、结构化字段和业务校验，才能把结果交给页面。模型提出工具请求时，只是在 tool_calls 里给出想做的操作和参数，由应用决定是否执行、怎样执行。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>写出摘要结果的结构化字段，并按完成状态、字段解析、业务校验三步判断能否展示；说出返回 200、格式正确但来源是别的合同时，哪一步会拦下它。</p>
+  <p class="prereq"><strong>先修：</strong>04-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 让代码读懂模型的结果</a><a href="#s2">2. 模型提出工具请求后，谁来查合同</a><a href="#s3">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>看到 200 和格式正确的 JSON 就展示。来源错了也可能是 200，要靠业务校验拦下（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 让代码读懂模型的结果</h2>
+  <p>人可以看懂「这份合同要在 48 小时内发通知」，代码却需要明确哪个字段放摘要、哪个字段指向来源。结构化输出（Structured Outputs）用 JSON Schema 约定字段、类型和必填项。示例的 summary 是摘要文本，source 是文档 ID 与修订号。普通文本适合直接阅读；JSON 模式约束 JSON 形状的基本语法，应用仍须检查完整性与字段；支持严格模式的模型和接口可按受支持的 Schema 约束字段。来源是否正确、48 小时是否忠实于条款，都要由应用另行判断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>动手顺序。用 Python 3 把下面的代码保存为 summary_demo.py，运行 python summary_demo.py。程序构造完整的非流式 POST 请求。演示凭证 demo-only 是假值，发送函数只在本地回放预设的 HTTP 响应，不会连接模型或产生费用。真实接入时由后端读取凭证、配置超时并接入实际传输，接口参数随模型和供应商而异。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> json</span>
+<span class="k">from</span><span> time </span><span class="k">import</span><span> perf_counter</span>
+<span class="k">from</span><span> urllib.request </span><span class="k">import</span><span> Request</span>
+
+<span>MODEL = </span><span class="s2">"gpt-4o-mini"</span>
+<span>URL = </span><span class="s2">"https://api.openai.com/v1/chat/completions"</span>
+
+
+<span class="k">def</span><span class="nf"> summarize</span><span>(send, source_id, excerpt, trace_id):</span>
+<span class="c1">    # 调用方已经完成授权，从服务端取得合同编号和正文。</span>
+<span>    payload = {</span>
+<span class="s2">        "model"</span><span>: MODEL,</span>
+<span class="s2">        "stream"</span><span>: </span><span class="k">False</span><span>,</span>
+<span class="s2">        "messages"</span><span>: [</span>
+<span>            {</span><span class="s2">"role"</span><span>: </span><span class="s2">"system"</span><span>, </span><span class="s2">"content"</span><span>: </span><span class="s2">"只根据给定合同条款写一句中文摘要。"</span><span>},</span>
+<span>            {</span><span class="s2">"role"</span><span>: </span><span class="s2">"user"</span><span>, </span><span class="s2">"content"</span><span>: </span><span class="k">f</span><span class="s2">"来源 </span><span>{source_id}</span><span class="s2">，条款：</span><span>{excerpt}</span><span class="s2">"</span><span>},</span>
+<span>        ],</span>
+<span class="s2">        "response_format"</span><span>: {</span>
+<span class="s2">            "type"</span><span>: </span><span class="s2">"json_schema"</span><span>,</span>
+<span class="s2">            "json_schema"</span><span>: {</span>
+<span class="s2">                "name"</span><span>: </span><span class="s2">"contract_summary"</span><span>,</span>
+<span class="s2">                "strict"</span><span>: </span><span class="k">True</span><span>,</span>
+<span class="s2">                "schema"</span><span>: {</span>
+<span class="s2">                    "type"</span><span>: </span><span class="s2">"object"</span><span>,</span>
+<span class="s2">                    "properties"</span><span>: {</span><span class="s2">"summary"</span><span>: {</span><span class="s2">"type"</span><span>: </span><span class="s2">"string"</span><span>}, </span><span class="s2">"source"</span><span>: {</span><span class="s2">"type"</span><span>: </span><span class="s2">"string"</span><span>}},</span>
+<span class="s2">                    "required"</span><span>: [</span><span class="s2">"summary"</span><span>, </span><span class="s2">"source"</span><span>],</span>
+<span class="s2">                    "additionalProperties"</span><span>: </span><span class="k">False</span><span>,</span>
+<span>                },</span>
+<span>            },</span>
+<span>        },</span>
+<span>    }</span>
+<span>    request = Request(</span>
+<span>        URL, data=json.dumps(payload, ensure_ascii=</span><span class="k">False</span><span>).encode(</span><span class="s2">"utf-8"</span><span>),</span>
+<span>        headers={</span><span class="s2">"Content-Type"</span><span>: </span><span class="s2">"application/json"</span><span>, </span><span class="s2">"Authorization"</span><span>: </span><span class="s2">"Bearer demo-only"</span><span>},</span>
+<span>        method=</span><span class="s2">"POST"</span><span>,</span>
+<span>    )</span>
+<span>    start = perf_counter()</span>
+<span>    status, headers, body = send(request)</span>
+<span>    audit = {</span>
+<span class="s2">        "trace_id"</span><span>: trace_id, </span><span class="s2">"request_id"</span><span>: headers.get(</span><span class="s2">"x-request-id"</span><span>),</span>
+<span class="s2">        "status"</span><span>: status, </span><span class="s2">"model"</span><span>: MODEL, </span><span class="s2">"usage"</span><span>: </span><span class="k">None</span><span>,</span>
+<span class="s2">        "latency_ms"</span><span>: </span><span class="nb">int</span><span>((perf_counter() - start) * </span><span class="mi">1000</span><span>),</span>
+<span>    }</span>
+<span class="k">    if</span><span> status != </span><span class="mi">200</span><span>:</span>
+<span class="k">        return</span><span class="k"> f</span><span class="s2">"upstream_http_</span><span>{status}</span><span class="s2">"</span><span>, </span><span class="k">None</span><span>, audit</span>
+
+<span class="k">    try</span><span>:</span>
+<span>        response = json.loads(body)  </span><span class="c1"># 外层 HTTP 响应正文</span>
+<span>        audit[</span><span class="s2">"usage"</span><span>] = response.get(</span><span class="s2">"usage"</span><span>)</span>
+<span>        choice = response[</span><span class="s2">"choices"</span><span>][</span><span class="mi">0</span><span>]</span>
+<span>        message = choice[</span><span class="s2">"message"</span><span>]</span>
+<span class="k">        if</span><span> message.get(</span><span class="s2">"refusal"</span><span>) </span><span class="k">or</span><span> choice[</span><span class="s2">"finish_reason"</span><span>] == </span><span class="s2">"content_filter"</span><span>:</span>
+<span class="k">            return</span><span class="s2"> "refused"</span><span>, </span><span class="k">None</span><span>, audit</span>
+<span class="k">        if</span><span> choice[</span><span class="s2">"finish_reason"</span><span>] != </span><span class="s2">"stop"</span><span>:</span>
+<span class="k">            return</span><span class="s2"> "unexpected_finish"</span><span>, </span><span class="k">None</span><span>, audit</span>
+<span>        result = json.loads(message[</span><span class="s2">"content"</span><span>])  </span><span class="c1"># 内层模型生成的 JSON 字符串</span>
+<span class="k">    except</span><span> (</span><span class="nb">ValueError</span><span>, </span><span class="nb">KeyError</span><span>, </span><span class="nb">IndexError</span><span>, </span><span class="nb">TypeError</span><span>, </span><span class="nb">AttributeError</span><span>):</span>
+<span class="k">        return</span><span class="s2"> "invalid_response"</span><span>, </span><span class="k">None</span><span>, audit</span>
+
+<span class="k">    if</span><span> (</span><span class="k">not</span><span class="nb"> isinstance</span><span>(result, </span><span class="nb">dict</span><span>) </span><span class="k">or</span><span> result.keys() != {</span><span class="s2">"summary"</span><span>, </span><span class="s2">"source"</span><span>}</span>
+<span class="k">            or</span><span class="k"> not</span><span class="nb"> all</span><span>(</span><span class="nb">isinstance</span><span>(value, </span><span class="nb">str</span><span>) </span><span class="k">for</span><span> value </span><span class="k">in</span><span> result.values())</span>
+<span class="k">            or</span><span class="k"> not</span><span> result[</span><span class="s2">"summary"</span><span>].strip()):</span>
+<span class="k">        return</span><span class="s2"> "invalid_output"</span><span>, </span><span class="k">None</span><span>, audit</span>
+<span class="k">    if</span><span> result[</span><span class="s2">"source"</span><span>] != source_id:</span>
+<span class="k">        return</span><span class="s2"> "source_mismatch"</span><span>, </span><span class="k">None</span><span>, audit</span>
+<span class="k">    return</span><span class="s2"> "draft_ready"</span><span>, result[</span><span class="s2">"summary"</span><span>], audit</span>
+
+
+<span class="k">def</span><span class="nf"> simulated_send</span><span>(request, mode):</span>
+<span class="k">    assert</span><span> request.get_method() == </span><span class="s2">"POST"</span><span class="k"> and</span><span> request.full_url == URL</span>
+<span class="k">    assert</span><span> request.get_header(</span><span class="s2">"Content-type"</span><span>) == </span><span class="s2">"application/json"</span>
+<span class="k">    assert</span><span> request.get_header(</span><span class="s2">"Authorization"</span><span>) == </span><span class="s2">"Bearer demo-only"</span>
+<span class="k">    assert</span><span> [m[</span><span class="s2">"role"</span><span>] </span><span class="k">for</span><span> m </span><span class="k">in</span><span> json.loads(request.data)[</span><span class="s2">"messages"</span><span>]] == [</span><span class="s2">"system"</span><span>, </span><span class="s2">"user"</span><span>]</span>
+<span>    headers = {</span><span class="s2">"x-request-id"</span><span>: </span><span class="k">f</span><span class="s2">"req_demo_</span><span>{mode}</span><span class="s2">"</span><span>}</span>
+<span class="k">    if</span><span> mode == </span><span class="s2">"unavailable"</span><span>:</span>
+<span class="k">        return</span><span class="mi"> 503</span><span>, headers, </span><span class="k">b</span><span class="s2">'{"error":{"message":"temporarily unavailable"}}'</span>
+<span>    source = </span><span class="s2">"other-contract:r1"</span><span class="k"> if</span><span> mode == </span><span class="s2">"wrong_source"</span><span class="k"> else</span><span class="s2"> "contract:r1"</span>
+<span>    content = json.dumps({</span><span class="s2">"summary"</span><span>: </span><span class="s2">"发现缺陷后须在48小时内书面通知。"</span><span>, </span><span class="s2">"source"</span><span>: source})</span>
+<span>    reason = </span><span class="s2">"length"</span><span class="k"> if</span><span> mode == </span><span class="s2">"cut_short"</span><span class="k"> else</span><span class="s2"> "stop"</span>
+<span>    message = {</span>
+<span class="s2">        "role"</span><span>: </span><span class="s2">"assistant"</span><span>,</span>
+<span class="s2">        "content"</span><span>: </span><span class="s2">'{"summary":'</span><span class="k"> if</span><span> mode == </span><span class="s2">"cut_short"</span><span class="k"> else</span><span> content,</span>
+<span class="s2">        "refusal"</span><span>: </span><span class="s2">"无法提供摘要"</span><span class="k"> if</span><span> mode == </span><span class="s2">"refusal"</span><span class="k"> else</span><span class="k"> None</span><span>,</span>
+<span>    }</span>
+<span class="k">    return</span><span class="mi"> 200</span><span>, headers, json.dumps({</span>
+<span class="s2">        "choices"</span><span>: [{</span><span class="s2">"finish_reason"</span><span>: reason, </span><span class="s2">"message"</span><span>: message}],</span>
+<span class="s2">        "usage"</span><span>: {</span><span class="s2">"prompt_tokens"</span><span>: </span><span class="mi">80</span><span>, </span><span class="s2">"completion_tokens"</span><span>: </span><span class="mi">27</span><span>, </span><span class="s2">"total_tokens"</span><span>: </span><span class="mi">107</span><span>},</span>
+<span>    }).encode(</span><span class="s2">"utf-8"</span><span>)</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span class="k">    for</span><span> mode </span><span class="k">in</span><span> (</span><span class="s2">"ok"</span><span>, </span><span class="s2">"wrong_source"</span><span>, </span><span class="s2">"cut_short"</span><span>, </span><span class="s2">"refusal"</span><span>, </span><span class="s2">"unavailable"</span><span>):</span>
+<span>        outcome, draft, audit = summarize(</span>
+<span class="k">            lambda</span><span> request: simulated_send(request, mode), </span><span class="s2">"contract:r1"</span><span>,</span>
+<span class="s2">            "发现缺陷后48小时内须书面通知。"</span><span>, trace_id=</span><span class="k">f</span><span class="s2">"summary_</span><span>{mode}</span><span class="s2">"</span><span>,</span>
+<span>        )</span>
+<span class="nb">        print</span><span>(audit[</span><span class="s2">"status"</span><span>], outcome, draft </span><span class="k">or</span><span class="s2"> "—"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Request 把请求体编码为 UTF-8 字节。发送后先看 HTTP 状态。读完外层响应后，检查模型拒绝和结束原因，再解析 message.content 中的内层 JSON。通过字段校验后，把模型提供的来源和服务端已授权的合同修订做比较。draft_ready 只是允许展示草稿。示例只检查来源和字段，摘要中具体的数字仍需核对原文。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">演练输入</th><th scope="col">终端输出</th><th scope="col">页面该怎么处理</th></tr></thead>
+  <tbody><tr><th scope="row">匹配 contract:r1</th><td>200 draft_ready 发现缺陷后须在48小时内书面通知。</td><td>展示草稿和原文入口。</td></tr><tr><th scope="row">引用另一份合同</th><td>200 source_mismatch —</td><td>字段都齐也要拦下，检查上下文与授权来源。</td></tr><tr><th scope="row">输出达上限</th><td>200 unexpected_finish —</td><td>finish_reason=length 表示输出已截断。检查预算后再决定是否发起新的生成，半段不能入缓存。</td></tr><tr><th scope="row">模型拒绝</th><td>200 refused —</td><td>给出合适的拒绝提示，沿用产品的拒绝处理策略。</td></tr><tr><th scope="row">上游暂不可用</th><td>503 upstream_http_503 —</td><td>此时没有可解析的摘要。是否再试要看重试一节的重放条件。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>日志用 trace_id 串起应用侧记录，x-request-id 对应供应商那一次尝试；两者配合能区分同一摘要操作发出的多次调用。记录状态、耗时和返回的用量，缺失用量记为未知。演示里的 token 数是假数据，生产日志只写排查所需字段，避免写入凭证和合同全文。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 模型提出工具请求后，谁来查合同</h2>
+  <p>现在假设用户只说「摘要我的合同」，模型需要材料。应用可先声明一个只读函数 read_contract，模型在 tool_calls 里建议参数 {&quot;doc_id&quot;:&quot;contract&quot;}。这就是函数调用（Function Calling）：模型把想做的操作和参数交给应用处理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 模型 → 应用。读取工具名、参数和调用 ID。此时只有提议，模型没有读到合同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 应用 → 业务服务。按允许的工具名和参数检查，用当前登录身份查权限。文档不可读就拒绝；可读才返回例如 contract:r1 的条款。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 应用 → 模型。把执行结果作为 tool 消息送回，tool_call_id 对应原调用。模型可以用结果继续生成摘要；应用仍按上面的流程校验，最后才展示草稿。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型回复「合同已读取」和业务服务确认读取成功，分别来自哪一站？看应用是否执行了工具并记录结果，就能分清。对会写库、发通知的工具，超时后的重放还要检查重试一节的幂等边界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>接口依据见 Chat Completions 请求和响应、结构化输出与函数调用流程。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p class="xm-labeled-paragraph"><strong>看见 200 时再问一次：</strong>生成完成了吗？字段能解析吗？来源符合业务规则吗？下一章会把整段响应拆成连续的事件，仍需判断最后有没有真正完成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>智能体工程 16c · 接进真实产品｜为什么：输出校验失败时带着错误重试——那是「内容重试」，本章是「故障重试」，上限和退避策略都不同</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>04-3 讲超时怎么设，哪些失败能重试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 接口返回 200，摘要 JSON 格式正确，但来源是别的合同。哪一步会拦下来？可以显示草稿吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 业务校验会拦下它。HTTP 成功且字段正确，只说明响应可以读；来源必须与服务端授权的合同及修订匹配，之后才可展示草稿。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-1</span>
+          <span class="chapter-card-title">为什么要在 SDK 外面再包一层？返回结构与假客户端</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-3</span>
+          <span class="chapter-card-title">超时怎么设，哪些失败能重试？</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

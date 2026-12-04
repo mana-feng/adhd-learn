@@ -1,0 +1,633 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14-选读 · 生产 Redis 怎样恢复，从部署地址走一遍请求链 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="14-选读.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">14-选读 · 生产 Redis 怎样恢复，从部署地址走一遍请求链</span>
+  <span class="prevnext"><a href="14-3.html" aria-label="上一页">←</a>
+  <a href="15-可观测性.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 14-选读</p>
+  <h1 id="page-title">14-选读 · 生产 Redis 怎样恢复，从部署地址走一遍请求链</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>开发环境的 Redis 能起来，不等于生产能恢复：持久化、备份和故障转移要分别确认。打开一个部署地址要经过解析、建立安全连接、发送请求和渲染几步，部署出问题时沿这条链逐段排查。</p>
+  
+  
+  <p class="prereq"><strong>先修：</strong>14-2。这一页是选读，不读不影响 14-3。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 2 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 开发 Redis 能起，不代表生产能恢复</a><a href="#s2">2. 从部署地址走一遍最短请求链</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="s1">1. 开发 Redis 能起，不代表生产能恢复</h2>
+  <p>上面的 cache: redis:7 没有显式持久化卷和 AOF 配置，也只等待进程启动，不能把它当持久化或高可用承诺。先确认 Redis 存的是可丢缓存、限流计数，还是不能丢的任务状态；恢复后计数清零可能放过突发流量，业务事实仍需可靠存储。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>重启后从哪里恢复</caption>
+  <thead><tr><th scope="col">机制</th><th scope="col">收益与丢失边界</th></tr></thead>
+  <tbody><tr><th scope="row">RDB 快照</th><td>保存某时点的数据集，便于备份和恢复；异常退出可能丢最后一次成功快照后的写入。间隔是策略，不是固定保证。</td></tr><tr><th scope="row">AOF 日志</th><td>记录写操作，恢复时重放；重写用于压缩历史，不等于定期全量备份。两者同时启用时，Redis 通常优先用更完整的 AOF 恢复。</td></tr><tr><th scope="row">AOF 的 fsync 策略</th><td>always 更积极同步、成本更高；everysec 常见灾难窗口约一秒；no 交给 OS 刷盘，窗口更难约束。都不能替代可靠磁盘与恢复演练。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把数据文件挂到持久化卷，只解决容器替换时文件是否还在；宿主机或卷损坏仍可丢。异机/异地备份与实际恢复校验解决另一类故障，复制也会传播误删，不能冒充历史备份。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>增加副本后，还缺什么</caption>
+  <thead><tr><th scope="col">部署形态</th><th scope="col">故障时谁接手</th></tr></thead>
+  <tbody><tr><th scope="row">单机或普通主从复制</th><td>副本复制数据；仅有主从不代表自动提升和客户端切换。异步复制可能还没追上已确认写入。</td></tr><tr><th scope="row">Sentinel</th><td>监测非分片主从、判故障并协调提升副本，客户端需支持发现新主；通常部署至少三个 Sentinel 到独立故障域。检测 quorum 与授权故障转移所需多数派不是同一门槛；网络分区时可暂停切换，不能保证零丢写。</td></tr><tr><th scope="row">Redis Cluster</th><td>把键分到 16384 个哈希槽，主节点分担槽，副本供故障转移；客户端要处理 MOVED/ASK。跨键操作通常要求同槽。多数主节点不可达或槽缺失时可拒绝服务（受完整覆盖配置影响），读副本也可能旧。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Sentinel 解决非分片故障转移，Cluster 同时提供分片；都不把异步复制变成零丢失的强一致存储。主节点故障和主从同时故障的可用性不同，选型要一起写清可丢多少、可停多久、客户端怎样重连。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>Redis 官方的持久化、Sentinel与Cluster 规范。这里只做部署决策对照，未运行容器恢复或故障切换。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 从部署地址走一遍最短请求链</h2>
+  <p>以首次打开 https://chat.example/ 为例，只追踪部署能观察到的环节；缓存、Service Worker 或连接复用可能省掉部分步骤，不是每次都重新走完。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 浏览器从 URL 取协议、主机、端口和路径；片段 #... 留在客户端。域名解析不携带页面路径。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 本地缓存未满足时，请配置的递归解析器找答案；它可用缓存，必要时沿根 → 顶级域 → 域的权威服务器查询。得到可用地址后，浏览器选择连接。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 按协商协议建立或复用安全连接：HTTP/1.1、HTTP/2 常经 TCP + TLS；HTTP/3 经 QUIC/UDP。TLS 核验证书和主机名，DNS 解析成功不替代这一步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 发送 HTTP 请求。若经过 CDN，满足规则的缓存命中可直接回应；否则回源到入口代理，再按路由交给 app。静态 HTML 与 /api/chat 可以由不同上游处理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 浏览器消费 HTML，按依赖获取 CSS/JS，构建和更新 DOM、样式、布局并绘制；前端再调用聊天 API 时会产生另一条请求链。拿到 HTTP 200 并不证明页面交互已正确完成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>DNS 里最容易混的两种角色：</strong>递归解析器替客户端找答案并缓存，权威服务器回答自己负责区域的记录。NS 指出权威服务，A/AAAA 提供 IPv4/IPv6 地址，CNAME 指向别名后还需继续解析。记录 TTL 限制其缓存使用时间；改记录不等于所有旧缓存立刻消失，也不是必须等固定的「全球传播时长」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>根服务在根区配置为 13 个命名权威（A–M），不是全世界只有 13 台机器；每个名字可由多个物理实例、任播部署共同提供服务。根通常告诉解析器下一层去哪里，不替你的域维护应用 IP。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>若域名被导向异常地址，先沿解析链排查：本地 hosts/解析配置、路由器、所选递归解析器或响应链路都可能被篡改；核对配置与可信管理端的记录，区分配置错误和异常答案。仍须严格核验证书与主机名，不能用关闭证书验证来“修复”访问。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对已签名数据并建立可信验证链时，DNSSEC 提供来源认证与完整性，不加密查询。DoH/DoT 保护客户端到所选解析器的加密链路，恶意解析器仍可能返回错误答案；它们不能修复已被控制的终端，也不保证杜绝拒绝服务。应按被篡改的位置处理，不能把其中任一种概括为根治 DNS 劫持。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>RFC 1034、IANA Root Servers、HTTP 语义及浏览器导航模型。这是一条部署检查用的简化轨迹，不展开 ARP、路由协议或内核收包。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="14-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">14-3</span>
+          <span class="chapter-card-title">健康检查的两个端点，优雅关闭时正在流式的请求怎么办</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="15-可观测性.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15</span>
+          <span class="chapter-card-title">可观测性</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

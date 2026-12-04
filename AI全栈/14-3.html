@@ -1,0 +1,1013 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14-3 · 健康检查的两个端点，优雅关闭时正在流式的请求怎么办 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="14-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">14-3 · 健康检查的两个端点，优雅关闭时正在流式的请求怎么办</span>
+  <span class="prevnext"><a href="14-2.html" aria-label="上一页">←</a>
+  <a href="14-选读.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 14-3</p>
+  <h1 id="page-title">14-3 · 健康检查的两个端点，优雅关闭时正在流式的请求怎么办</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>/healthz 问「活着吗」，失败就重启，所以不能查任何依赖；/readyz 问「现在能接活吗」，失败就先别派活、但别重启。优雅关闭四步里「先摘流量」必须在最前，宽限期不能小于最长的一次请求，否则每次发版都会切断一批正在流式的用户。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>写出两个健康检查端点，说出把数据库检查写进 /healthz 会引发什么；按顺序说出优雅关闭的四步；说出正在流式的请求有哪三种处置和各自代价。</p>
+  <p class="prereq"><strong>先修：</strong>14-2；11 长任务与队列（长活不放在请求里）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 健康检查：两个端点，问的是两个问题</a><a href="#s2">2. 优雅关闭：正在流式的那个请求怎么办</a><a href="#s3">3. 换个栈怎么对应</a><a href="#s4">4. 检查一次失败与恢复</a><a href="#s5">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把数据库检查写进 /healthz。数据库抖 5 秒，编排器就会杀光所有实例，小故障被放大成集体冷启动（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 健康检查：两个端点，问的是两个问题</h2>
+  <p>/healthz（活着吗）和 /readyz（现在能接活吗）必须分开，因为它们的失败处理完全相反：前者失败 = 重启我，后者失败 = 先别给我派活，但别重启我。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># ⚠️ 未实跑：要真的起 uvicorn、并由平台按「先摘流量、再发 SIGTERM」的顺序动作才看得出效果</span>
+<span class="k">from</span><span> fastapi </span><span class="k">import</span><span> FastAPI</span>
+<span class="k">from</span><span> fastapi.responses </span><span class="k">import</span><span> JSONResponse</span>
+
+<span>app = FastAPI()</span>
+<span>STATE = {</span><span class="s2">"ready"</span><span>: </span><span class="k">True</span><span>}</span>
+
+
+<span class="nf">@app.get</span><span>(</span><span class="s2">"/healthz"</span><span>)           </span><span class="c1"># 「进程还活着吗」⚠️ 不查任何依赖</span>
+<span class="k">def</span><span class="nf"> healthz</span><span>():</span>
+<span class="k">    return</span><span> {</span><span class="s2">"ok"</span><span>: </span><span class="k">True</span><span>}</span>
+
+
+<span class="nf">@app.get</span><span>(</span><span class="s2">"/readyz"</span><span>)            </span><span class="c1"># 「现在能接活吗」</span>
+<span class="k">def</span><span class="nf"> readyz</span><span>():</span>
+<span class="k">    if</span><span class="k"> not</span><span> STATE[</span><span class="s2">"ready"</span><span>]:</span>
+<span class="k">        return</span><span> JSONResponse({</span><span class="s2">"ready"</span><span>: </span><span class="k">False</span><span>}, status_code=</span><span class="mi">503</span><span>)</span>
+<span class="c1">    # 真实版在这里 ping 一下数据库；⚠️ 但绝不要在这里调模型 API</span>
+<span class="k">    return</span><span> {</span><span class="s2">"ready"</span><span>: </span><span class="k">True</span><span>}</span>
+
+
+<span class="nf">@app.post</span><span>(</span><span class="s2">"/internal/drain"</span><span>)   </span><span class="c1"># ⭐ 关机前先被平台/preStop 钩子打一下，让流量先撤走</span>
+<span class="k">def</span><span class="nf"> drain</span><span>():</span>
+<span>    STATE[</span><span class="s2">"ready"</span><span>] = </span><span class="k">False</span>
+<span class="k">    return</span><span> {</span><span class="s2">"draining"</span><span>: </span><span class="k">True</span><span>}</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把数据库检查写进 /healthz 会自我放大：数据库抖了 5 秒，编排器判定所有实例都不健康、全部杀掉重启；数据库恢复了，你的服务却因为集体冷启动多挂了几分钟 —— 一次小故障被健康检查放大成一次全站故障。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>绝不要在健康检查里调模型 API：每 10 秒探一次就是一天 8640 次（86400 ÷ 10），每个实例都这么干，而且供应商偶发抖动会直接把你判死。/internal/drain 也必须挡在外网之外（第 8 章的鉴权，或只监听内网），否则任何人都能把你的实例一台台摘下线。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 优雅关闭：正在流式的那个请求怎么办</h2>
+  <p>发版、扩缩容、平台迁移，本质上都是同一件事：给你的进程发一个 SIGTERM，等一会儿，然后强杀。正确顺序是四步：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>操作步骤</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 先摘流量（/readyz 变 503，负载均衡器停止派新请求）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 停止接受新连接</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 等已经在跑的请求做完 ← 长回答就在这一步</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 超过宽限期，强杀</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>顺序里最关键的是 ①在②之前。反过来做，等待期间还有新请求进来，那就永远等不完。而框架自己做不到这一点 —— 进程收到 SIGTERM 时，负载均衡器还不知道。所以摘流量这一步要么由平台负责（PaaS 通常先从路由表摘掉再发信号），要么用编排器的 preStop 钩子先打一下上面那个 /internal/drain。你要做的是让 /readyz 反映真实状态，并给这个动作留几秒。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>宽限期必须 ≥ 你最长的一次请求。常见默认值在 30 秒量级（查你那层的配置），而一次长回答跑两分钟很正常 —— 不改的话，每次发版都会切断一批正在流式的用户，而且发版越频繁越明显。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>正在流式的请求，三种处置：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">做法</th><th scope="col">怎么做</th><th scope="col">代价</th></tr></thead>
+  <tbody><tr><th scope="row">等它做完</th><td>把宽限期调到大于最长生成时间，配合先摘流量</td><td>发版慢几分钟。默认选它</td></tr><tr><th scope="row">在流里通知</th><td>关机时往 SSE 里发一帧 {&quot;type&quot;:&quot;shutdown&quot;}，前端提示或自动重发</td><td>前端要写这段逻辑（第 10 章的分帧就是为这类事留的）</td></tr><tr><th scope="row">转异步</th><td>长活本来就该走第 11 章的队列</td><td>连接断了任务还在，但产品形态变了</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>别指望「断了就重来」是免费的：那次生成已经花掉的 token 不会退，用户还看到了半截回答。这也是为什么第 11 章说「可能超过 30 秒的活别放在请求里」—— 请求活不过一次发版。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 换个栈怎么对应</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">概念</th><th scope="col">Python / FastAPI</th><th scope="col">Node（Express / Hono）</th><th scope="col">Go</th></tr></thead>
+  <tbody><tr><th scope="row">先拷的「依赖清单」</th><td>requirements.txt</td><td>package.json + lock 文件</td><td>go.mod + go.sum</td></tr><tr><th scope="row">装依赖</th><td>pip install -r</td><td>npm ci</td><td>go mod download</td></tr><tr><th scope="row">多阶段的收益</th><td>中（去掉编译器和缓存）</td><td>中（去掉 devDependencies）</td><td>最大：产物是单个二进制，运行阶段可以用几乎空的基础镜像</td></tr><tr><th scope="row">日志不缓冲</th><td>PYTHONUNBUFFERED=1</td><td>默认就不缓冲</td><td>默认就不缓冲</td></tr><tr><th scope="row">优雅关闭</th><td>uvicorn 处理 SIGTERM，lifespan 里收尾</td><td>server.close() + 自己监听 SIGTERM</td><td>http.Server.Shutdown(ctx)</td></tr><tr><th scope="row">健康检查 / 代理配置</th><td>三边完全一样</td><td>同</td><td>同</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>这张表想说的：</strong>层缓存的排序法则、多阶段、.dockerignore、两个健康检查端点、关机四步 —— 一条都不属于 Python。会过期的是基础镜像的版本号和包管理器的名字。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 检查一次失败与恢复</h2>
+  <p>本地故障验收 保留 429/503/超时/取消夹具、真实 SQLite 子进程与审批/丢响应对账记录。记录 request、operation、run 的关联和错误类型，避免把原始异常中的隐私直接写入日志。容器、云 CI、真实远端故障与容量仍未运行；本地契约通过不能扩成生产结论。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>健康检查两个端点，失败处理正好相反：一个失败意味着「重启我」（所以它不能查任何依赖），另一个失败意味着「别派活但别重启」。把数据库检查写进前者，数据库抖几秒就会让编排器杀光所有实例——小故障放大成全站故障。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>优雅关闭四步里 「先摘流量」必须在最前，否则永远等不完；宽限期必须不小于最长请求——不改就是每次发版切断一批流式用户，而且已经花掉的 token 不会退。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AI基础设施 20 · 推理服务化｜为什么：如果你部署的不是应用而是模型本身，容器里的东西完全不同（引擎、显存、批处理），去那边</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>15 可观测性。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. /healthz 和 /readyz 的失败处理有什么相反之处？把数据库检查写进 /healthz 会引发什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 优雅关闭的四步顺序是什么？宽限期该怎么定？正在流式的请求有哪三种处置？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. /healthz 失败 = 重启我；/readyz 失败 = 别派活但别重启我。把数据库检查写进 /healthz，数据库抖 5 秒会让编排器杀掉全部实例，小故障放大成全站故障。另外绝不在健康检查里调模型 API —— 每 10 秒一次就是一天 8640 次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ① 先摘流量 → ② 停止接新连接 → ③ 等已有请求做完 → ④ 超宽限期强杀。「先摘流量」在最前，否则永远等不完；框架做不到，因为进程收到 SIGTERM 时负载均衡器还不知道。宽限期 ≥ 最长的一次请求（默认常在 30 秒量级）。三种处置：等它做完（默认）、在流里发一帧 shutdown、转成第 11 章的异步任务；已花的 token 不退。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="14-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">14-2</span>
+          <span class="chapter-card-title">compose、部署形态与反向代理：三个坑都在「本地正常」</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="14-选读.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">14-选读</span>
+          <span class="chapter-card-title">生产 Redis 怎样恢复，从部署地址走一遍请求链</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

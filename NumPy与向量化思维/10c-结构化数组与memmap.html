@@ -1,0 +1,841 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10c · 结构化数组与 memmap · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="10c-结构化数组与memmap.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10c · 结构化数组与 memmap</span>
+  <span class="prevnext"><a href="10b-einsum与数值线性代数.html" aria-label="上一页">←</a>
+  <a href="11-从NumPy到PyTorch.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 10c</p>
+  <h1 id="page-title">10c · 结构化数组与 memmap</h1>
+  <p class="question">数据放在文件里，NumPy 如何定位某一条记录或某个字段？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>结构化 dtype 定义记录的字节布局；<code>memmap</code> 用布局解释文件中的一段字节，访问和写回仍受 I/O 与模式约束。</p>
+  <p class="dek">知识地图 · 先读 dtype 的字段和字节位置，再用形状与偏移定位文件，最后选写回方式。</p>
+  <p class="outcome"><strong>读完会做什么：</strong>算出字段的字节位置，并区分只读、写回和写时复制。</p>
+  <p class="prereq"><strong>先修：</strong><a href="05-内存布局与stride.html">内存布局与 stride</a>、<a href="08-整数dtype的真相.html">整数 dtype</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#layout">1. 同一个字段，在相邻记录中隔多远？</a><a href="#mapping">2. 文件没有一次全读进来，算出的偏移怎么用？</a><a href="#choose">速查：选好文件打开方式</a><a href="#code">代码核对</a><a href="#checkpoint">✅ 检查点</a><a href="#next">回顾与衔接</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="layout">1. 同一个字段，在相邻记录中隔多远？</h2>
+  <p>对没有间隔的一维记录数组，每前进一条记录就跳过整条记录的字节数，不是该字段自己的字节数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>结构化数组（structured array）仍有一个 <code>dtype</code>，但这个类型描述的是整条记录。字段（field）是记录中有名称、自己的 dtype 与字节偏移的一段数据。如 <code>id</code> 是小端 4 字节整数 <code>&lt;i4</code>，<code>score</code> 是小端 4 字节浮点数 <code>&lt;f4</code>；小端指多字节值的低位字节先存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>这个示例不启用对齐填充：</strong><code>id</code> 占字节 <code>0–3</code>，<code>score</code> 占字节 <code>4–7</code>，记录项大小是 <code>8</code> 字节。其他 dtype 的字段偏移和记录大小以 <code>dtype.fields</code>、<code>dtype.itemsize</code> 为准，不能假设总是字段字节数直接相加。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>b</mi><mo>=</mo><msub><mi>b</mi><mn>0</mn></msub><mo>+</mo><mi>i</mi><mtext> </mtext><mi>s</mi><mo>+</mo><mi>f</mi></mrow><annotation encoding="application/x-tex">b=b_0+i\,s+f</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6944em;"></span><span class="mord mathnormal">b</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8444em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal">b</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">0</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7429em;vertical-align:-0.0833em;"></span><span class="mord mathnormal">i</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">s</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.8889em;vertical-align:-0.1944em;"></span><span class="mord mathnormal" style="margin-right:0.10764em;">f</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>参数：</strong><code>b₀</code> 是数据起点；<code>b</code> 是目标字段起点；<code>i</code> 是从 0 开始、低于记录数量的下标；<code>s</code> 是当前数组相邻记录首地址之差（字节）；<code>f</code> 是字段在记录内部的偏移（字节）。先走 <code>i</code> 个步长定位记录，再加字段偏移。本例连续记录的 <code>s=8</code>，切片后的步长不一定等于记录大小。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 250" role="img" aria-label="同一字段的字节，是交错还是连续？" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 242 Q330 246 7 242 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q138.72 -4 272 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">同一字段的字节，是交错还是连续？</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">结构化记录：每条 8 字节，两个字段各 4 字节</text>
+<path d="M33 92 Q52.5 89 72 92 Q77 91 76 97 L76 115 Q77 121 71 120 Q52.5 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="52.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">id</text>
+<path d="M86 92 Q105.5 89 125 92 Q130 91 129 97 L129 115 Q130 121 124 120 Q105.5 123 87 120 Q81 121 82 115 L82 97 Q81 91 86 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="105.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">score</text>
+<path d="M139 92 Q158.5 89 178 92 Q183 91 182 97 L182 115 Q183 121 177 120 Q158.5 123 140 120 Q134 121 135 115 L135 97 Q134 91 139 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="158.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">id</text>
+<path d="M192 92 Q211.5 89 231 92 Q236 91 235 97 L235 115 Q236 121 230 120 Q211.5 123 193 120 Q187 121 188 115 L188 97 Q187 91 192 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="211.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">score</text>
+<path d="M245 92 Q264.5 89 284 92 Q289 91 288 97 L288 115 Q289 121 283 120 Q264.5 123 246 120 Q240 121 241 115 L241 97 Q240 91 245 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="264.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">id</text>
+<path d="M298 92 Q317.5 89 337 92 Q342 91 341 97 L341 115 Q342 121 336 120 Q317.5 123 299 120 Q293 121 294 115 L294 97 Q293 91 298 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="317.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">score</text>
+<path d="M351 92 Q370.5 89 390 92 Q395 91 394 97 L394 115 Q395 121 389 120 Q370.5 123 352 120 Q346 121 347 115 L347 97 Q346 91 351 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="370.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">id</text>
+<path d="M404 92 Q423.5 89 443 92 Q448 91 447 97 L447 115 Q448 121 442 120 Q423.5 123 405 120 Q399 121 400 115 L400 97 Q399 91 404 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="423.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">score</text>
+<path d="M32 139 Q159.5 136 287 139 Q292 138 291 144 L291 214 Q292 220 286 219 Q159.5 222 33 219 Q27 220 28 214 L28 144 Q27 138 32 139 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">逐记录存放</text>
+<text x="38" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">score 在 4、12、20、28 B</text>
+<text x="38" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">查下一个 score 要跨 8 B</text>
+<path d="M313 139 Q440.5 136 568 139 Q573 138 572 144 L572 214 Q573 220 567 219 Q440.5 222 314 219 Q308 220 309 214 L309 144 Q308 138 313 139 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">按字段单独存放</text>
+<text x="319" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">score 在 0、4、8、12 B</text>
+<text x="319" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">查下一个 score 只跨 4 B</text>
+</g>
+</svg>
+<figcaption>结构数组中 <code>score</code> 每次跳过整条记录；单独的连续 <code>score</code> 数组则每次只跳过一个 <code>float32</code>。依据：<a href="https://numpy.org/doc/stable/user/basics.rec.html" target="_blank" rel="noopener">NumPy 结构化数组</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>从 <code>b₀=0</code> 开始：四条记录的 <code>score</code> 起点为 <code>0×8+4=4</code>、<code>1×8+4=12</code>、<code>2×8+4=20</code>、<code>3×8+4=28</code>。AoS（array of structures）按记录排放字段，SoA（structure of arrays）把每个字段放入独立数组；若单独的 <code>score</code> 列从 0 起，起点为 <code>0、4、8、12</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>逐记录互操作时按文件或接口规定选布局；只反复扫单列时可以考虑连续列。布局不同不保证哪一种总是更快；<code>records['score']</code> 本身是字段视图，不会变成独立连续列。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="layout">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="mapping">2. 文件没有一次全读进来，算出的偏移怎么用？</h2>
+  <p>内存映射（memory mapping）把文件中的字节范围映射成可访问的内存区域，通常由操作系统按访问加载页面；它不等于没有 I/O，也不限制后续运算分配新数组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><code>np.memmap</code> 用给定的 <code>dtype</code>、<code>shape</code>、文件起始 <code>offset</code>（字节）和必要的 <code>order</code> 解释原始文件，不会推断这些元数据。对 <code>.npy</code> 优先用 <code>np.load(path, mmap_mode='r')</code> 等接口，让 NumPy 解析头部。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原始文件依序保存 <code>&lt;i4</code> 的 <code>[5, 7, 11, 13]</code>，没有头部。用上节公式看单字段：<code>b₀=0</code>、<code>s=4</code>、<code>f=0</code>，<code>i=3</code> 时位置是 <code>0+3×4+0=12</code> 字节，读到 <code>13</code>。有头部时，<code>b₀</code> 就是数据在文件中的起点，不是 0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 278" role="img" aria-label="映射把数组下标连到文件字节" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 270 Q330 274 7 270 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q112.71 -4 221 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">映射把数组下标连到文件字节</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">原始 &lt;i4 数据：第 3 格距有效数据起点 12 B</text>
+<path d="M33 92 Q59 89 85 92 Q90 91 89 97 L89 115 Q90 121 84 120 Q59 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="59" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">5</text>
+<path d="M99 92 Q125 89 151 92 Q156 91 155 97 L155 115 Q156 121 150 120 Q125 123 100 120 Q94 121 95 115 L95 97 Q94 91 99 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="125" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">7</text>
+<path d="M165 92 Q191 89 217 92 Q222 91 221 97 L221 115 Q222 121 216 120 Q191 123 166 120 Q160 121 161 115 L161 97 Q160 91 165 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="191" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">11</text>
+<path d="M231 92 Q257 89 283 92 Q288 91 287 97 L287 115 Q288 121 282 120 Q257 123 232 120 Q226 121 227 115 L227 97 Q226 91 231 92 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="257" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">13</text>
+<path d="M32 139 Q112.667 136 193.333 139 Q198.333 138 197.333 144 L197.333 214 Q198.333 220 192.333 219 Q112.667 222 33 219 Q27 220 28 214 L28 144 Q27 138 32 139 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">r</text>
+<text x="38" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">只读映射</text>
+<path d="M219.333 139 Q300 136 380.667 139 Q385.667 138 384.667 144 L384.667 214 Q385.667 220 379.667 219 Q300 222 220.333 219 Q214.333 220 215.333 214 L215.333 144 Q214.333 138 219.333 139 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="225.333" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">r+</text>
+<text x="225.333" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">更新能写回文件</text>
+<path d="M406.667 139 Q487.333 136 568 139 Q573 138 572 144 L572 214 Q573 220 567 219 Q487.333 222 407.667 219 Q401.667 220 402.667 214 L402.667 144 Q401.667 138 406.667 139 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="412.667" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">c</text>
+<text x="412.667" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">写时复制</text>
+<text x="412.667" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">不写回原文件</text>
+<text x="27" y="248" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">映射按需访问，不保证零 I/O；需要区分缓存与实际读盘。</text>
+</g>
+</svg>
+<figcaption>先找数据区里的第 3 号下标，再沿模式分支看 <code>13→17</code> 是否落到文件。依据：<a href="https://numpy.org/doc/stable/reference/generated/numpy.memmap.html" target="_blank" rel="noopener">NumPy <code>memmap</code></a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong><code>mode='c'</code> 允许写内存视图但不修改磁盘文件；<code>flush()</code> 不会把这类私有修改变成文件更新。<code>r+</code> 模式可用 <code>flush()</code> 将变更写入文件，不把它当作事务或故障恢复承诺。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="mapping">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="choose">速查：选好文件打开方式</h2>
+  <p>按是否允许修改原文件先选模式，随后核对字节布局。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>已有文件的三种打开方式</caption>
+  <thead><tr><th scope="col">模式</th><th scope="col">内存视图可写</th><th scope="col">回写源文件</th></tr></thead>
+  <tbody><tr><th scope="row"><code>r</code></th><td>否</td><td>否</td></tr><tr><th scope="row"><code>c</code></th><td>是</td><td>否，写时复制</td></tr><tr><th scope="row"><code>r+</code></th><td>是</td><td>是，用 <code>flush()</code> 写回变更</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="choose">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="code">代码核对</h2>
+  <p>第一组检查记录大小和字段步长。第二组只在临时目录创建原始文件，先验证私有修改，再验证写回；释放映射引用后再清理临时目录。断言是预期，本轮未在 NumPy 环境执行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">from</span><span> pathlib </span><span class="k">import</span><span> Path</span>
+<span class="k">from</span><span> tempfile </span><span class="k">import</span><span> TemporaryDirectory</span>
+<span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>dtype = np.dtype([(</span><span class="s2">'id'</span><span>, </span><span class="s2">'&#x3C;i4'</span><span>), (</span><span class="s2">'score'</span><span>, </span><span class="s2">'&#x3C;f4'</span><span>)])</span>
+<span>rows = np.zeros(</span><span class="mi">4</span><span>, dtype=dtype)</span>
+<span class="k">assert</span><span> dtype.itemsize == </span><span class="mi">8</span><span class="k"> and</span><span> dtype.fields[</span><span class="s2">'score'</span><span>][</span><span class="mi">1</span><span>] == </span><span class="mi">4</span>
+<span class="k">assert</span><span> rows[</span><span class="s2">'score'</span><span>].strides == (</span><span class="mi">8</span><span>,)</span>
+
+<span class="k">with</span><span> TemporaryDirectory() </span><span class="k">as</span><span> folder:</span>
+<span>    path = Path(folder) / </span><span class="s2">'values.bin'</span>
+<span>    np.array([</span><span class="mi">5</span><span>, </span><span class="mi">7</span><span>, </span><span class="mi">11</span><span>, </span><span class="mi">13</span><span>], dtype=</span><span class="s2">'&#x3C;i4'</span><span>).tofile(path)</span>
+<span>    private = np.memmap(path, dtype=</span><span class="s2">'&#x3C;i4'</span><span>, mode=</span><span class="s2">'c'</span><span>, shape=(</span><span class="mi">4</span><span>,))</span>
+<span class="k">    assert</span><span> private[</span><span class="mi">3</span><span>] == </span><span class="mi">13</span>
+<span>    private[</span><span class="mi">3</span><span>] = </span><span class="mi">17</span>
+<span>    private.flush()</span>
+<span class="k">    assert</span><span> private[</span><span class="mi">3</span><span>] == </span><span class="mi">17</span>
+<span class="k">    del</span><span> private</span>
+<span>    before = np.fromfile(path, dtype=</span><span class="s2">'&#x3C;i4'</span><span>)</span>
+<span class="k">    assert</span><span> before[</span><span class="mi">3</span><span>] == </span><span class="mi">13</span>
+<span>    shared = np.memmap(path, dtype=</span><span class="s2">'&#x3C;i4'</span><span>, mode=</span><span class="s2">'r+'</span><span>, shape=(</span><span class="mi">4</span><span>,))</span>
+<span>    shared[</span><span class="mi">3</span><span>] = </span><span class="mi">17</span>
+<span>    shared.flush()</span>
+<span class="k">    del</span><span> shared</span>
+<span class="k">    assert</span><span> np.fromfile(path, dtype=</span><span class="s2">'&#x3C;i4'</span><span>)[</span><span class="mi">3</span><span>] == </span><span class="mi">17</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="code">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="checkpoint">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">计算</span>1. 连续记录每条 <code>12</code> 字节，字段偏移 <code>8</code>，数据区从文件第 <code>16</code> 字节开始。下标 <code>2</code> 的字段从哪里读？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>数据起点 <code>16</code>，跨过 <code>2×12=24</code> 字节到记录开头 <code>40</code>，加字段偏移 <code>8</code>，结果为文件字节 <code>48</code>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">解释</span>2. 只想在程序里临时改掉首项，不改源文件，选 <code>r</code>、<code>c</code> 还是 <code>r+</code>？为什么？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>选 <code>c</code>；允许私有修改，又不回写文件。<code>r</code> 不允许修改，<code>r+</code> 会写回。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">复习</span>3. 字段视图与源记录共享内存，改该视图一定会改源数组吗？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>视图可写且修改的是共享的同一地址时，会改源数组；不可写时赋值报错。文件是否随之改变还要看模式。<a href="04-1.html">回看视图</a>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-4">
+  <p class="ml-q-stem" id="mlq-4"><span class="ml-q-tag">总结</span>4. 用一两句话区分结构化 dtype 和文件映射各解决的问题。</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>dtype 决定字节被解释成哪些字段与值；memmap 决定怎样访问文件字节以及是否写回。要点是分清布局和访问方式。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="checkpoint">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="next">回顾与衔接</h2>
+  <p>先从 dtype 与步长算出读哪一段，再由映射模式决定修改去哪里。下一页 <a href="11-从NumPy到PyTorch.html">11 · 从 NumPy 到 PyTorch</a> 接着问：跨库时，另一端能否沿用这份布局和存储？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="next">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10b-einsum与数值线性代数.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10b</span>
+          <span class="chapter-card-title">einsum 与数值线性代数</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="11-从NumPy到PyTorch.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11</span>
+          <span class="chapter-card-title">从 NumPy 到 PyTorch：四个语义陷阱</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+
+
+<script src="../assets/analytics.js"></script>
+</body></html>

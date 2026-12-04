@@ -1,0 +1,1468 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12-1 · 离线指标先回答什么问题？AUC、概率校准与 GAUC · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="12-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">12-1 · 离线指标先回答什么问题？AUC、概率校准与 GAUC</span>
+  <span class="prevnext"><a href="12-评估与AB实验.html" aria-label="上一页">←</a>
+  <a href="12-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 12-1</p>
+  <h1 id="page-title">12-1 · 离线指标先回答什么问题？AUC、概率校准与 GAUC</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>离线评估问的是「在这份历史数据上预测得怎样」。AUC 看正样本能不能排在负样本前面，但排序没变不代表概率数值准确；全局 AUC 会拿不同用户、不同请求的样本对比较，GAUC 只在每个有效组内计算，再按指定权重平均。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出三类离线指标分别回答什么问题；说出 AUC 和 GAUC 比较的样本对有什么不同、按用户和按请求分组有什么区别；用独立入口 1 算出 GAUC 和被跳过的组。</p>
+  <p class="prereq"><strong>先修：</strong>前面的召回与排序章节（排序模型输出分数）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 三类指标，分别看什么？</a><a href="#s2">2. AUC：正样本能否排在负样本前面？</a><a href="#s3">3. 排序没变，不代表概率数值正确</a><a href="#s4">4. GAUC：把比较范围放回一个组里</a><a href="#s5">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  <script type="application/json" id="formula-help-data">[{"parts":[{"title":"G：本次能计算AUC的组","meaning":"同时包含正例和负例的组，才进入这里的有效组集合。","role":"分子与分母使用同一个G，只汇总这些组的AUC和权重。","example":"5条记录的代码例中，G包含u1、u2；u3只有正例，被跳过。","html":"\u003cspan class=\"katex-display\">\u003cspan class=\"katex\">\u003cspan class=\"katex-mathml\">\u003cmath xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">\u003csemantics>\u003cmrow>\u003cmi mathvariant=\"script\">G\u003c/mi>\u003c/mrow>\u003cannotation encoding=\"application/x-tex\">\\mathcal{G}\u003c/annotation>\u003c/semantics>\u003c/math>\u003c/span>\u003cspan class=\"katex-html\" aria-hidden=\"true\">\u003cspan class=\"base\">\u003cspan class=\"strut\" style=\"height:0.7805em;vertical-align:-0.0972em;\">\u003c/span>\u003cspan class=\"mord mathcal\" style=\"margin-right:0.0593em;\">G\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>"},{"title":"wᵤ：有效组的记录数权重","meaning":"本例让一个有效组的权重等于该组记录数。","role":"分子中放大该组AUC的贡献；分母将加权总量归一化为平均数。","example":"u1、u2各有2条记录，权重都是2；GAUC=(2×1+2×0)/(2+2)=0.5。","html":"\u003cspan class=\"katex-display\">\u003cspan class=\"katex\">\u003cspan class=\"katex-mathml\">\u003cmath xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">\u003csemantics>\u003cmrow>\u003cmsub>\u003cmi>w\u003c/mi>\u003cmi>u\u003c/mi>\u003c/msub>\u003c/mrow>\u003cannotation encoding=\"application/x-tex\">w_u\u003c/annotation>\u003c/semantics>\u003c/math>\u003c/span>\u003cspan class=\"katex-html\" aria-hidden=\"true\">\u003cspan class=\"base\">\u003cspan class=\"strut\" style=\"height:0.5806em;vertical-align:-0.15em;\">\u003c/span>\u003cspan class=\"mord\">\u003cspan class=\"mord mathnormal\" style=\"margin-right:0.02691em;\">w\u003c/span>\u003cspan class=\"msupsub\">\u003cspan class=\"vlist-t vlist-t2\">\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.1514em;\">\u003cspan style=\"top:-2.55em;margin-left:-0.0269em;margin-right:0.05em;\">\u003cspan class=\"pstrut\" style=\"height:2.7em;\">\u003c/span>\u003cspan class=\"sizing reset-size6 size3 mtight\">\u003cspan class=\"mord mathnormal mtight\">u\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"vlist-s\">​\u003c/span>\u003c/span>\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.15em;\">\u003cspan>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>"},{"title":"AUCᵤ：只在这一组内比较正负例","meaning":"在组u内部，正例分数高于负例记1，低于记0，同分记0.5，再对正负对平均。","role":"它是GAUC要加权汇总的组内表现，不包含跨用户或跨组的样本对。","example":"代码中u1正例0.9高于负例0.1，AUC为1；u2相反，AUC为0。","html":"\u003cspan class=\"katex-display\">\u003cspan class=\"katex\">\u003cspan class=\"katex-mathml\">\u003cmath xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">\u003csemantics>\u003cmrow>\u003cmsub>\u003cmrow>\u003cmi mathvariant=\"normal\">A\u003c/mi>\u003cmi mathvariant=\"normal\">U\u003c/mi>\u003cmi mathvariant=\"normal\">C\u003c/mi>\u003c/mrow>\u003cmi>u\u003c/mi>\u003c/msub>\u003c/mrow>\u003cannotation encoding=\"application/x-tex\">\\mathrm{AUC}_u\u003c/annotation>\u003c/semantics>\u003c/math>\u003c/span>\u003cspan class=\"katex-html\" aria-hidden=\"true\">\u003cspan class=\"base\">\u003cspan class=\"strut\" style=\"height:0.8333em;vertical-align:-0.15em;\">\u003c/span>\u003cspan class=\"mord\">\u003cspan class=\"mord\">\u003cspan class=\"mord mathrm\">AUC\u003c/span>\u003c/span>\u003cspan class=\"msupsub\">\u003cspan class=\"vlist-t vlist-t2\">\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.1514em;\">\u003cspan style=\"top:-2.55em;margin-right:0.05em;\">\u003cspan class=\"pstrut\" style=\"height:2.7em;\">\u003c/span>\u003cspan class=\"sizing reset-size6 size3 mtight\">\u003cspan class=\"mord mathnormal mtight\">u\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"vlist-s\">​\u003c/span>\u003c/span>\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.15em;\">\u003cspan>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>"}]}]</script>
+  
+<p><strong>最容易卡在哪：</strong>拿 AUC 判断概率准不准。分数整体放大或平移时排序不变，AUC 也不变，概率却已经不准了（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 三类指标，分别看什么？</h2>
+  <p>离线评估问“在这份历史数据上预测得怎样”，随机实验问“换成新策略后，结果是否因它而改变”。两者互相补充，不能用一个离线分数自动决定上线，也不能跳过数据质量检查就解释实验结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>想直接动手，可以跳到 GAUC、NDCG、稳定分桶、双比例检验或样本量规划。五段互不依赖；这里的数值是明确输入下的教学计算，不是某个线上产品的实验成绩。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>数值预测：</strong>RMSE、MAE</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>衡量预测值与真实数值差多远，例如评分或时长。它们不限于显式评分；能否使用，要看标签是不是有意义的数值目标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>二元结果与预测分数：</strong>AUC、GAUC、LogLoss</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>点击/未点击是一个例子。AUC、GAUC看正负样本的相对顺序；LogLoss评价给真实结果分配的概率。这里不是三个可以互换的“准确率”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>候选列表：</strong>Recall@K、Precision@K、NDCG@K、MRR、HitRate@K</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>K表示只检查列表前 K 项。它们分别关注是否找全、展示位是否命中、重要内容是否靠前；应对应召回、排序或端到端任务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先写清标签、候选集合、时间范围与汇总方式，再比较数字。不同数据和协议下的两个 AUC 或 NDCG，不能只凭大小判模型输赢。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. AUC：正样本能否排在负样本前面？</h2>
+  <p>随机取一个正例和一个负例，比较模型分数：正例更高记 1，更低记 0，同分记 0.5；对全部正负样本对取平均，就是这里使用的二元 AUC。两类都要存在，才能进行这个比较。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AUC=0.5 是没有整体区分能力的参照，但单次得到 0.5 并不能证明模型是随机程序。0.7、0.8、0.85 都不是通用的好坏分界；结果取决于数据难度、标签与评估协议。异常高分值得查泄漏，但高分本身不是泄漏证据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>0.001 的提升 = 0.1 个百分点 = 1 个千分点。它是否值得投入，要看同协议下的不确定性、业务价值与线上证据，不能把这个幅度当成必然有意义的门槛。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>二元 AUC 接受预测分数，不要求输入已是校准概率。scikit-learn 的接口说明也区分了概率估计和未阈值化的决策分数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 排序没变，不代表概率数值正确</h2>
+  <p>对所有分数施加严格递增的变换，例如乘以正数或统一加常数，大小和原有并列关系不变，AUC也不变。递减变换会反转顺序；非严格递增变换可能制造新并列，不能一概说 AUC 不变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>校准关心概率与实际频率是否相符。例如一批人都被预测为 10% 转化率，就检查这批人实际是否约有 10% 转化。把这些预测全部改成 20%，排序可能不变，但概率含义已改变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>当分数参与出价、收入估计、阈值或多目标融合时，概率尺度尤其重要。即使主要任务是排序，也不能不看它如何被后续系统使用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>LogLoss会惩罚给真实结果过低概率的预测，但它不是纯粹的校准误差。可靠性图把预测概率分组后与实际频率对照，能补充这一视角。参见官方校准说明；不要用单个概率损失替代全部诊断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>继续了解：</strong>15b · 广告：从推荐到竞价讨论 pCTR 如何影响出价；《模型上线之后》02介绍 ECE、校准表以及 Platt / isotonic 方法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. GAUC：把比较范围放回一个组里</h2>
+  <p>全局 AUC 可能被跨用户比较撑高，掩盖各用户内部排序失败。看下面完整的 20 条人为数据：每行代表具有相同标签和分数的若干条记录。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>20 条记录：A、B 各自的正例都比负例分数低</caption>
+  <thead><tr><th scope="col">用户</th><th scope="col">标签</th><th scope="col">条数</th><th scope="col">预测分数</th></tr></thead>
+  <tbody><tr><th scope="row">A</th><td>正例 1</td><td>9</td><td>0.8</td></tr><tr><th scope="row">A</th><td>负例 0</td><td>1</td><td>0.9</td></tr><tr><th scope="row">B</th><td>正例 1</td><td>1</td><td>0.1</td></tr><tr><th scope="row">B</th><td>负例 0</td><td>9</td><td>0.2</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>共 10 个正例、10 个负例，形成 100 对比较。A 的 9 个正例都高于 B 的 9 个负例，贡献 81 对；其余对全错，因此全局 AUC=0.81，两个用户内的 AUC 却都是 0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>GAUC先在各组内算 AUC，再按指定权重平均。下面让 u 表示组ID，G只包含同时有正例和负例的有效组；本例权重 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>w</mi><mi>u</mi></msub></mrow><annotation encoding="application/x-tex">w_u</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0269em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">u</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span> 是该组记录数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>还可用 PCOC 检查整体校准：</strong>同一批样本的平均预测点击率除以实际点击率。预测均值 6%、实际 5% 时比值为 1.2，即整体高估 20%；实际点击率为 0 时比值未定义，接近 1 也不代表各分组都校准。<a href="15b-广告-从推荐到竞价.html#auc-03-8">参见校准与扣费</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mrow><mi mathvariant="normal">G</mi><mi mathvariant="normal">A</mi><mi mathvariant="normal">U</mi><mi mathvariant="normal">C</mi></mrow><mo>=</mo><mfrac><mrow><munder><mo>∑</mo><mrow><mi>u</mi><mo>∈</mo><mi mathvariant="script">G</mi></mrow></munder><msub><mi>w</mi><mi>u</mi></msub><mtext> </mtext><msub><mrow><mi mathvariant="normal">A</mi><mi mathvariant="normal">U</mi><mi mathvariant="normal">C</mi></mrow><mi>u</mi></msub></mrow><mrow><munder><mo>∑</mo><mrow><mi>u</mi><mo>∈</mo><mi mathvariant="script">G</mi></mrow></munder><msub><mi>w</mi><mi>u</mi></msub></mrow></mfrac><mi mathvariant="normal">.</mi></mrow><annotation encoding="application/x-tex">\mathrm{GAUC}=\frac{\sum_{u\in\htmlData{fh=0-0}{\mathcal{G}}}\htmlData{fh=0-1}{w_u}\,\htmlData{fh=0-2}{\mathrm{AUC}_u}}{\sum_{u\in\htmlData{fh=0-0}{\mathcal{G}}}\htmlData{fh=0-1}{w_u}}.</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord"><span class="mord mathrm">GAUC</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.5615em;vertical-align:-1.0538em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.5078em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mop"><span class="mop op-symbol small-op" style="position:relative;top:0em;">∑</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1786em;"><span style="top:-2.4003em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">u</span><span class="mrel mtight">∈</span><span class="enclosing mtight" data-fh="0-0"><span class="mord mathcal mtight" style="margin-right:0.0593em;">G</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.3678em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="enclosing" data-fh="0-1"><span class="mord"><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0269em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">u</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.7578em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mop"><span class="mop op-symbol small-op" style="position:relative;top:0em;">∑</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1786em;"><span style="top:-2.4003em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">u</span><span class="mrel mtight">∈</span><span class="enclosing mtight" data-fh="0-0"><span class="mord mathcal mtight" style="margin-right:0.0593em;">G</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.3678em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="enclosing" data-fh="0-1"><span class="mord"><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-left:-0.0269em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">u</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="enclosing" data-fh="0-2"><span class="mord"><span class="mord"><span class="mord mathrm">AUC</span></span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.1514em;"><span style="top:-2.55em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">u</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:1.0538em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mord">.</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>分子把“该组 AUC × 该组权重”加起来，分母只加这些有效组的权重。如果 G 为空，分母为 0，GAUC未定义；这和“有效组恰好全部排反，GAUC=0”不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>分组也属于协议：</strong>按用户跨一段时间汇总，仍可能比较该用户不同请求中的物品；按请求分组更贴近单次候选排序，但可能有更多只有一种标签的组。选择与当前问题对应的分组，并披露权重、跳过组数与记录比例。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="gauc-code">独立入口 1：返回 GAUC，也返回哪些组被跳过</h3>
+  <p>这一段需要 NumPy 与 scikit-learn。输入是等长的一维组ID、0/1标签和有限实数分数；输出包含指标及有效/跳过数量。它另用5 条记录演示：u1排对、u2排反、u3只有正例，不是上面20条反例的同一组输入。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>先检查每一行是否对得上：</strong>组ID、0/1标签与有限预测分数必须一一对应；不能把单个用户ID字符串当成整列。（代码第 9–22 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>把同一组的行放在一起：</strong>保存每个用户或请求对应的行号，分组协议不是函数自动选择的。（代码第 24–33 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>只给可算的组计算AUC：</strong>没有同时出现正负例的组被跳过；其余组的AUC乘以该组记录数。（代码第 37–44 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>区分很差和没法算：</strong>返回加权GAUC，也返回参与及跳过数量；无有效组时数值是None。（代码第 46–55 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>运行后先看这两个差别：</strong>第一例为0.5且跳过1条记录；第二例所有记录都被跳过，不把它解释成排序全错。（代码第 58–61 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> json</span>
+<span class="k">from</span><span> numbers </span><span class="k">import</span><span> Integral</span>
+<span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+<span class="k">from</span><span> sklearn.metrics </span><span class="k">import</span><span> roc_auc_score</span>
+
+
+<span class="k">def</span><span class="nf"> gauc</span><span>(group_ids, y_true, y_score):</span>
+<span class="s2">    """二元标签；按可算组的记录数加权。组可以是用户或请求，须事先固定。"""</span>
+<span class="k">    if</span><span class="nb"> isinstance</span><span>(group_ids, (</span><span class="nb">str</span><span>, </span><span class="nb">bytes</span><span>)):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"请传组ID列表，而不是单个字符串"</span><span>)</span>
+<span>    ids = </span><span class="nb">list</span><span>(group_ids)</span>
+<span>    y = np.asarray(y_true)</span>
+<span>    scores = np.asarray(y_score)</span>
+<span class="k">    if</span><span> y.ndim != </span><span class="mi">1</span><span class="k"> or</span><span> scores.ndim != </span><span class="mi">1</span><span class="k"> or</span><span class="nb"> len</span><span>(ids) != </span><span class="nb">len</span><span>(y) </span><span class="k">or</span><span class="nb"> len</span><span>(y) != </span><span class="nb">len</span><span>(scores):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"组ID、标签、分数必须是一维且等长"</span><span>)</span>
+<span class="k">    if</span><span> y.dtype.kind </span><span class="k">not</span><span class="k"> in</span><span class="s2"> "biuf"</span><span class="k"> or</span><span> scores.dtype.kind </span><span class="k">not</span><span class="k"> in</span><span class="s2"> "biuf"</span><span>:</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"标签和分数必须是实数数组，不能是文本或复数"</span><span>)</span>
+<span>    y, scores = y.astype(</span><span class="nb">float</span><span>), scores.astype(</span><span class="nb">float</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.isfinite(y).all() </span><span class="k">or</span><span class="k"> not</span><span> np.isin(y, [</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>]).all():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"标签只能是有限的0或1"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.isfinite(scores).all():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"预测分数必须有限；不要求是概率"</span><span>)</span>
+
+<span>    groups = {}</span>
+<span class="k">    for</span><span> i, group_id </span><span class="k">in</span><span class="nb"> enumerate</span><span>(ids):</span>
+<span class="c1">        # 不把数字1与字符串'1'合并，也不把NaN当成一个正常组。</span>
+<span class="k">        if</span><span class="nb"> isinstance</span><span>(group_id, </span><span class="nb">str</span><span>) </span><span class="k">and</span><span> group_id:</span>
+<span>            key = (</span><span class="s2">"str"</span><span>, group_id)</span>
+<span class="k">        elif</span><span class="nb"> isinstance</span><span>(group_id, Integral) </span><span class="k">and</span><span class="k"> not</span><span class="nb"> isinstance</span><span>(group_id, (</span><span class="nb">bool</span><span>, np.bool_)):</span>
+<span>            key = (</span><span class="s2">"int"</span><span>, </span><span class="nb">int</span><span>(group_id))</span>
+<span class="k">        else</span><span>:</span>
+<span class="k">            raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"组ID必须是非空字符串或整数，不能缺失"</span><span>)</span>
+<span>        groups.setdefault(key, []).append(i)</span>
+
+<span>    weighted_auc = </span><span class="mi">0.0</span>
+<span>    eligible_records = eligible_groups = </span><span class="mi">0</span>
+<span class="k">    for</span><span> indices </span><span class="k">in</span><span> groups.values():</span>
+<span>        labels = y[indices]</span>
+<span class="k">        if</span><span> np.unique(labels).size &#x3C; </span><span class="mi">2</span><span>:  </span><span class="c1"># 只有正例或只有负例，无法计算组内AUC。</span>
+<span class="k">            continue</span>
+<span>        weight = </span><span class="nb">len</span><span>(indices)</span>
+<span>        weighted_auc += weight * </span><span class="nb">float</span><span>(roc_auc_score(labels, scores[indices]))</span>
+<span>        eligible_records += weight</span>
+<span>        eligible_groups += </span><span class="mi">1</span>
+
+<span class="k">    return</span><span> {</span>
+<span class="s2">        "status"</span><span>: </span><span class="s2">"ok"</span><span class="k"> if</span><span> eligible_records </span><span class="k">else</span><span class="s2"> "no_eligible_groups"</span><span>,</span>
+<span class="s2">        "gauc"</span><span>: weighted_auc / eligible_records </span><span class="k">if</span><span> eligible_records </span><span class="k">else</span><span class="k"> None</span><span>,</span>
+<span class="s2">        "groups"</span><span>: </span><span class="nb">len</span><span>(groups),</span>
+<span class="s2">        "eligible_groups"</span><span>: eligible_groups,</span>
+<span class="s2">        "skipped_groups"</span><span>: </span><span class="nb">len</span><span>(groups) - eligible_groups,</span>
+<span class="s2">        "records"</span><span>: </span><span class="nb">len</span><span>(y),</span>
+<span class="s2">        "eligible_records"</span><span>: eligible_records,</span>
+<span class="s2">        "skipped_records"</span><span>: </span><span class="nb">len</span><span>(y) - eligible_records,</span>
+<span>    }</span>
+
+
+<span class="c1"># u1排序正确，u2排反；u3只有正例，要报告跳过，而不是给它AUC=0。</span>
+<span class="nb">print</span><span>(json.dumps(gauc([</span><span class="s2">"u1"</span><span>, </span><span class="s2">"u1"</span><span>, </span><span class="s2">"u2"</span><span>, </span><span class="s2">"u2"</span><span>, </span><span class="s2">"u3"</span><span>],</span>
+<span>                      [</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">1</span><span>], [</span><span class="mi">.1</span><span>, </span><span class="mi">.9</span><span>, </span><span class="mi">.9</span><span>, </span><span class="mi">.1</span><span>, </span><span class="mi">.8</span><span>]), allow_nan=</span><span class="k">False</span><span>))</span>
+<span class="nb">print</span><span>(json.dumps(gauc([</span><span class="s2">"u3"</span><span>, </span><span class="s2">"u3"</span><span>], [</span><span class="mi">1</span><span>, </span><span class="mi">1</span><span>], [</span><span class="mi">.2</span><span>, </span><span class="mi">.8</span><span>]), allow_nan=</span><span class="k">False</span><span>))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>实际运行：</strong>第一例GAUC=0.5；3组中2组参与，跳过1组、1/5条记录。第二例没有有效组，状态为no_eligible_groups，数值为null（Python中是None），不是0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>汇报一个 GAUC 时，把这些覆盖信息一起报出。只给“0.5”，读者看不出第三个用户是否被跳过；只给“0”，也分不清排序失败还是没有可计算的组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>AUC 比较全部正负样本对，GAUC 只在每个有效组内比较再按权重平均；排序指标不说明概率是否校准。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>12-2 讲 NDCG 怎样把位置和相关度等级算进去，以及各指标后面要带上的协议。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. AUC和GAUC比较的样本对有什么不同？按用户与按请求分组又有什么区别？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 全局AUC包含跨组正负对；GAUC只在各有效组内计算后按指定权重平均。按用户跨时间仍可能跨请求比较，按请求更贴近单次候选。应披露权重与跳过覆盖；没有有效组是未定义，不是0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="12-评估与AB实验.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12</span>
+          <span class="chapter-card-title">评估与 A/B 实验</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="12-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12-2</span>
+          <span class="chapter-card-title">NDCG 怎么算？各指标后面要带上协议</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

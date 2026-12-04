@@ -1,0 +1,2194 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-2 · log 域相加是通解；真实的溢出阈值；log1p / expm1 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="09-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-2 · log 域相加是通解；真实的溢出阈值；log1p / expm1</span>
+  <span class="prevnext"><a href="09-1.html" aria-label="上一页">←</a>
+  <a href="09-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 09-2</p>
+  <h1 id="page-title">09-2 · log 域相加是通解；真实的溢出阈值；log1p / expm1</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>log 域相加真正的价值在防下溢：2000 个小概率直接 np.prod，乘到第 99 个就变成 0.0，在 log 域相加才保得住。多大算大只有按 dtype 的答案：exp 的临界指数在 float64、float32、float16 下分别约是 709.78、88.72、11.09，用 np.log(np.finfo(dtype).max) 查；同一个 np.exp(90)，float64 下是有限的 1.22 × 10³⁹，float32 下就是 inf。另一类问题不是溢出，是有效位丢失：1 + 1e-16 在 float64 里就等于 1，所以 log(1 + 1e-16) 是 0；x = 1e-10 更危险，结果看着正常却悄悄丢了几位。log1p 和 expm1 就是为小量准备的。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出几千个小概率连乘为什么要改到 log 域；查出各浮点类型的 exp 临界指数；判断一次 exp 在给定 dtype 下会不会溢出；说出 log(1 + x) 在 x 很小时丢精度的原因，改用 log1p 和 expm1；写出 log(1 + exp(x)) 的稳定形式。</p>
+  <p class="prereq"><strong>先修：</strong>09-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 为什么「log 域相加」是通解，不只是一个技巧</a><a href="#s2">2. 800 这个数是从哪来的：真实的溢出阈值</a><a href="#s3">3. log1p / expm1：不是「全丢」，是悄悄丢了几位</a><a href="#s4">回顾与衔接</a><a href="#_3">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>只防明显归零的情况。x = 1e-10 时 log(1 + x) 看起来完全正常，却只剩几位有效数字（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 为什么「log 域相加」是通解，不只是一个技巧</h2>
+  <p>上面看到的是「防溢出」。它真正的价值是另一半：防下溢。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>rng = np.random.default_rng(</span><span class="mi">0</span><span>)</span>
+<span>p = rng.uniform(</span><span class="mi">1e-4</span><span>, </span><span class="mi">1e-3</span><span>, size=</span><span class="mi">2000</span><span>)      </span><span class="c1"># 2000 个小概率</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"直接连乘 np.prod(p)     ="</span><span>, np.prod(p))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"log 域相加 sum(log(p))  ="</span><span>, np.sum(np.log(p)))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"换回来 exp(那个和)      ="</span><span>, np.exp(np.sum(np.log(p))))</span>
+
+<span>c = np.cumprod(p)</span>
+<span>first_zero = </span><span class="nb">int</span><span>(np.argmax(c == </span><span class="mi">0.0</span><span>)) </span><span class="k">if</span><span> (c == </span><span class="mi">0.0</span><span>).any() </span><span class="k">else</span><span> -</span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"连乘到第"</span><span>, first_zero + </span><span class="mi">1</span><span>, </span><span class="s2">"个就变成 0 了"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"这时 log 域的值还是"</span><span>, np.cumsum(np.log(p))[first_zero])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>直接连乘 np.prod(p) = 0.0</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>log 域相加 sum(log(p)) = -15314.752401524813</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>换回来 exp(那个和) = 0.0</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>连乘到第 99 个就变成 0 了</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这时 log 域的值还是 -751.0149574628322</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只乘到第 99 个，答案就变成 0 了——而你要乘 2000 个。之后无论再乘什么，结果都是 0：你不是「精度差了点」，你是把整个量丢了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>log 域里，同一个量是 −15314.75，好端端地待在那儿。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这就是「通解」的意思：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">原始域</th><th scope="col">log 域</th></tr></thead>
+  <tbody><tr><th scope="row">连乘 p1 * p2 * ... * pn</th><td>连加 log p1 + log p2 + ... + log pn</td></tr><tr><th scope="row">相加 e^a + e^b</th><td>np.logaddexp(a, b)</td></tr><tr><th scope="row">归一化 pi / sum(pj)</th><td>log pi − logsumexp(log p)</td></tr><tr><th scope="row">比大小</th><td>直接比 log 值（log 单调递增，不用换回来）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>最后一行 exp(那个和) 还是 0.0，这不是 bug：真实答案 e^−15314 本来就远小于 float64 能表示的最小正数。结论是：能不换回原始域就别换。argmax、排序、比较、加权（配合 logsumexp）全都可以在 log 域里做完。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s1">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s2">2. 800 这个数是从哪来的：真实的溢出阈值</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span class="k">for</span><span> t </span><span class="k">in</span><span> (np.float64, np.float32, np.float16):</span>
+<span>    f = np.finfo(t)</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{np.dtype(t).name</span><span class="k">:&#x3C;8</span><span>}</span><span class="s2"> max=</span><span>{</span><span class="nb">float</span><span>(f.max)</span><span class="k">:&#x3C;24</span><span>}</span><span class="s2"> log(max)=</span><span>{np.log(</span><span class="nb">float</span><span>(f.max))</span><span class="k">:.2f</span><span>}</span><span class="s2">  "</span>
+<span class="k">          f</span><span class="s2">"eps=</span><span>{</span><span class="nb">float</span><span>(f.eps)</span><span class="k">:.3e</span><span>}</span><span class="s2">  tiny=</span><span>{</span><span class="nb">float</span><span>(f.tiny)</span><span class="k">:.3e</span><span>}</span><span class="s2">"</span><span>)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"exp(float32(88))  ="</span><span>, np.exp(np.float32(</span><span class="mi">88</span><span>)))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"exp(float32(89))  ="</span><span>, np.exp(np.float32(</span><span class="mi">89</span><span>)))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"exp(float64(709)) ="</span><span>, np.exp(np.float64(</span><span class="mi">709</span><span>)))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"exp(float64(710)) ="</span><span>, np.exp(np.float64(</span><span class="mi">710</span><span>)))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"exp(float16(11))  ="</span><span>, np.exp(np.float16(</span><span class="mi">11</span><span>)))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"exp(float16(12))  ="</span><span>, np.exp(np.float16(</span><span class="mi">12</span><span>)))</span>
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"下溢那一头  exp(-745.0) ="</span><span>, np.exp(-</span><span class="mi">745.0</span><span>))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"           exp(-746.0) ="</span><span>, np.exp(-</span><span class="mi">746.0</span><span>))</span>
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"np.exp(90) (float64)   ="</span><span>, np.exp(</span><span class="mi">90</span><span>))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"np.exp(np.float32(90)) ="</span><span>, np.exp(np.float32(</span><span class="mi">90</span><span>)))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  <caption>浮点范围与精度</caption>
+  <thead><tr><th scope="col">浮点类型</th><th scope="col">max</th><th scope="col">log(max)</th><th scope="col">eps</th><th scope="col">tiny</th></tr></thead>
+  <tbody><tr><th scope="row">float64</th><td>1.7976931348623157e+308</td><td>709.78</td><td>2.220e-16</td><td>2.225e-308</td></tr><tr><th scope="row">float32</th><td>3.4028234663852886e+38</td><td>88.72</td><td>1.192e-07</td><td>1.175e-38</td></tr><tr><th scope="row">float16</th><td>65504.0</td><td>11.09</td><td>9.766e-04</td><td>6.104e-05</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>越过边界时的实测输出</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>exp(float32(88)) = 1.6516363e+38</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>exp(float32(89)) = inf</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>exp(float64(709)) = 8.218407461554972e+307</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>exp(float64(710)) = inf</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>exp(float16(11)) = 5.987e+04</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>exp(float16(12)) = inf</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下溢那一头 exp(-745.0) = 5e-324</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>exp(-746.0) = 0.0</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>exp 的临界指数就是 log(该 dtype 的最大值)，一个 np.finfo 就查出来：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">dtype</th><th scope="col">max</th><th scope="col">临界指数 log(max)</th><th scope="col">实测最后一个不炸的整数</th></tr></thead>
+  <tbody><tr><th scope="row">float64</th><td>1.7976931348623157e+308</td><td>709.78</td><td>709</td></tr><tr><th scope="row">float32</th><td>3.4028234663852886e+38</td><td>88.72</td><td>88</td></tr><tr><th scope="row">float16</th><td>65504.0</td><td>11.09</td><td>11</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>这张表是本章最实用的一段，因为三个数差得极远：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="text"><pre><code><span>np.exp(90) (float64)   = 1.2204032943178408e+39</span>
+<span>np.exp(np.float32(90)) = inf</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一个 90，float64 下是个有限的正常数字，float32 下直接 inf。所以「多大算大」这个问题没有统一答案，只有 per-dtype 的答案——你在 float64 里调通的代码，切到 float32 训练时可能当场出 nan，而你什么都没改。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>float16 的 11.09 尤其值得记住：exp(12) 就炸了。半精度下 logits 稍微拉开一点就没法直接 exp——这也是为什么框架的 softmax / attention 内部会把 exp 那一步升到 float32 再算。该选哪个精度训练是 AI 基础设施 · 06 · 混合精度 的题；本章只负责告诉你每个精度的 exp 在哪一格炸。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下溢那一头：</strong>exp(-745.0) 给 5e-324（已经是次正规数，只剩 1 位有效数字），exp(-746.0) 直接是 0.0。这解释了第 1 节「连乘到第 99 个就归零」：那时累积的 log 值是 −751.01，已经越过 −745 那道线了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s2">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s3">3. log1p / expm1：不是「全丢」，是悄悄丢了几位</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 210" role="img" aria-label="问题出在 log 之前：1 + x 已被舍入" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 202 Q330 206 7 202 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q153.546 -4 301.07 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">问题出在 log 之前：1 + x 已被舍入</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">同一个 binary64 输入：x = 1e−16</text>
+<path d="M32 92 Q110.667 89 189.333 92 Q194.333 91 193.333 97 L193.333 120 Q194.333 126 188.333 125 Q110.667 128 33 125 Q27 126 28 120 L28 97 Q27 91 32 92 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="113" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">先算 1 + x</text>
+<path d="M197.333 109 Q206.333 107 213.333 109 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 92 Q300 89 378.667 92 Q383.667 91 382.667 97 L382.667 120 Q383.667 126 377.667 125 Q300 128 222.333 125 Q216.333 126 217.333 120 L217.333 97 Q216.333 91 221.333 92 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="113" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">舍入成 1</text>
+<path d="M386.667 109 Q395.667 107 402.667 109 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 92 Q489.333 89 568 92 Q573 91 572 97 L572 120 Q573 126 567 125 Q489.333 128 411.667 125 Q405.667 126 406.667 120 L406.667 97 Q405.667 91 410.667 92 Z" fill="var(--wb-pink,#fce7f3)" stroke="var(--wb-pink-ink,#8f2d56)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="113" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">log(1) = 0</text>
+<path d="M32 145 Q110.667 142 189.333 145 Q194.333 144 193.333 150 L193.333 173 Q194.333 179 188.333 178 Q110.667 181 33 178 Q27 179 28 173 L28 150 Q27 144 32 145 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="166" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">直接传入 x</text>
+<path d="M197.333 162 Q206.333 160 213.333 162 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 145 Q300 142 378.667 145 Q383.667 144 382.667 150 L382.667 173 Q383.667 179 377.667 178 Q300 181 222.333 178 Q216.333 179 217.333 173 L217.333 150 Q216.333 144 221.333 145 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="166" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">log1p(x)</text>
+<path d="M386.667 162 Q395.667 160 402.667 162 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 145 Q489.333 142 568 145 Q573 144 572 150 L572 173 Q573 179 567 178 Q489.333 181 411.667 178 Q405.667 179 406.667 173 L406.667 150 Q405.667 144 410.667 145 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="166" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">约 1e−16</text>
+</g>
+</svg>
+<figcaption>同用 <code>x=10⁻¹⁶</code>，对照两条路径中小量在哪里被舍掉。依据：<a href="https://numpy.org/doc/stable/reference/generated/numpy.log1p.html" target="_blank" rel="noopener">NumPy <code>log1p</code></a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span class="k">for</span><span> x </span><span class="k">in</span><span> (</span><span class="mi">1e-16</span><span>, </span><span class="mi">1e-10</span><span>, </span><span class="mi">1e-8</span><span>, </span><span class="mi">1e-5</span><span>):</span>
+<span>    naive, good = np.log(</span><span class="mi">1</span><span> + x), np.log1p(x)</span>
+<span>    rel = </span><span class="nb">abs</span><span>(naive - good) / good </span><span class="k">if</span><span> good != </span><span class="mi">0</span><span class="k"> else</span><span class="nb"> float</span><span>(</span><span class="s2">"inf"</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"x=</span><span>{x</span><span class="k">:&#x3C;8.0e</span><span>}</span><span class="s2"> log(1+x)=</span><span>{naive</span><span class="k">:&#x3C;24.17g</span><span>}</span><span class="s2"> log1p(x)=</span><span>{good</span><span class="k">:&#x3C;24.17g</span><span>}</span><span class="s2"> 相对误差=</span><span>{rel</span><span class="k">:.2e</span><span>}</span><span class="s2">"</span><span>)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="k">for</span><span> x </span><span class="k">in</span><span> (</span><span class="mi">1e-16</span><span>, </span><span class="mi">1e-10</span><span>, </span><span class="mi">1e-8</span><span>, </span><span class="mi">1e-5</span><span>):</span>
+<span>    naive, good = np.exp(x) - </span><span class="mi">1</span><span>, np.expm1(x)</span>
+<span>    rel = </span><span class="nb">abs</span><span>(naive - good) / good </span><span class="k">if</span><span> good != </span><span class="mi">0</span><span class="k"> else</span><span class="nb"> float</span><span>(</span><span class="s2">"inf"</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"x=</span><span>{x</span><span class="k">:&#x3C;8.0e</span><span>}</span><span class="s2"> exp(x)-1=</span><span>{naive</span><span class="k">:&#x3C;24.17g</span><span>}</span><span class="s2"> expm1(x)=</span><span>{good</span><span class="k">:&#x3C;24.17g</span><span>}</span><span class="s2"> 相对误差=</span><span>{rel</span><span class="k">:.2e</span><span>}</span><span class="s2">"</span><span>)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"float64 的 eps ="</span><span>, np.finfo(np.float64).eps)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"1 + 1e-16 == 1 吗:"</span><span>, </span><span class="mi">1</span><span> + </span><span class="mi">1e-16</span><span> == </span><span class="mi">1</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>小量的对数：逐行比较</caption>
+  <thead><tr><th scope="col">x</th><th scope="col">log(1+x)</th><th scope="col">log1p(x)</th><th scope="col">相对误差</th></tr></thead>
+  <tbody><tr><th scope="row">1e-16</th><td>0</td><td>9.9999999999999998e-17</td><td>1.00e+00</td></tr><tr><th scope="row">1e-10</th><td>1.000000082690371e-10</td><td>9.9999999995000007e-11</td><td>8.27e-08</td></tr><tr><th scope="row">1e-08</th><td>9.9999998892252911e-09</td><td>9.999999950000001e-09</td><td>6.08e-09</td></tr><tr><th scope="row">1e-05</th><td>9.9999500003988414e-06</td><td>9.9999500003333302e-06</td><td>6.55e-12</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>小量的指数：逐行比较</caption>
+  <thead><tr><th scope="col">x</th><th scope="col">exp(x)-1</th><th scope="col">expm1(x)</th><th scope="col">相对误差</th></tr></thead>
+  <tbody><tr><th scope="row">1e-16</th><td>0</td><td>9.9999999999999998e-17</td><td>1.00e+00</td></tr><tr><th scope="row">1e-10</th><td>1.000000082740371e-10</td><td>1.00000000005e-10</td><td>8.27e-08</td></tr><tr><th scope="row">1e-08</th><td>9.9999999392252903e-09</td><td>1.0000000049999999e-08</td><td>1.11e-08</td></tr><tr><th scope="row">1e-05</th><td>1.0000050000069649e-05</td><td>1.0000050000166668e-05</td><td>9.70e-12</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>float64 的 eps = 2.220446049250313e-16</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1 + 1e-16 == 1 吗: True</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在 <code>1</code> 上方相邻的 <code>float64</code> 值距 <code>1</code> 约 <code>2.22×10⁻¹⁶</code>；<code>10⁻¹⁶</code> 小于这段间隔的一半，因此 <code>1+x</code> 舍入到 <code>1</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>真正难查的不是 x=1e-16 那一行，是 x=1e-10 那一行：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">x</th><th scope="col">出了什么事</th><th scope="col">你会发现吗</th></tr></thead>
+  <tbody><tr><th scope="row">1e-16</th><td>结果是 0，相对误差 100%</td><td>会。0 太扎眼了</td></tr><tr><th scope="row">1e-10</th><td>结果是 1.000000082690371e-10，相对误差 8.3e-8</td><td>不会。它看起来完全正常，只是悄悄丢了 7 位有效数字</td></tr><tr><th scope="row">1e-5</th><td>相对误差 6.6e-12</td><td>无所谓</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一个「看起来对、其实只剩 8 位有效数字」的中间量，会一路往下游传，最后表现成「模型指标差了 0.3%，查不出原因」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据很简单：</strong>只要你在算 log(1 + 很小的东西) 或者 exp(很小的东西) - 1，就换成 log1p / expm1。不用先判断它多小，log1p(5.0) 和 log(6.0) 也是一样的答案，换过去没有代价。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>log1p 在站内出现过 11 次，全部是特征工程的长尾变换（把 amount 压平）。那个用途是对的，但它顺带还有本节这个数值用途，站里从没提过。两个用途没有冲突——np.log1p(df[&quot;amount&quot;]) 同时享受了两者。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s3">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p class="xm-labeled-paragraph"><strong>它真正的价值在防下溢那一半：</strong>几千个小概率连乘，np.prod 直接给 0.0——而且乘到第一百个左右就已经归零了；log 域里同一个量是个正常的负数。所以连乘换连加、归一化换成减 logsumexp，能不换回原始域就别换（比大小直接比 log 值）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>「多大算大」只有 per-dtype 的答案：同一个指数 90，float64 下是个有限的数，float32 下就是 inf。溢出阈值大致是 float64 约 709、float32 约 88、float16 约 11。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>log1p / expm1：</strong>1 + 1e-16 == 1 为真，所以 log(1+1e-16) 只能是 0——不是 log 的错，是加法先把它扔了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但真正危险的不是那个明显归零的，而是中间那一档：结果看起来完全正常，却悄悄丢了七位有效数字，然后一路传到下游。判据很简单：只要在算 log(1+很小) 或 exp(很小)-1，就换 log1p / expm1。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AI 基础设施 · 06 · 混合精度｜为什么：该选哪个精度训练、loss scaling 怎么配，是那一章的题（工程选型）。本章只给数值行为：每个 dtype 的 exp 在哪一格炸。float16 的 11.09 正是那边要 loss scaling 的原因之一</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数学原理 · 05c · SVD 与实践｜为什么：那里也讲「数值稳定」，但说的是线性代数意义（条件数、正规方程为什么把 κ 平方掉）。本章只讲浮点表示 + exp/log 一族。两边不重叠，撞上「数值不稳定」这个词时先分清是哪一种</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 · 16 · 特征工程基础｜为什么：那里用 np.log1p 做长尾变换。第 3 节说的是同一个函数的另一个用途（小量的有效数字），两个用途不冲突，一行代码同时享受</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-3 讲 BCE 为什么要写成 log 域，以及用 np.errstate 把静默的 inf 变成报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s4">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="_3">✅ 检查点</h2>
+  <p>1. 2000 个 1e-4 到 1e-3 之间的概率连乘，np.prod 给什么？乘到第几个就出问题了？log 域给的是多少？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. float64 / float32 / float16 的 exp 临界指数各是多少？这三个数怎么查出来的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. np.exp(90) 是 inf 吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. log(1 + 1e-16) 为什么是 0？这是 log 的问题吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. log(1+x) 在 x=1e-16 和 x=1e-10 两种情况下，哪一种更危险？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. log(1 + exp(x)) 的正确写法是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. np.prod 给 0.0。乘到第 99 个就变成 0 了（那时累积 log 值是 −751.01，已越过 −745 那道下溢线）。log 域给 −15314.752401524813，好端端地待着。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 709.78 / 88.72 / 11.09。用 np.log(np.finfo(dtype).max) 查——exp 的临界指数就是「该 dtype 最大值的对数」。实测最后一个不炸的整数分别是 709 / 88 / 11。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. float64 下不是：np.exp(90) = 1.2204032943178408e+39，一个有限的正常数字。但 np.exp(np.float32(90)) 是 inf。「多大算大」没有统一答案，只有 per-dtype 的答案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 因为 float64 的 eps 是 2.22e-16，1 + 1e-16 就等于 1（实测 True）。不是 log 的问题——那个 x 在做加法的那一瞬间就被扔掉了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. x=1e-10 更危险。1e-16 那种结果直接是 0，相对误差 100%，太扎眼一定会被发现；1e-10 给的是 1.000000082690371e-10，看起来完全正常，只是悄悄丢了 7 位有效数字（相对误差 8.3e-8），会一路传到下游变成「指标差 0.3% 查不出原因」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. np.logaddexp(0, x)。它就是 softplus 的标准写法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="_3">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-1</span>
+          <span class="chapter-card-title">logaddexp：这一族最小的形式</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-3</span>
+          <span class="chapter-card-title">BCE 为什么要写成 log 域；np.errstate：让它报错</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

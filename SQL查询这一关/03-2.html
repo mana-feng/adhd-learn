@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03-2 · GROUP BY 之后能放什么；WHERE 筛行，HAVING 筛组 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="03-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03-2 · GROUP BY 之后能放什么；WHERE 筛行，HAVING 筛组</span>
+  <span class="prevnext"><a href="03-1.html" aria-label="上一页">←</a>
+  <a href="03-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 03-2</p>
+  <h1 id="page-title">03-2 · GROUP BY 之后能放什么；WHERE 筛行，HAVING 筛组</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>GROUP BY 之后，SELECT 里每一列要么是分组键，要么被聚合函数包着；既不分组也不聚合的裸列，SQLite 会放行并返回组里随便一行的值，PostgreSQL 直接拒绝。WHERE 筛行，HAVING 筛组：同一句「只看大模型的花费」，写 WHERE model = 'big' 会让没有 big 调用的 chat 整组消失，写条件聚合 SUM(CASE WHEN …) 会让它留下、值是 0。HAVING 不带 GROUP BY 时整张表当一个组判一次。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>认出裸列，说出 SQLite、MySQL、PostgreSQL 各怎样处理；在 WHERE 和条件聚合之间选对写法，说出看板为什么会少一行；说出 HAVING 不带 GROUP BY 时判真判假各返回什么。</p>
+  <p class="prereq"><strong>先修：</strong>03-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. GROUP BY 之后，SELECT 里能放什么</a><a href="#s2">2. WHERE 筛行，HAVING 筛组，以及第三个选项</a><a href="#s3">3. HAVING 不带 GROUP BY</a><a href="#s4">回顾与衔接</a><a href="#_5">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>给报表加筛选时顺手写进 WHERE。没有匹配行的组会整组消失，看报表的人只会以为它这个月没人用（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. GROUP BY 之后，SELECT 里能放什么</h2>
+  <p>01 章那句「GROUP BY 是一道单向门」，门后最具体的后果就是你不能再随便写列名了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE calls(user_id TEXT, feature TEXT, model TEXT, cents REAL)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO calls VALUES(?,?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="s2">"u1"</span><span>, </span><span class="s2">"chat"</span><span>,      </span><span class="s2">"small"</span><span>,  </span><span class="mi">0.056</span><span>),</span>
+<span>    (</span><span class="s2">"u1"</span><span>, </span><span class="s2">"summary"</span><span>,   </span><span class="s2">"big"</span><span>,    </span><span class="mi">2.64</span><span>),</span>
+<span>    (</span><span class="s2">"u2"</span><span>, </span><span class="s2">"summary"</span><span>,   </span><span class="s2">"big"</span><span>,   </span><span class="mi">10.2</span><span>),</span>
+<span>    (</span><span class="s2">"u2"</span><span>, </span><span class="s2">"chat"</span><span>,      </span><span class="s2">"small"</span><span>,  </span><span class="mi">0.03</span><span>),</span>
+<span>    (</span><span class="s2">"u3"</span><span>, </span><span class="s2">"translate"</span><span>, </span><span class="s2">"big"</span><span>,    </span><span class="mi">0.40</span><span>),</span>
+<span>])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"① 分组键 + 聚合（合法，三个库都对）:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT feature, COUNT(*), ROUND(SUM(cents),3) FROM calls GROUP BY feature"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"② SELECT 里放了一个既不是分组键、也没被聚合的列 —— SQLite 照跑不误:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT feature, user_id, COUNT(*) FROM calls GROUP BY feature"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  ⚠️ user_id 是组里【随便挑的一行】的值，不是「这个 feature 的用户」"</span><span>)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"③ 想知道「这一组里有几个不同用户」，要问的是这个:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT feature, COUNT(DISTINCT user_id), COUNT(*) FROM calls GROUP BY feature"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"④ SQLite 的一个特例：MAX/MIN 会让同一行的裸列跟着走（其他库不保证）"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT feature, user_id, MAX(cents) FROM calls GROUP BY feature"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">① 分组键 + 聚合（合法，三个库都对）:
+   (&#39;chat&#39;, 2, 0.086)
+   (&#39;summary&#39;, 2, 12.84)
+   (&#39;translate&#39;, 1, 0.4)
+
+② SELECT 里放了一个既不是分组键、也没被聚合的列 —— SQLite 照跑不误:
+   (&#39;chat&#39;, &#39;u1&#39;, 2)
+   (&#39;summary&#39;, &#39;u1&#39;, 2)
+   (&#39;translate&#39;, &#39;u3&#39;, 1)
+  ⚠️ user_id 是组里【随便挑的一行】的值，不是「这个 feature 的用户」
+
+③ 想知道「这一组里有几个不同用户」，要问的是这个:
+   (&#39;chat&#39;, 2, 2)
+   (&#39;summary&#39;, 2, 2)
+   (&#39;translate&#39;, 1, 1)
+
+④ SQLite 的一个特例：MAX/MIN 会让同一行的裸列跟着走（其他库不保证）
+   (&#39;chat&#39;, &#39;u1&#39;, 0.056)
+   (&#39;summary&#39;, &#39;u2&#39;, 10.2)
+   (&#39;translate&#39;, &#39;u3&#39;, 0.4)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>判据（背下来）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>GROUP BY 之后，SELECT 里的每一列要么是分组键，要么被聚合函数包着。没有第三种。一列既不分组也不聚合，就叫裸列（bare column），它在问一个没有答案的问题：「这一组的 user_id 是什么？」——组里有两个用户，凭什么是 u1？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>('chat', 'u1', 2) 这一行的危险在于它长得完全正常。 chat 这一组明明有 u1 和 u2 两个人，SQLite 挑了 u1 给你，不报错、不提示、不加注释。 报表上就写着「chat 功能的用户：u1，调用 2 次」——一半的用户当场蒸发了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>三个库的态度完全不同，这是一个典型的「本地跑通 ≠ 上线能跑」：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">库</th><th scope="col">裸列会怎样</th></tr></thead>
+  <tbody><tr><th scope="row">SQLite</th><td>放行，返回组里随便一行的值（上面的 u1）</td></tr><tr><th scope="row">MySQL</th><td>看 ONLY_FULL_GROUP_BY 这个 SQL 模式：5.7 起默认开启会报错，关掉就变成 SQLite 那样放行 未实跑 —— sqlite 无此设置</td></tr><tr><th scope="row">PostgreSQL</th><td>❌ 直接拒绝（除非分组键已经是主键，那时其他列在逻辑上被唯一确定）未实跑 —— sqlite 行为不同</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第④条那个 SQLite 特例值得单独警惕：SELECT feature, user_id, MAX(cents) … GROUP BY feature 里的 user_id 会跟着 MAX 命中的那一行走（summary 组给出 u2，正是 10.2 那行的人）。这看起来太好用了 —— 「每组花得最多的那个人是谁」一句就写出来了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但这是 SQLite 的私货，别的库不保证，换库就静默变错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>「每组里最大/最新的那一整行」的可移植工具是窗口函数 ROW_NUMBER()，那是 07 章的正题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. WHERE 筛行，HAVING 筛组，以及第三个选项</h2>
+  <p>01 章从执行顺序讲了它们为什么不同（WHERE 在第②步、HAVING 在第④步）。这一节看它们筛出来的东西差在哪。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE calls(user_id TEXT, feature TEXT, model TEXT, cents REAL)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO calls VALUES(?,?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="s2">"u1"</span><span>, </span><span class="s2">"chat"</span><span>,      </span><span class="s2">"small"</span><span>,  </span><span class="mi">0.056</span><span>),</span>
+<span>    (</span><span class="s2">"u1"</span><span>, </span><span class="s2">"summary"</span><span>,   </span><span class="s2">"big"</span><span>,    </span><span class="mi">2.64</span><span>),</span>
+<span>    (</span><span class="s2">"u2"</span><span>, </span><span class="s2">"summary"</span><span>,   </span><span class="s2">"big"</span><span>,   </span><span class="mi">10.2</span><span>),</span>
+<span>    (</span><span class="s2">"u2"</span><span>, </span><span class="s2">"chat"</span><span>,      </span><span class="s2">"small"</span><span>,  </span><span class="mi">0.03</span><span>),</span>
+<span>    (</span><span class="s2">"u3"</span><span>, </span><span class="s2">"translate"</span><span>, </span><span class="s2">"big"</span><span>,    </span><span class="mi">0.40</span><span>),</span>
+<span>])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"① WHERE 筛【行】—— 先扔掉 small 的调用，再分组:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT feature, ROUND(SUM(cents),3) FROM calls "</span>
+<span class="s2">                    "WHERE model='big' GROUP BY feature"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"② HAVING 筛【组】—— 全部行都参与分组，再扔掉总额不够的组:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT feature, ROUND(SUM(cents),3) FROM calls "</span>
+<span class="s2">                    "GROUP BY feature HAVING SUM(cents) > 1"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"③ 两个都要（顺序：先 WHERE 后 HAVING）:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT feature, ROUND(SUM(cents),3) FROM calls "</span>
+<span class="s2">                    "WHERE model='big' GROUP BY feature HAVING SUM(cents) > 1"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"④ ⚠️ 同一句话「只看 big 的花费」，写 WHERE 和写条件聚合结果不同:"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  WHERE  model='big' 的 chat 总额 ="</span><span>,</span>
+<span>      db.execute(</span><span class="s2">"SELECT ROUND(SUM(cents),3) FROM calls "</span>
+<span class="s2">                 "WHERE model='big' AND feature='chat'"</span><span>).fetchone()[</span><span class="mi">0</span><span>])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  条件聚合（不筛行，只在求和时挑）  ="</span><span>,</span>
+<span>      db.execute(</span><span class="s2">"SELECT ROUND(SUM(CASE WHEN model='big' THEN cents ELSE 0 END),3) "</span>
+<span class="s2">                 "FROM calls WHERE feature='chat'"</span><span>).fetchone()[</span><span class="mi">0</span><span>])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  两者的差别：前者【整行没了】，chat 这一组直接消失；后者【组还在】，只是值为 0"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  分组版对比:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT feature, ROUND(SUM(cents),3) FROM calls WHERE model='big' GROUP BY feature"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"     WHERE 版 "</span><span>, r)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT feature, ROUND(SUM(CASE WHEN model='big' THEN cents ELSE 0 END),3) "</span>
+<span class="s2">                    "FROM calls GROUP BY feature"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"     条件聚合版"</span><span>, r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">① WHERE 筛【行】—— 先扔掉 small 的调用，再分组:
+   (&#39;summary&#39;, 12.84)
+   (&#39;translate&#39;, 0.4)
+
+② HAVING 筛【组】—— 全部行都参与分组，再扔掉总额不够的组:
+   (&#39;summary&#39;, 12.84)
+
+③ 两个都要（顺序：先 WHERE 后 HAVING）:
+   (&#39;summary&#39;, 12.84)
+
+④ ⚠️ 同一句话「只看 big 的花费」，写 WHERE 和写条件聚合结果不同:
+  WHERE  model=&#39;big&#39; 的 chat 总额 = None
+  条件聚合（不筛行，只在求和时挑）  = 0.0
+  两者的差别：前者【整行没了】，chat 这一组直接消失；后者【组还在】，只是值为 0
+  分组版对比:
+     WHERE 版  (&#39;summary&#39;, 12.84)
+     WHERE 版  (&#39;translate&#39;, 0.4)
+     条件聚合版 (&#39;chat&#39;, 0.0)
+     条件聚合版 (&#39;summary&#39;, 12.84)
+     条件聚合版 (&#39;translate&#39;, 0.4)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第④条是本节的正题。同一句中文「只看大模型的花费」，两种写法给出两张不同形状的表：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">写法</th><th scope="col">chat 这一行</th><th scope="col">什么时候要它</th></tr></thead>
+  <tbody><tr><th scope="row">WHERE model='big'</th><td>⚠️ 整个消失（chat 没有 big 调用，行全被扔了，组就不存在了）</td><td>「大模型的账单」—— 没花过就不该出现</td></tr><tr><th scope="row">SUM(CASE WHEN model='big' THEN cents ELSE 0 END)</th><td>还在，值是 0.0</td><td>「每个功能在大模型上花了多少」—— 0 也是一个答案</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>这就是「看板上少了一行」最常见的来路：</strong>产品说「加个筛选，只看大模型」，你顺手在 WHERE 里加了一条，整个 chat 功能从报表上消失了，而看报表的人只会以为「chat 这个月没人用」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>判据：</strong>想让某些行不参与计算，用条件聚合；想让某些行连同它所在的组一起消失，才用 WHERE。这个 CASE WHEN 套在聚合函数里的写法叫条件聚合，是 03-3 看板的主力零件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. HAVING 不带 GROUP BY</h2>
+  <p class="xm-labeled-paragraph"><strong>一个容易忘的合法写法：</strong>HAVING 可以单独出现，此时整张表被当成一个组判一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE calls(feature TEXT, cents REAL)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO calls VALUES(?,?)"</span><span>, [</span>
+<span>    (</span><span class="s2">"chat"</span><span>, </span><span class="mi">0.056</span><span>), (</span><span class="s2">"summary"</span><span>, </span><span class="mi">2.64</span><span>), (</span><span class="s2">"summary"</span><span>, </span><span class="mi">10.2</span><span>),</span>
+<span>    (</span><span class="s2">"chat"</span><span>, </span><span class="mi">0.03</span><span>), (</span><span class="s2">"translate"</span><span>, </span><span class="mi">0.40</span><span>)])</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"HAVING 不带 GROUP BY —— 全表当【一个组】，判一次:"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  HAVING SUM(cents) > 1  ->"</span><span>, db.execute(</span>
+<span class="s2">    "SELECT COUNT(*), ROUND(SUM(cents),3) FROM calls HAVING SUM(cents) > 1"</span><span>).fetchall())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  HAVING SUM(cents) > 99 ->"</span><span>, db.execute(</span>
+<span class="s2">    "SELECT COUNT(*), ROUND(SUM(cents),3) FROM calls HAVING SUM(cents) > 99"</span><span>).fetchall())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">HAVING 不带 GROUP BY —— 全表当【一个组】，判一次:
+  HAVING SUM(cents) &gt; 1  -&gt; [(5, 13.326)]
+  HAVING SUM(cents) &gt; 99 -&gt; []</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>判为真给你一行，判为假给你零行 —— 注意不是「一行 0」，是一行都没有。这是 03-4 第 3 节那个坑的第一个来源，也是写告警查询时很好用的一个形状：「总额超了就返回一行，没超就什么都不返回」，调用方只要判断结果集空不空。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p><strong>第二条判据：</strong>GROUP BY 之后，SELECT 里每一列要么是分组键、要么被聚合包着，没有第三种。裸列在 SQLite 会放行并返回组里随便一行的值（一半用户当场蒸发），Postgres 直接拒绝——又一个「本地跑通 ≠ 上线能跑」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>第三条判据：</strong>WHERE 筛的是行，HAVING 筛的是组，第三个选项是条件聚合。同一句「只看大模型的花费」，写 WHERE 会让整组消失，写 SUM(CASE WHEN …) 会让它留下、值是 0。「看板上少了一行」最常见的来路，就是顺手加了个 WHERE。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>01-一条查询是怎么跑的.html｜为什么：第 1、2 节全是那张八步表的具体后果：GROUP BY 那道「单向门」门后为什么不能写裸列，WHERE（②）和 HAVING（④）为什么筛的不是同一种东西</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>03-3 把这些零件装成一张真看板，再看切片、钻取和上卷。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">✅ 检查点</h2>
+  <p>1. 什么是「裸列」？SELECT feature, user_id, COUNT(*) … GROUP BY feature 在 SQLite 上会怎样，在 Postgres 上会怎样？那条判据是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 同一句「只看大模型的花费」，写 WHERE model='big' 和写条件聚合，chat 这一行分别会怎样？什么时候该用哪个？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. HAVING 不带 GROUP BY 时会发生什么？实跑的两个结果分别是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 裸列 = 既不是分组键、也没被聚合函数包着的列。SQLite 放行，返回组里随便一行的值 （实跑 ('chat', 'u1', 2)，而 chat 组其实有 u1、u2 两个人，一半用户当场蒸发且不报错）；Postgres 直接拒绝。判据：GROUP BY 之后 SELECT 里每一列要么是分组键，要么被聚合包着，没有第三种。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. WHERE 版：chat 整行整组消失（它没有 big 调用，行被扔光，组就不存在了）；条件聚合版：chat 还在，值是 0.0。判据：想让某些行不参与计算用条件聚合；想让某些行连同它的组一起消失才用 WHERE。「看板上少了一行」最常见的来路就是顺手往 WHERE 里加了个筛选。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 整张表被当成一个组判一次。实跑 HAVING SUM(cents) &gt; 1 → [(5, 13.326)]（一行），&gt; 99 → []（一行都没有）。写告警查询很好用：超了返回一行，没超什么都不返回。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-1</span>
+          <span class="chapter-card-title">COUNT(*) 数行，其余聚合数值</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-3</span>
+          <span class="chapter-card-title">把那张 calls 表的看板真写出来；切片、钻取与上卷</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

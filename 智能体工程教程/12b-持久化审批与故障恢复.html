@@ -1,0 +1,1317 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12b · 人批了、进程断了：动作到底做没做 · 智能体工程教程</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="智能体工程教程" data-progress-key="agent-progress" data-progress-file="12b-持久化审批与故障恢复.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">12b · 人批了、进程断了：动作到底做没做</span>
+  <span class="prevnext"><a href="12-Harness-长时任务的骨架.html" aria-label="上一页">←</a>
+  <a href="12c-备份恢复与状态核对.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">智能体工程 · 12b</p>
+  <h1 id="page-title">12b · 人批了、进程断了：动作到底做没做</h1>
+  <p class="question">动作可能已执行，但响应丢了，该重试吗？</p>
+  
+  
+  
+  <p class="outcome"><strong>读完能做的判断：</strong>先用稳定操作号对账，再按当前授权决定重试或补偿，保留不可逆边界。</p>
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 9 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#_1">一句话</a><a href="#_2">先跑一次“工单已创建，但响应丢了”</a><a href="#_3">一、审批绑定的是哪一个动作</a><a href="#tryexcept">二、幂等不是一个 try/except</a><a href="#_4">三、故障注入怎样算验收</a><a href="#_5">四、恢复状态不等于恢复授权</a><a href="#sixth-batch-backup">恢复文件之后，再核对状态</a><a href="#_6">✅ 检查点</a><a href="#_7">接下来去哪</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="_1">一句话</h2>
+  <p>超时代表结果未知，不能直接等同于执行失败。创建工单、退款、发消息这样的动作，恢复前先确认外部状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先读Harness。本章用 workflow.py 把草稿、独立审批、执行与对账组织成可检查的状态机，并用 test_core.py 说明提交前后故障注入。任务设计见17b；以下命令展示实验组织，完整工程不随教程分发。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">先跑一次“工单已创建，但响应丢了”</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="bash"><pre><code><span class="nf">python</span><span class="s2"> examples/knowledge-assistant/lab.py</span><span class="s2"> demo</span>
+<span class="nf">python</span><span class="s2"> -m</span><span class="s2"> unittest</span><span class="s2"> discover</span><span class="s2"> -s</span><span class="s2"> examples/knowledge-assistant</span><span class="s2"> -p</span><span class="s2"> test_core.py</span><span class="s2"> -v</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>观察 demo 的恢复结果与工单数量。它先写入模拟外部系统，再故意抛出响应丢失异常；重试按同一业务操作号查询已有工单，最终只有一张。模拟外部系统是一张使用独立事务的表，方便复现“业务副作用与本地确认不能原子提交”的间隙；它不等于已联调真实工单 SaaS。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">一、审批绑定的是哪一个动作</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig"><svg viewBox="-16 -16 762 332" role="img" aria-label="草稿经审批后执行，执行响应未知时先对账，取消与过期阻止新执行" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1"><path aria-hidden="true" d="M2 3 Q360 -2 748 3 L747 317 Q412.5 322 2 317 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<rect x="15" y="35" width="145" height="70" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" /><text x="87" y="64" text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="16">待审批草稿</text><text x="87" y="87" text-anchor="middle" fill="var(--wb-sub,#586878)" font-size="13">身份、内容指纹</text><rect x="205" y="35" width="145" height="70" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" /><text x="277" y="64" text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="16">已审批</text><text x="277" y="87" text-anchor="middle" fill="var(--wb-sub,#586878)" font-size="13">操作者、到期时间</text><rect x="395" y="35" width="145" height="70" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" /><text x="467" y="64" text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="16">执行中</text><text x="467" y="87" text-anchor="middle" fill="var(--wb-sub,#586878)" font-size="13">稳定操作号</text><rect x="585" y="35" width="130" height="70" rx="10" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" /><text x="650" y="75" text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="16">已完成</text><path d="M160 70H195 M350 70H385 M540 70H575" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="201,70 191,64 191,76" fill="var(--wb-orange-ink,#944618)" /><polygon points="391,70 381,64 381,76" fill="var(--wb-orange-ink,#944618)" /><polygon points="581,70 571,64 571,76" fill="var(--wb-orange-ink,#944618)" /><rect x="45" y="205" width="270" height="65" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" /><text x="180" y="233" text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="15">取消 / 审批过期</text><text x="180" y="255" text-anchor="middle" fill="var(--wb-sub,#586878)" font-size="13">不得发起新的业务动作</text><path d="M85 110V190 M275 110V190" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon points="85,200 79,188 91,188" fill="var(--wb-sub,#586878)" /><polygon points="275,200 269,188 281,188" fill="var(--wb-sub,#586878)" /><rect x="395" y="205" width="290" height="65" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" /><text x="540" y="233" text-anchor="middle" fill="var(--wb-ink,#344453)" font-size="15">响应未知：按操作号对账</text><text x="540" y="255" text-anchor="middle" fill="var(--wb-sub,#586878)" font-size="13">已有结果则确认，未执行才判断重试</text><path d="M465 110V190 M650 200V120" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon points="465,200 459,188 471,188" fill="var(--wb-sub,#586878)" /><polygon points="650,110 644,122 656,122" fill="var(--wb-sub,#586878)" /><text x="482" y="162" fill="var(--wb-sub,#586878)" font-size="13">先查，不盲重发</text></svg><figcaption>看右下角的恢复分支：未知状态先查询已有结果；审批过期会阻止新动作，但不应阻止查清已完成的动作。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">审批记录</th><th scope="col">为什么绑定</th></tr></thead>
+  <tbody><tr><th scope="row">tenant、请求人、业务对象</th><td>防止另一用户拿着 run_id 执行</td></tr><tr><th scope="row">动作类型与规范化参数指纹</th><td>防止批准 50 元后改成 5000 元</td></tr><tr><th scope="row">审批人身份与 scope</th><td>模型不能自己返回一个 approved 就获权</td></tr><tr><th scope="row">到期时间、状态</th><td>旧审批不能无限期重复使用</td></tr><tr><th scope="row">稳定业务操作号</th><td>网络重试仍代表同一笔业务动作</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>金额用整数分表示，拒绝 bool、NaN、无穷大及非法范围。订单归属、已支付金额、已退款余额从业务库读取，不能相信模型参数。这个原则同样适用于草稿工单的归属与内容。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="tryexcept">二、幂等不是一个 try/except</h2>
+  <p>本地先持久化执行意图，调用方使用稳定操作号；模拟下游以唯一约束保证同操作只创建一条记录。相同操作号与相同内容可以回放，不同内容必须冲突。测试同时发起 12 次相同执行，检查只有一张工单。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">下游能力</th><th scope="col">恢复策略</th><th scope="col">不能声称的保证</th></tr></thead>
+  <tbody><tr><th scope="row">支持幂等键与结果查询</th><td>同键重发或先查询</td><td>幂等键超过保存期后仍永远去重</td></tr><tr><th scope="row">只支持业务号查询</th><td>先查，未知转对账或人工</td><td>查询暂未可见就一定没执行</td></tr><tr><th scope="row">既不支持幂等也无法查询</th><td>限制自动重试，人工核对</td><td>仅靠本地锁就能端到端 exactly-once</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>跨系统无法用本地 SQLite 事务包住真实网络副作用。生产可用 outbox 可靠投递意图，用 inbox/下游唯一键去重，再靠状态查询收敛；这仍要求明确下游语义。网络断开、进程退出和超时都是“未知”的来源。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">可跳过：响应丢了，先对账还是补偿？</h3>
+  <p>先写清一笔动作的合同。用退款意图R-17作例子：订单O-8、币种CNY、金额3000分、预期成功业务次数1。持久保存稳定操作号、参数指纹、当前状态及审批依据；同号换金额必须冲突。调用次数可以大于1，成功业务次数仍应为1，不能混为一谈。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下游已执行、本地还没记结果就崩溃，恢复后先用原操作号查询可信结果。按同一业务范围与核对截止点，比业务号、最终/处理中状态、币种金额、去重后的成功业务记录数；分页账单要读全该范围。总金额相同也可能是一笔重复、一笔缺失，不能只比合计。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>匹配：</strong>查到R-17唯一成功记录、CNY 3000分，补记下游凭据并把本地状态收敛为成功；重复对账不能再创建退款或重复记账。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>重复或冲突：</strong>同号有2笔不同成功凭据，或唯一成功金额是4000分，保留原始差异、暂停自动修复并转核查。重复回调的同一凭据先去重，不等于两笔真实成功。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>缺失候选：</strong>本地有意图但远端未查到，先核对查询窗口、完整性和下游可见性延迟。只有合同确认未执行且仍满足当前授权时，才可用原号恢复；不能立即换新号补一笔。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>未知：</strong>查询失败、处理中或结果暂不可见，保持unknown/pending并有界复查/告警；这与明确的最终失败不同。反向发现远端孤立记录时，也先查来源，不能凭金额给另一笔本地意图配对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每日自动对账，只在外面加一层批次合同。用渠道＋业务日/时区＋截止范围生成稳定批次号，冻结预期范围；渠道账单可用时刻、分页完整性与水位按真实渠道规则核对。逐业务号保存原有核对结果、差异与证据；漏页、查询失败或账单未齐，整批保持 pending 并可恢复，不能把“未查到”当最终未执行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>固定例只看同币种：</strong>内部应有 A、B 各 100 分，渠道却有 A 的两笔不同成功凭据、缺 B，总额同为 200 分仍须报 A 重复、B 缺失候选；同一凭据的重复回传先去重。教学例按 UTC+8 的业务日半开区间［00:00，次日 00:00）归属，23:59 的记录次日才可见，仍归原日并另建关联补批，不混入次日正常批；这不是任何渠道的结算时刻承诺。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一批次重跑只更新对账事实、差异与查询进度，不创建退款；补偿或其他修复另按当前授权执行。自动日批的持久认领、失败恢复复用 已有任务调度合同，不在这里接入真实支付渠道。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对账与补偿是两个决定。已成功的副作用不能因为本地报错就自动撤销。先确定事实，再按业务规则选择接受结果、继续流程或请求补偿；查询已有动作不等于获准执行新动作。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>执行前区分三类：</strong>同一本地事务中尚未提交的草稿写入可以回滚；已提交的外部预订若合同允许取消，可以发起补偿；已发送邮件或已被下载的内容无法靠本地ROLLBACK收回。撤销访问权也不能取回对方已保存的副本。不可逆动作要把校验与必要审批放在发生之前。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>补偿本身是新动作。例如取消预订C-17关联原操作R-17，持久保存补偿意图、稳定补偿号、目标版本、状态与结果，再按下游合同执行。恢复时先查询C-17；可安全重试才用同号重试，失败保留待处理状态、原因和告警，不能删掉原成功记录伪装“没发生”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>补偿未必恢复原状，可能有费用或并发变更。它必须满足自己的当前权限与审批规则；原动作审批不能自动批准任意退款、改金额或更换对象。参数/业务意图变化时重新校验并取得相应审批，不能复用旧指纹。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>失败也要留痕：</strong>关联run_id、原操作号与补偿号，记录请求/审批主体、参数及审批指纹、状态前后、尝试时间/次数、下游凭据与查询结果、错误类型和人工决定。审计保留未知与失败历史，不用覆盖一行“成功”抹掉过程；凭证正文与密钥不入日志。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是状态、金额、次数与恢复路径的教学对照，没有接入支付平台或执行真实补偿。依据：AWS 幂等API与迟到请求、Compensating Transaction。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">三、故障注入怎样算验收</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">注入点</th><th scope="col">必须观察的结果</th><th scope="col">本项目状态</th></tr></thead>
+  <tbody><tr><th scope="row">未批准直接执行</th><td>拒绝，工单数为零</td><td>已有自动测试</td></tr><tr><th scope="row">模型冒充审批者</th><td>缺审批 scope，拒绝</td><td>已有自动测试</td></tr><tr><th scope="row">审批后修改参数</th><td>指纹不符，拒绝</td><td>已有自动测试</td></tr><tr><th scope="row">批准过期且未执行</th><td>不再创建工单</td><td>已有自动测试</td></tr><tr><th scope="row">写执行意图后、调用前失败</th><td>可用原操作号恢复</td><td>已有自动测试</td></tr><tr><th scope="row">下游创建后响应丢失</th><td>查出已有工单，无重复</td><td>已有自动测试</td></tr><tr><th scope="row">响应丢失后审批过期</th><td>可对账已有结果，不能发起新动作</td><td>已有自动测试</td></tr><tr><th scope="row">执行前用户取消</th><td>后续调用拒绝</td><td>已有自动测试</td></tr><tr><th scope="row">执行中用户取消</th><td>返回需对账，不能承诺撤销</td><td>代码返回明确状态；真实下游补撤销协议</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>网络错误只对允许重试的动作采用退避与抖动，遵守 Retry-After 和总预算。权限错误、参数错误、审批失效不应自动重试。对长任务增加租约、心跳和所有权 fencing，避免旧 worker 恢复后与新 worker 同时写；当前单机示例未实现分布式调度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">四、恢复状态不等于恢复授权</h2>
+  <p>恢复时重新读取可信用户身份和业务权限。历史 checkpoint 里保存过角色或 token，不意味着它现在仍有效。不要把原始 bearer token 写入持久化状态；必要凭证从秘密管理系统重新获取，日志只记安全的凭证标识。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>审计最少记录 run_id、操作号、状态前后、请求人、审批人、内容指纹、时间、错误类型和下游对象号。记录事实，不记录模型“我已经完成”的自述。按数据保留规则清理正文；删除业务内容与保留必要审计要分别设计。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用故障注入核对业务动作实际发生的次数，再接框架的恢复 API。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="sixth-batch-backup">恢复文件之后，再核对状态</h2>
+  <p>12c · 备份恢复与状态核对 用 SQLite 在线备份保存已提交状态，再恢复到全新隔离副本。检查旧凭证、权限和审批是否与当前状态冲突；副本能打开或快照相同，都不是重新对外服务的许可。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 超时后为什么不能换一个操作号直接重试？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么 checkpoint 中有 approved=true 仍不能执行？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 审批已经过期，是否应该拒绝查询丢失的执行结果？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>展开答案</strong></p>
+  <ul class="xm-structured-list"><li>1. 下游可能已经成功；新号会被视为另一笔动作，产生重复副作用。
+      </li><li>2. 还需要当前身份、资源权限、动作指纹和有效的服务端审批记录。
+      </li><li>3. 不应拒绝对账已有动作；但未发生的动作必须重新满足审批条件。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>审批绑定内容与身份；操作号跨重试保持稳定；未知先对账；checkpoint 不能代替当前授权。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">接下来去哪</h2>
+  <p><strong>下一站：</strong>12c · 备份恢复与状态核对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="12-Harness-长时任务的骨架.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12</span>
+          <span class="chapter-card-title">Harness：长时任务的骨架</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="12c-备份恢复与状态核对.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12c</span>
+          <span class="chapter-card-title">备份恢复与状态核对</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

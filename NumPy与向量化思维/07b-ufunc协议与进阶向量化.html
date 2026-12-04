@@ -1,0 +1,840 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07b · ufunc 协议与进阶向量化 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="07b-ufunc协议与进阶向量化.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">07b · ufunc 协议与进阶向量化</span>
+  <span class="prevnext"><a href="07-把循环改写成数组运算.html" aria-label="上一页">←</a>
+  <a href="08-整数dtype的真相.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 07b</p>
+  <h1 id="page-title">07b · ufunc 协议与进阶向量化</h1>
+  <p class="question">怎样把一段一段、一个窗口一个窗口的循环交给 NumPy？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>组内规约可以给起点，重叠窗口可以借用源数组；有条件写结果时，要同时定好掩码和未写位置的初值。</p>
+  <p class="dek">知识地图 · 先标出分段边界，再看窗口能否共享输入，最后指定哪些输出位置能写。</p>
+  <p class="outcome"><strong>读完会做什么：</strong>手算分段和与窗口和，并为带零分母的除法准备输出。</p>
+  <p class="prereq"><strong>先修：</strong><a href="07-把循环改写成数组运算.html">数组运算改写</a>、<a href="02-shape与axis到底怎么数.html">形状与轴</a>、<a href="04-1.html">切片与视图</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#segments">1. 只给起点，怎么得到每段的和？</a><a href="#windows">2. 窗口与掩码分别控制什么？</a><a href="#choose">速查：先说清共同的结构</a><a href="#code">代码核对</a><a href="#checkpoint">✅ 检查点</a><a href="#next">回顾与衔接</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="segments">1. 只给起点，怎么得到每段的和？</h2>
+  <p>对严格递增的有效起点，<code>np.add.reduceat</code> 每段从当前起点加到下一起点之前，最后一段加到轴末尾。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>通用函数（universal function，ufunc）是在数组上执行元素运算、支持广播等约定的函数对象，如 <code>np.add</code>；规约（reduction）是沿一条轴把多个值合成一个。<code>np.add.reduce(x)</code> 合并整条轴，<code>np.add.reduceat(x, starts)</code> 直接按给定边界合并，不必在 Python 循环里切出每段。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 230" role="img" aria-label="分段归约：起点决定哪些数相加" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 222 Q330 226 7 222 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q121.38 -4 238 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">分段归约：起点决定哪些数相加</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">沿输入从左到右读；起点为 0、2、4</text>
+<path d="M33 92 Q58 89 83 92 Q88 91 87 97 L87 115 Q88 121 82 120 Q58 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="58" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<path d="M97 92 Q122 89 147 92 Q152 91 151 97 L151 115 Q152 121 146 120 Q122 123 98 120 Q92 121 93 115 L93 97 Q92 91 97 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="122" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">3</text>
+<path d="M161 92 Q186 89 211 92 Q216 91 215 97 L215 115 Q216 121 210 120 Q186 123 162 120 Q156 121 157 115 L157 97 Q156 91 161 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="186" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">5</text>
+<path d="M225 92 Q250 89 275 92 Q280 91 279 97 L279 115 Q280 121 274 120 Q250 123 226 120 Q220 121 221 115 L221 97 Q220 91 225 92 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="250" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">7</text>
+<path d="M289 92 Q314 89 339 92 Q344 91 343 97 L343 115 Q344 121 338 120 Q314 123 290 120 Q284 121 285 115 L285 97 Q284 91 289 92 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="314" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">11</text>
+<path d="M32 139 Q112.667 136 193.333 139 Q198.333 138 197.333 144 L197.333 194 Q198.333 200 192.333 199 Q112.667 202 33 199 Q27 200 28 194 L28 144 Q27 138 32 139 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">[0,2)</text>
+<text x="38" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">2 + 3 = 5</text>
+<path d="M219.333 139 Q300 136 380.667 139 Q385.667 138 384.667 144 L384.667 194 Q385.667 200 379.667 199 Q300 202 220.333 199 Q214.333 200 215.333 194 L215.333 144 Q214.333 138 219.333 139 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="225.333" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">[2,4)</text>
+<text x="225.333" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">5 + 7 = 12</text>
+<path d="M406.667 139 Q487.333 136 568 139 Q573 138 572 144 L572 194 Q573 200 567 199 Q487.333 202 407.667 199 Q401.667 200 402.667 194 L402.667 144 Q401.667 138 406.667 139 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="412.667" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">[4,5)</text>
+<text x="412.667" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">末段到轴末：11</text>
+</g>
+</svg>
+<figcaption>从起点开始读，到下个起点前停下；沿着三段核对 <code>5、12、11</code>。依据：<a href="https://numpy.org/doc/stable/reference/generated/numpy.ufunc.reduceat.html" target="_blank" rel="noopener">NumPy <code>ufunc.reduceat</code></a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>起点不是每段长度。<code>[0, 2, 4]</code> 表示区间 <code>[0, 2)</code>、<code>[2, 4)</code>、<code>[4, 5)</code>；左端取到，右端不取。依次计算 <code>2 + 3 = 5</code>、<code>5 + 7 = 12</code>、<code>11</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>相邻起点不递增时，不会得到空段的加法单位元：该段直接取当前起点的元素。因此起点改成 <code>[0, 2, 2]</code>，第 2 段输出 <code>x[2] = 5</code>；最后一段从下标 2 加到末尾。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果目标不是按位置切段，而是让重复下标每次都累加，用 <code>np.add.at</code>。例如对 <code>[0, 0]</code> 的第 <code>0、0</code> 格分别加 <code>2、3</code>，得到 <code>[5, 0]</code>。不要用 <code>a[[0, 0]] += ...</code> 表达逐次累加：普通高级索引更新会经过缓冲。依据：<a href="https://numpy.org/doc/stable/reference/generated/numpy.ufunc.at.html" target="_blank" rel="noopener">NumPy <code>ufunc.at</code></a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>工程扩展：</strong>这里讲的是调用 ufunc 的约定。自定义数组类型还可实现 <code>__array_ufunc__</code>，接收 ufunc、方法名（如 <code>reduceat</code>）和参数以接管运算；不支持时返回 <code>NotImplemented</code>。依据：<a href="https://numpy.org/doc/stable/reference/arrays.classes.html#numpy.class.__array_ufunc__" target="_blank" rel="noopener">NumPy 数组协议</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="segments">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="windows">2. 窗口与掩码分别控制什么？</h2>
+  <p>窗口决定每个输出读哪些源值；ufunc 的 <code>where</code> 决定哪些位置执行运算并写结果，<code>out</code> 决定写到哪里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>滑动窗口（sliding window）是逐位置移动的固定尺寸邻域。对 <code>0</code> 到 <code>8</code> 排成的 <code>3 × 3</code> 矩阵，<code>2 × 2</code> 窗口的左上角可在行 <code>0、1</code>、列 <code>0、1</code> 移动；窗口视图的 <code>shape</code> 为 <code>(2, 2, 2, 2)</code>，前两维定位窗口，后两维定位窗口内部元素。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 318" role="img" aria-label="窗口重叠，但中心元素没有被复制" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 310 Q330 314 7 310 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q130.05 -4 255 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">窗口重叠，但中心元素没有被复制</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">输入 (3,3)，黄色的 4 属于四个窗口</text>
+<path d="M33 92 Q49 89 65 92 Q70 91 69 97 L69 115 Q70 121 64 120 Q49 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="49" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">0</text>
+<path d="M79 92 Q95 89 111 92 Q116 91 115 97 L115 115 Q116 121 110 120 Q95 123 80 120 Q74 121 75 115 L75 97 Q74 91 79 92 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="95" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">1</text>
+<path d="M125 92 Q141 89 157 92 Q162 91 161 97 L161 115 Q162 121 156 120 Q141 123 126 120 Q120 121 121 115 L121 97 Q120 91 125 92 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="141" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<path d="M33 126 Q49 123 65 126 Q70 125 69 131 L69 149 Q70 155 64 154 Q49 157 34 154 Q28 155 29 149 L29 131 Q28 125 33 126 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="49" y="144" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">3</text>
+<path d="M79 126 Q95 123 111 126 Q116 125 115 131 L115 149 Q116 155 110 154 Q95 157 80 154 Q74 155 75 149 L75 131 Q74 125 79 126 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="95" y="144" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">4</text>
+<path d="M125 126 Q141 123 157 126 Q162 125 161 131 L161 149 Q162 155 156 154 Q141 157 126 154 Q120 155 121 149 L121 131 Q120 125 125 126 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="141" y="144" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">5</text>
+<path d="M33 160 Q49 157 65 160 Q70 159 69 165 L69 183 Q70 189 64 188 Q49 191 34 188 Q28 189 29 183 L29 165 Q28 159 33 160 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="49" y="178" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">6</text>
+<path d="M79 160 Q95 157 111 160 Q116 159 115 165 L115 183 Q116 189 110 188 Q95 191 80 188 Q74 189 75 183 L75 165 Q74 159 79 160 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="95" y="178" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">7</text>
+<path d="M125 160 Q141 157 157 160 Q162 159 161 165 L161 183 Q162 189 156 188 Q141 191 126 188 Q120 189 121 183 L121 165 Q120 159 125 160 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="141" y="178" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">8</text>
+<path d="M32 207 Q159.5 204 287 207 Q292 206 291 212 L291 282 Q292 288 286 287 Q159.5 290 33 287 Q27 288 28 282 L28 212 Q27 206 32 207 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="228" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">窗口视图 (2,2,2,2)</text>
+<text x="38" y="249" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">前两轴定位窗口起点</text>
+<text x="38" y="269" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">后两轴定位窗口内格子</text>
+<path d="M313 207 Q440.5 204 568 207 Q573 206 572 212 L572 282 Q573 288 567 287 Q440.5 290 314 287 Q308 288 309 282 L309 212 Q308 206 313 207 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="228" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">窗口内求和</text>
+<text x="319" y="249" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">输出 [[8,12],[20,24]]</text>
+<text x="319" y="269" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">归约后只剩起点的两根轴</text>
+</g>
+</svg>
+<figcaption>追踪源元素 <code>4</code> 如何被四个窗口引用；窗口在视图中重叠，不代表复制了四份源元素。依据：<a href="https://numpy.org/doc/stable/reference/generated/numpy.lib.stride_tricks.sliding_window_view.html" target="_blank" rel="noopener">NumPy <code>sliding_window_view</code></a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>规约最后两轴：</strong>左上窗口 <code>0 + 1 + 3 + 4 = 8</code>，右上 <code>1 + 2 + 4 + 5 = 12</code>，左下 <code>3 + 4 + 6 + 7 = 20</code>，右下 <code>4 + 5 + 7 + 8 = 24</code>。窗口视图默认不可写；共享内存不意味着重复求和没有成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>现在换成按格除法，只改变写入条件：分子 <code>[6, 5, 8]</code>、分母 <code>[3, 0, 2]</code>。令 <code>where</code> 为 <code>[True, False, True]</code>，并把 <code>out</code> 初始化为 <code>[0, 0, 0]</code>。于是写入 <code>6 / 3 = 2</code>、保留 <code>0</code>、写入 <code>8 / 2 = 4</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><code>np.where(mask, a / b, 0)</code> 不同：Python 先求 <code>a / b</code>，再调用 <code>np.where</code> 选结果。ufunc 的 <code>where=False</code> 保持已有 <code>out</code> 值；不提供 <code>out</code> 时，此处不保证有可用值。依据：<a href="https://numpy.org/doc/stable/reference/ufuncs.html" target="_blank" rel="noopener">NumPy ufunc 参数</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="windows">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="choose">速查：先说清共同的结构</h2>
+  <p>要改写循环，先确定哪些输入属于同一段、同一窗口或同一个写入位置。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>从结构选工具</caption>
+  <thead><tr><th scope="col">要表达什么</th><th scope="col">工具</th><th scope="col">先检查</th></tr></thead>
+  <tbody><tr><th scope="row">严格递增的分段边界</th><td><code>reduceat</code></td><td>最后一段读到轴末</td></tr><tr><th scope="row">重复下标逐次更新</th><td><code>at</code></td><td>重复下标不应合并</td></tr><tr><th scope="row">邻域随位置移动</th><td><code>sliding_window_view</code></td><td>窗口重叠、后两轴规约</td></tr><tr><th scope="row">只在有效位置算</th><td>ufunc <code>where</code> + <code>out</code></td><td>先初始化未写位置</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="choose">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="code">代码核对</h2>
+  <p>第一组核对分段；第二组取窗口后沿最后两轴求和；第三组验证掩码为假的位置保留原值。下列断言是预期结果；本轮未在 NumPy 环境执行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+<span class="k">from</span><span> numpy.lib.stride_tricks </span><span class="k">import</span><span> sliding_window_view</span>
+
+<span>x = np.array([</span><span class="mi">2</span><span>, </span><span class="mi">3</span><span>, </span><span class="mi">5</span><span>, </span><span class="mi">7</span><span>, </span><span class="mi">11</span><span>])</span>
+<span class="k">assert</span><span> np.add.reduceat(x, [</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">4</span><span>]).tolist() == [</span><span class="mi">5</span><span>, </span><span class="mi">12</span><span>, </span><span class="mi">11</span><span>]</span>
+<span>windows = sliding_window_view(np.arange(</span><span class="mi">9</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">3</span><span>), (</span><span class="mi">2</span><span>, </span><span class="mi">2</span><span>))</span>
+<span class="k">assert</span><span> windows.shape == (</span><span class="mi">2</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">2</span><span>)</span>
+<span class="k">assert</span><span> windows.sum(axis=(-</span><span class="mi">2</span><span>, -</span><span class="mi">1</span><span>)).tolist() == [[</span><span class="mi">8</span><span>, </span><span class="mi">12</span><span>], [</span><span class="mi">20</span><span>, </span><span class="mi">24</span><span>]]</span>
+<span>a, b = np.array([</span><span class="mi">6</span><span>, </span><span class="mi">5</span><span>, </span><span class="mi">8</span><span>]), np.array([</span><span class="mi">3</span><span>, </span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>])</span>
+<span>out = np.zeros(</span><span class="mi">3</span><span>, dtype=</span><span class="nb">float</span><span>)</span>
+<span>np.divide(a, b, where=b != </span><span class="mi">0</span><span>, out=out)</span>
+<span class="k">assert</span><span> out.tolist() == [</span><span class="mi">2.0</span><span>, </span><span class="mi">0.0</span><span>, </span><span class="mi">4.0</span><span>]</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="code">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="checkpoint">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">计算</span>1. <code>x = [4, 1, 6, 2]</code>，起点 <code>[0, 3]</code>，两段各返回什么？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>左闭右开区间 <code>[0, 3)</code> 得 <code>4 + 1 + 6 = 11</code>；末段 <code>[3, 4)</code> 得 <code>2</code>。结果 <code>[11, 2]</code>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">计算</span>2. 对 <code>[[2, 4, 6], [1, 3, 5]]</code> 取 <code>2 × 2</code> 窗口，两个窗口的和各是多少？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>左上角只在第 0 行，列为 <code>0、1</code>。左窗 <code>2 + 4 + 1 + 3 = 10</code>；右窗 <code>4 + 6 + 3 + 5 = 18</code>，输出 <code>[[10, 18]]</code>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">计算</span>3. <code>out</code> 初始为 <code>[-1, -1]</code>，分子 <code>[12, 15]</code>、分母 <code>[0, 5]</code>，只在分母非零处执行除法。结果是什么？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>第 0 格不执行除法，保留 <code>-1</code>；第 1 格写 <code>15 / 5 = 3</code>。输出 <code>[-1, 3]</code>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-4">
+  <p class="ml-q-stem" id="mlq-4"><span class="ml-q-tag">复习</span>4. 形状 <code>(2, 3, 4)</code> 沿最后一轴求和且不保留维数，输出形状是什么？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>最后一轴长度 4 被规约，余下 <code>(2, 3)</code>。<a href="02-shape与axis到底怎么数.html">回看形状与轴</a>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-5">
+  <p class="ml-q-stem" id="mlq-5"><span class="ml-q-tag">总结</span>5. 用一两句话说明分段、窗口和掩码分别在指定什么。</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>分段指定各组的边界；窗口指定每个位置的输入邻域；掩码指定哪些输出执行运算并写入，未写位置由 <code>out</code> 初值决定。要点是分清输入分组、邻域和写入条件。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="checkpoint">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="next">回顾与衔接</h2>
+  <p>改写前先问清输出的一个元素要读哪些输入、能否与别的输出共享，以及是否应该写入。下一步看 <a href="08-整数dtype的真相.html">08 · 整数 dtype</a>：选对输出位置之后，还要能表示算出的值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="next">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="07-把循环改写成数组运算.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07</span>
+          <span class="chapter-card-title">把循环改写成数组运算：六个套路</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="08-整数dtype的真相.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">08</span>
+          <span class="chapter-card-title">整数 dtype 的真相：回绕与截断</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+
+
+<script src="../assets/analytics.js"></script>
+</body></html>

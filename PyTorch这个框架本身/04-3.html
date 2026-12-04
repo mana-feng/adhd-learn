@@ -1,0 +1,1441 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-3 · 日常最常撞的两处；inference_mode；三个都断不了的那件事；反查表 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="04-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-3 · 日常最常撞的两处；inference_mode；三个都断不了的那件事；反查表</span>
+  <span class="prevnext"><a href="04-2.html" aria-label="上一页">←</a>
+  <a href="05-nnModule内部.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 04-3</p>
+  <h1 id="page-title">04-3 · 日常最常撞的两处；inference_mode；三个都断不了的那件事；反查表</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>日常最常撞的两处：累加 loss 不断图，10 次循环就挂了 31 个节点，真实训练里表现为跑到几百个 batch 才 OOM，所以要写 loss.item() 或 detach()；DQN 的 TD 目标、教师模型的输出要用 no_grad 或 detach 包住。inference_mode 比 no_grad 更快，但它的产物不能再进要求导的图。三个开关都管不住 BatchNorm 的 running_mean 和 running_var，冻主干时要用 bn.eval()。最后两张反查表按想干的事和报错原文给出用法。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>改正一个累加 loss 导致显存持续上涨的训练循环；给目标网络正确地断图；说出 inference_mode 和 no_grad 的两点区别；冻主干时同时处理好梯度和 BN 统计量。</p>
+  <p class="prereq"><strong>先修：</strong>04-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 日常最常撞的两处</a><a href="#s2">2. inference_mode：比 no_grad 更狠的那个</a><a href="#s3">3. 这三个都断不了的那件事</a><a href="#s4">4. 反查表</a><a href="#s5">回顾与衔接</a><a href="#_13">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 requires_grad_(False) 就把 BN 层冻住了。running_mean 和 running_var 是 buffer，不经过反向，只有 bn.eval() 管得住（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 日常最常撞的两处</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="1-loss-detach-epoch">① 累加 loss 做统计：不 detach 就是把整个 epoch 的图挂在一根线上</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+
+<span class="k">def</span><span class="nf"> count_nodes</span><span>(t):</span>
+<span class="s2">    """数一数从 t 往回能走到多少个反向节点。"""</span>
+<span class="k">    if</span><span class="k"> not</span><span> torch.is_tensor(t) </span><span class="k">or</span><span> t.grad_fn </span><span class="k">is</span><span class="k"> None</span><span>:</span>
+<span class="k">        return</span><span class="mi"> 0</span>
+<span>    seen, stack = </span><span class="nb">set</span><span>(), [t.grad_fn]</span>
+<span class="k">    while</span><span> stack:</span>
+<span>        fn = stack.pop()</span>
+<span class="k">        if</span><span> fn </span><span class="k">is</span><span class="k"> None</span><span class="k"> or</span><span> fn </span><span class="k">in</span><span> seen:</span>
+<span class="k">            continue</span>
+<span>        seen.add(fn)</span>
+<span class="k">        for</span><span> nxt, _ </span><span class="k">in</span><span> fn.next_functions:</span>
+<span>            stack.append(nxt)</span>
+<span class="k">    return</span><span class="nb"> len</span><span>(seen)</span>
+
+
+<span>x = torch.tensor([</span><span class="mi">1.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+
+<span>total = </span><span class="mi">0.0</span>
+<span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">10</span><span>):</span>
+<span>    total = total + (x * (i + </span><span class="mi">1</span><span>)).sum()          </span><span class="c1"># 💀 图一直挂着</span>
+<span class="nb">print</span><span>(</span><span class="s2">"直接累加     :"</span><span>, </span><span class="nb">type</span><span>(total).__name__, </span><span class="s2">" requires_grad ="</span><span>, total.requires_grad,</span>
+<span class="s2">      " 图里节点数 ="</span><span>, count_nodes(total))</span>
+
+<span>total2 = </span><span class="mi">0.0</span>
+<span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">10</span><span>):</span>
+<span>    total2 = total2 + (x * (i + </span><span class="mi">1</span><span>)).sum().detach()   </span><span class="c1"># ⭐ 剪掉那条边</span>
+<span class="nb">print</span><span>(</span><span class="s2">"累加 detach  :"</span><span>, </span><span class="nb">type</span><span>(total2).__name__, </span><span class="s2">" requires_grad ="</span><span>, total2.requires_grad,</span>
+<span class="s2">      " 图里节点数 ="</span><span>, count_nodes(total2))</span>
+
+<span>total3 = </span><span class="mi">0.0</span>
+<span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">10</span><span>):</span>
+<span>    total3 = total3 + (x * (i + </span><span class="mi">1</span><span>)).sum().item()     </span><span class="c1"># ⭐ 直接变成 Python float</span>
+<span class="nb">print</span><span>(</span><span class="s2">"累加 .item() :"</span><span>, </span><span class="nb">type</span><span>(total3).__name__, </span><span class="s2">"  值 ="</span><span>, total3)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">直接累加     : Tensor  requires_grad = True  图里节点数 = 31
+累加 detach  : Tensor  requires_grad = False  图里节点数 = 0
+累加 .item() : float   值 = 55.0</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>10 次循环，图里挂了 31 个节点，而且一个都放不掉。每一轮 3 个（乘、求和、相加）×10 再加一个 AccumulateGrad。换成真实训练：这里的每一轮是一个 batch，那 31 就变成「每个 batch 的整张图 × 一个 epoch 的 batch 数」，每一张都拖着 02 章量的那 44.0 MB 量级的存量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这就是 running_loss += loss.item() 里那个 .item() 的全部意义 —— 它不是「为了打印好看」，是唯一切断这条链的地方。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">写法</th><th scope="col">结果类型</th><th scope="col">图里节点</th><th scope="col">判定</th></tr></thead>
+  <tbody><tr><th scope="row">total += loss</th><td>Tensor</td><td>31（越跑越多）</td><td>❌ 显存持续涨，典型表现是「跑到第几百个 batch 才 OOM」</td></tr><tr><th scope="row">total += loss.detach()</th><td>Tensor</td><td>0</td><td>✅ 可以，还留在 GPU 上不用同步</td></tr><tr><th scope="row">total += loss.item()</th><td>float</td><td>—</td><td>✅ 最常见的写法。它会强制一次 GPU→CPU 同步，循环里频繁调有开销</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>.item() 只能用在标量上（一个元素）。要留整个张量做统计用 .detach()。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="2-no_grad">② 目标不该被训：no_grad 包住目标那一段</h3>
+  <p>强化学习基础 08 章的 DQN 里，TD 目标是这么算的：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>q_pred = torch.tensor([</span><span class="mi">1.0</span><span>], requires_grad=</span><span class="k">True</span><span>)      </span><span class="c1"># 当前网络的输出（要训）</span>
+<span>r, gamma, q_next = </span><span class="mi">0.5</span><span>, </span><span class="mi">0.99</span><span>, torch.tensor([</span><span class="mi">2.0</span><span>])     </span><span class="c1"># 目标网络的输出</span>
+
+<span class="k">with</span><span> torch.no_grad():                                  </span><span class="c1"># ⭐ 目标那一段不建图</span>
+<span>    tgt = r + gamma * q_next</span>
+<span>loss = ((q_pred - tgt) ** </span><span class="mi">2</span><span>).sum()</span>
+<span>loss.backward()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"目标是常数时 q_pred.grad ="</span><span>, q_pred.grad.tolist(), </span><span class="s2">" tgt.requires_grad ="</span><span>, tgt.requires_grad)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测输出：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>要点</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>目标是常数时 q_pred.grad = [-2.9600000381469727] tgt.requires_grad = False</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里 no_grad 和 detach 是等价的（写 tgt = (r + gamma * q_next).detach() 效果一样），挑哪个看你顺手 —— 一段用 no_grad，一个张量用 detach。那一章的坑表里第一条就是「目标里忘了 torch.no_grad() → 梯度回传到目标网络，训练直接乱掉」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>同一个模式在别处还有两个化身：</strong>GAN 训判别器时对生成器的输出 detach()；知识蒸馏时教师模型的 logits detach()。判据都是一句话：这个东西是标签，不是预测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. inference_mode：比 no_grad 更狠的那个</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>w = torch.tensor([</span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+
+<span class="k">with</span><span> torch.inference_mode():</span>
+<span>    a = w * </span><span class="mi">3</span>
+<span class="nb">print</span><span>(</span><span class="s2">"inference_mode 里算的: requires_grad ="</span><span>, a.requires_grad,</span>
+<span class="s2">      " is_inference ="</span><span>, a.is_inference())</span>
+
+<span class="k">try</span><span>:</span>
+<span>    (a * w).sum().backward()          </span><span class="c1"># 💀 拿它去参与一张要求导的图</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"拿去建图 ->"</span><span>, e)</span>
+
+<span>w2 = torch.tensor([</span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span class="k">with</span><span> torch.no_grad():</span>
+<span>    a2 = w2 * </span><span class="mi">3</span>
+<span>(a2 * w2).sum().backward()            </span><span class="c1"># ⭐ 换成 no_grad 就没这个限制</span>
+<span class="nb">print</span><span>(</span><span class="s2">"换成 no_grad -> 正常跑通, w2.grad ="</span><span>, w2.grad.tolist())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">inference_mode 里算的: requires_grad = False  is_inference = True
+拿去建图 -&gt; Inference tensors cannot be saved for backward. Please do not use Tensors created in inference mode in computation tracked by autograd. To work around this, you can make a clone to get a normal tensor and use it in autograd, or use `torch.no_grad()` instead of `torch.inference_mode()`.
+换成 no_grad -&gt; 正常跑通, w2.grad = [6.0]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>区别就在这条报错里：</strong>no_grad 出来的张量还能被后面的图当常数用（实测 w2.grad = [6.0]），inference_mode 出来的张量带一个 is_inference 标记，一旦进入要求导的计算就直接拒绝。它换来的是连版本计数器都不维护（03-1 第 3 节那个计数器），所以更快一点。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">torch.no_grad()</th><th scope="col">torch.inference_mode()</th></tr></thead>
+  <tbody><tr><th scope="row">建图</th><td>不建</td><td>不建</td></tr><tr><th scope="row">版本计数器</th><td>照常维护</td><td>不维护（所以更快）</td></tr><tr><th scope="row">产物能不能进后面的图</th><td>能（当常数）</td><td>不能，直接报错</td></tr><tr><th scope="row">什么时候用</th><td>默认选它，尤其训练脚本里的验证循环</td><td>纯推理服务：进来一个请求、出去一个结果，产物不会再回到训练里</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>别为了那点速度在训练脚本里用 inference_mode —— 一旦你后来想拿验证时算的某个东西参与训练 （比如做个自蒸馏、算个正则项），就会撞上这条报错，而且它离现场很远。报错原文自己给了两条修法：clone() 一份，或者换回 no_grad()。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 这三个都断不了的那件事</h2>
+  <p>它们全都只管 autograd。凡是不走 autograd 的状态更新，一个都拦不住。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>最典型的就是 BatchNorm 的 running_mean / running_var：它们是在前向里用滑动平均直接改写的，既不是梯度、也不经过反向 —— 所以：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你以为能拦住的</th><th scope="col">实际</th></tr></thead>
+  <tbody><tr><th scope="row">with torch.no_grad():</th><td>❌ 拦不住 —— 它只管建不建图，前向照跑</td></tr><tr><th scope="row">bn.requires_grad_(False)</th><td>❌ 拦不住 —— 它只管参数要不要梯度，running_* 根本不是参数（是 buffer）</td></tr><tr><th scope="row">x.detach() 喂进去</th><td>❌ 拦不住 —— 输入断没断图，跟统计量更新无关</td></tr><tr><th scope="row">bn.eval()</th><td>✅ 只有它能 —— 它切的是那个 training 布尔</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这就是 ML 基础 17 章那条坑「冻结主干时忘了 bn.eval() → BN 的 running stats 被新数据带跑」的完整机制：你按 04-2 第 2 节写法 A 把主干 requires_grad_(False) 了，参数确实一个都没动，但 BN 的统计量在每次前向里被悄悄改掉了，零报错、零梯度，模型的行为却在漂。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>07 章整章讲这件事，它的判据是：eval() 管「层的行为」，这三个管「梯度」，两套开关正交，验证时两套都要开。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 反查表</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你想干的事</th><th scope="col">用哪个</th><th scope="col">别用哪个</th></tr></thead>
+  <tbody><tr><th scope="row">验证 / 推理循环</th><td>with torch.no_grad(): + model.eval()（两个都要）</td><td>只写一个</td></tr><tr><th scope="row">把一个张量当成「标签 / 常数」</th><td>t.detach()</td><td>t.data（03-2 第 2 节：静默算错）</td></tr><tr><th scope="row">累加 loss 做统计</th><td>.item()（标量）/ .detach()（张量）</td><td>直接 += loss（实测图涨到 31 个节点）</td></tr><tr><th scope="row">冻住主干、只训新头</th><td>requires_grad_(False) + 优化器只收要训的参数</td><td>detach 输入（冻错对象）</td></tr><tr><th scope="row">冻住网络中间一段</th><td>只能 requires_grad_(False)</td><td>no_grad（上游一起被掐）</td></tr><tr><th scope="row">要一份能随便改的副本</th><td>.detach().clone()</td><td>只写 .detach()（实测改副本会改原件）</td></tr><tr><th scope="row">冻主干时连 BN 一起冻住</th><td>bn.eval()</td><td>以为 requires_grad_(False) 够了</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">报错原文</th><th scope="col">病因</th></tr></thead>
+  <tbody><tr><th scope="row">element 0 of tensors does not require grad and does not have a grad_fn</th><td>从一个没有图的张量上 backward()：loss 上有 detach，或 no_grad 块包大了</td></tr><tr><th scope="row">you can only change requires_grad flags of leaf variables</th><td>对中间结果设 requires_grad —— 报错原文自己说了：改用 detach()</td></tr><tr><th scope="row">Inference tensors cannot be saved for backward</th><td>inference_mode 的产物被拿去参与求导 —— clone() 一份，或换回 no_grad()</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p><strong>日常两处：</strong>累加 loss 不断图，真实表现是「跑到几百个 batch 才 OOM」；目标网络/教师模型用 no_grad 包住，判据是「这个东西是标签不是预测」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>inference_mode 比 no_grad 更狠也更快，但它的产物不能再进要求导的图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>强化学习基础 08 · DQN｜为什么：第 1 节那个目标网络的实例出自那里；它的坑表第一条「目标里忘了 no_grad」是本页第 1 节的反面教材</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>07 · train / eval 改了什么｜为什么：第 3 节那件「三个都断不了的事」是它的正题：eval() 管层的行为，本章这三个管梯度，两套开关正交</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>09 · 自定义算子｜为什么：</strong>第 2 节那条报错说的「不能被 saved for backward」—— 「什么叫 saved for backward、前向到底存了什么」在那一章</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 附录A · 术语速查卡｜为什么：那里 no_grad() / detach() / eval() vs no_grad() 各一行词条，本章就是那三行的展开</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 05-nnModule内部.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_13">✅ 检查点</h2>
+  <p>1. 为什么 running_loss += loss.item() 里那个 .item() 不能省？实测 10 次循环不 detach 会挂多少个节点？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. inference_mode 和 no_grad 差在哪两点？为什么不建议在训练脚本里用前者？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 冻主干时，requires_grad_(False) 漏掉了什么？只有哪个开关能管住它？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 因为那是唯一切断这条链的地方。实测 10 次循环直接 total = total + loss：结果仍是 Tensor、requires_grad = True、图里 31 个节点（每轮 3 个 × 10 + 一个 AccumulateGrad），一个都放不掉；换成 .detach() 是 0 个节点，.item() 直接变成 Python float（值 55.0）。真实训练里这表现为「跑到第几百个 batch 才 OOM」。.item() 只能用在标量上，且会强制一次 GPU→CPU 同步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 两点：① 版本计数器 —— no_grad 照常维护，inference_mode 不维护（所以更快）；② 产物能不能进后面的图 —— no_grad 的能（当常数，实测 w2.grad = [6.0]），inference_mode 的直接报 Inference tensors cannot be saved for backward。训练脚本里别用前者：一旦后来想拿验证时算的东西参与训练（自蒸馏、正则项）就会撞上，而且离现场很远。报错自己给了修法：clone() 或换回 no_grad()。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 漏掉了 BatchNorm 的 running_mean / running_var —— 它们在前向里用滑动平均直接改写，不是梯度也不经反向，所以 no_grad、requires_grad_(False)、detach 输入三个全都拦不住（running_* 根本不是参数，是 buffer）。只有 bn.eval() 能，它切的是那个 training 布尔。这就是 ML 基础 17 章那条坑「冻结主干时忘了 bn.eval() → running stats 被新数据带跑」的机制：参数一个没动，模型行为却在漂，零报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-2</span>
+          <span class="chapter-card-title">detach：剪的是边，不是内存；想冻住一层，到底该用哪个</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05-nnModule内部.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05</span>
+          <span class="chapter-card-title">nn.Module 内部：它是怎么找到你的参数的</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

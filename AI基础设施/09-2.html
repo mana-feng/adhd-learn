@@ -1,0 +1,1241 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-2 · 七件武器（上）：梯度检查点、ZeRO、低精度、换优化器 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="09-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-2 · 七件武器（上）：梯度检查点、ZeRO、低精度、换优化器</span>
+  <span class="prevnext"><a href="09-1.html" aria-label="上一页">←</a>
+  <a href="09-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 09-2</p>
+  <h1 id="page-title">09-2 · 七件武器（上）：梯度检查点、ZeRO、低精度、换优化器</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>每件武器只省账本里的一项：梯度检查点只省激活，要付重算；ZeRO / FSDP 按阶段切分优化器状态、梯度和参数，引入通信；激活量化和低精度只缩小实际以低精度保存的张量；换优化器改变每参数的状态大小，比较时要按同一状态口径。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出梯度检查点省的是哪一项，以及为什么不能承诺固定的省显存和变慢比例；说出选择性检查点好在哪；说出为什么不能脱离状态口径比较 Adam 和 8-bit Adam 的「字节 / 参数」。</p>
+  <p class="prereq"><strong>先修：</strong>09-1；06 混合精度。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. ① 梯度检查点：最常用</a><a href="#s2">2. ② ZeRO / FSDP：切分优化器状态</a><a href="#s3">3. ③ 激活值量化 / 更低精度</a><a href="#s4">4. ④ 换优化器</a><a href="#s5">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>对着「省多少显存、慢多少」背固定百分比。省多少取决于账本里激活占峰值多大，慢多少取决于重算哪些层（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. ① 梯度检查点：最常用</h2>
+  <p>信息关系</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>正常：</strong>前向保存反向需要的激活</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>检查点：</strong>只保留边界，反向时重算区间内激活</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>省的是 M_act，不会直接减少参数、梯度或优化器状态</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>理想顺序链、均匀分段时可从 O(L) 降到约 O(√L)</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>真实收益取决于保存边界、算子、形状和实现，必须实测峰值与 step time</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig" data-fig="grad_checkpoint" id="mg-ai-infra-09-figure-1"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 732 420" role="img" aria-label="梯度检查点的时间换空间" class="wb-svg" data-wb-styled="1" style="--wb-max-w:700px" data-wb-wide="1"><defs><marker id="a8__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-orange-ink,#944618)" /></marker><marker id="a8l__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-blue-ink,#1e4b7a)" /></marker><marker id="a8g__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-green-ink,#175c48)" /></marker></defs><path aria-hidden="true" d="M2 3 Q345.6 -2 718 3 L717 405 Q396 410 2 405 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text class="dia-t" x="76" y="112" font-size="12" text-anchor="end" fill="var(--wb-orange-ink,#944618)" font-weight="700">不用检查点</text><text class="dia-t" x="76" y="130" font-size="11" text-anchor="end" fill="var(--wb-sub,#586878)" font-weight="normal">全部激活都存着</text><rect x="96" y="96" width="54" height="40" rx="6" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="123.0" y="121" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L1</text><rect x="158" y="96" width="54" height="40" rx="6" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="185.0" y="121" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L2</text><rect x="220" y="96" width="54" height="40" rx="6" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="247.0" y="121" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L3</text><rect x="282" y="96" width="54" height="40" rx="6" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="309.0" y="121" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L4</text><rect x="344" y="96" width="54" height="40" rx="6" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="371.0" y="121" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L5</text><rect x="406" y="96" width="54" height="40" rx="6" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="433.0" y="121" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L6</text><rect x="468" y="96" width="54" height="40" rx="6" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="495.0" y="121" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L7</text><rect x="530" y="96" width="54" height="40" rx="6" fill="var(--wb-orange-ink,#944618)" opacity=".55" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="557.0" y="121" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L8</text><text class="dia-t" x="76" y="212" font-size="12" text-anchor="end" fill="var(--wb-green-ink,#175c48)" font-weight="700">用检查点</text><text class="dia-t" x="76" y="230" font-size="11" text-anchor="end" fill="var(--wb-sub,#586878)" font-weight="normal">只存这几个</text><rect x="96" y="196" width="54" height="40" rx="6" fill="var(--wb-green-ink,#175c48)" opacity=".55" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.8" /><text class="dia-t" x="123.0" y="221" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L1</text><rect x="158" y="196" width="54" height="40" rx="6" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><text class="dia-t" x="185.0" y="221" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="500">L2</text><rect x="220" y="196" width="54" height="40" rx="6" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><text class="dia-t" x="247.0" y="221" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="500">L3</text><rect x="282" y="196" width="54" height="40" rx="6" fill="var(--wb-green-ink,#175c48)" opacity=".55" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.8" /><text class="dia-t" x="309.0" y="221" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L4</text><rect x="344" y="196" width="54" height="40" rx="6" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><text class="dia-t" x="371.0" y="221" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="500">L5</text><rect x="406" y="196" width="54" height="40" rx="6" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><text class="dia-t" x="433.0" y="221" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="500">L6</text><rect x="468" y="196" width="54" height="40" rx="6" fill="var(--wb-green-ink,#175c48)" opacity=".55" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.8" /><text class="dia-t" x="495.0" y="221" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">L7</text><rect x="530" y="196" width="54" height="40" rx="6" fill="var(--wb-board,#fffcf3)" opacity="1" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" /><text class="dia-t" x="557.0" y="221" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="500">L8</text><text class="dia-t" x="185" y="258" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">重算</text><text class="dia-t" x="247" y="258" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">重算</text><text class="dia-t" x="371" y="258" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">重算</text><text class="dia-t" x="433" y="258" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">重算</text><text class="dia-t" x="557" y="258" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">重算</text><text class="dia-t" x="340" y="32" font-size="13.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">反向传播需要前向的激活值 —— 存不下就重新算一遍</text><rect x="80" y="286" width="240" height="58" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.8" /><text class="dia-t" x="200" y="310" font-size="12.5" text-anchor="middle" fill="var(--wb-green-ink,#175c48)" font-weight="700">少存激活</text><text class="dia-t" x="200" y="330" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">反向需要额外重算</text><rect x="356" y="286" width="264" height="58" rx="9" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="488" y="310" font-size="12.5" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">什么时候用</text><text class="dia-t" x="488" y="330" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">显存不够 / 想把 batch 开大时</text><text class="dia-t" x="340" y="372" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">⭐ 这是显存优化里最直白的一个权衡：拿时间买空间，没有免费的部分</text></svg><figcaption>只存边界激活，其余部分在反向传播时从最近边界重算。它只直接减少激活常驻量，并增加重算；节省和耗时取决于模型图、分段、输入形状与实现，必须以同一输入实测。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 🧩 骨架：`model` 来自你自己的代码，这一段只看写法</span>
+<span class="c1"># 整个模型</span>
+<span class="k">from</span><span> torch.utils.checkpoint </span><span class="k">import</span><span> checkpoint_sequential</span>
+<span>out = checkpoint_sequential(model.layers, segments=</span><span class="mi">4</span><span>, input=x, use_reentrant=</span><span class="k">False</span><span>)</span>
+
+<span class="c1"># ⭐ HuggingFace 一行</span>
+<span>model.gradient_checkpointing_enable()</span>
+
+<span class="c1"># ⭐ 更精细：选择性检查点（PyTorch 2.x）</span>
+<span class="c1">#    只重算便宜的（LayerNorm/激活函数），保留贵的（矩阵乘）</span>
+<span class="k">from</span><span> torch.utils.checkpoint </span><span class="k">import</span><span> create_selective_checkpoint_contexts</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>选择性检查点值得一提：</strong>它尝试只重算“存储代价高、重算代价相对低”的操作，并保留重算昂贵的结果。这不是固定的“5% 或 30%”承诺；要在同一 batch、序列长度和硬件上比较峰值显存、每步时间与数值结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先测不开重算，再测只重算一段。保持输入与随机状态可核对，同时记录峰值显存、耗时和梯度差。区间含 dropout 时尤其要检查随机状态；区间函数若依赖会变化的全局状态，重算时也可能得到另一条路径。<a href="https://docs.pytorch.org/docs/stable/checkpoint.html" target="_blank" rel="noopener">PyTorch 激活检查点</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. ② ZeRO / FSDP：切分优化器状态</h2>
+  <p>信息关系</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先用账本确认状态、梯度或参数是否真是峰值主因</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>Stage 1：</strong>分片优化器状态</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>Stage 2：</strong>再分片梯度</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>Stage 3 / FSDP：</strong>再分片参数，并在需要时聚合</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>理想分片项可接近 ÷N；峰值还包含未分片项、通信缓冲与临时聚合</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 11 章详讲</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. ③ 激活值量化 / 更低精度</h2>
+  <p>信息关系</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>更低位宽只会缩小实际采用该 dtype 保存的张量</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>例：</strong>同样 10⁹ 个激活元素，BF16 约 1.86 GiB，FP8 约 0.93 GiB</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>不会自动减半整个 M_peak；主权重、状态、工作区可能仍是高精度</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>硬件、框架、算子与 scaling/溢出处理需按目标版本验证（第 6 章）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. ④ 换优化器</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">优化器</th><th scope="col">主要额外状态口径</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">Adam（FP32 状态）</th><td>m+v 通常 8 B/参数；若另存 FP32 主权重再加 4 B</td><td>必须与参数、梯度分开记账</td></tr><tr><th scope="row">8-bit Adam</th><td>量化 m/v，另有分块统计与可能的高精度副本</td><td>省的是状态；质量、速度和支持算子需实测</td></tr><tr><th scope="row">Adafactor</th><td>矩阵参数可分解二阶矩，向量参数口径不同</td><td>节省量取决于参数形状与实现</td></tr><tr><th scope="row">SGD + momentum</th><td>动量常为 4 B/参数（若 FP32）</td><td>优化行为与 Adam 不同，不能只凭显存替换</td></tr><tr><th scope="row">LOMO / 融合更新</th><td>尝试融合反向与更新，降低完整梯度常驻</td><td>仍有参数、状态、激活与工作区；依实现与支持范围</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> bitsandbytes </span><span class="k">as</span><span> bnb</span>
+<span>opt = bnb.optim.AdamW8bit(model.parameters(), lr=</span><span class="mi">3e-4</span><span>)   </span><span class="c1"># ⭐ 一行换掉</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p class="xm-labeled-paragraph"><strong>七件武器的共同规则：</strong>先看账本。梯度检查点只省激活并增加重算；ZeRO/FSDP分片参数、梯度或状态但增加通信与临时聚合；低精度优化器只缩小对应状态，需验证质量与支持。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 11 章 ZeRO｜这里的位置：</strong>按 stage 分片状态、梯度或参数，并引入通信/聚合边界</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>ML 基础第 10 章｜这里的位置：</strong>有意思的对照：那里也是&quot;按性价比排序的武器库&quot;</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-3 是后三件武器：CPU Offload、参数高效微调、减小 batch 加梯度累积，以及组合顺序。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 梯度检查点省的是哪一项？为什么不能承诺固定的省显存与变慢百分比？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 什么是选择性检查点？它好在哪？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 为什么不能把 Adam、8-bit Adam 的“字节/参数”脱离状态口径直接比较？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 检查点只直接减少 M_act，用反向时重算换空间。理想顺序链、均匀分段可约从 O(L) 到 O(√L)，但真实节省和耗时取决于图结构、保存边界、算子、形状与实现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 选择性检查点优先重算存储代价高、重算代价相对低的操作，保留重算昂贵的结果；仍需在同一输入上比较峰值显存、step time 与数值结果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 先写清比较口径：Adam 的 FP32 m/v 常是 8 B/参数，若另存 FP32 主权重再加 4 B；8-bit Adam 量化的是状态，还可能有分块统计和高精度副本。节省、质量和速度必须按实现实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-1</span>
+          <span class="chapter-card-title">OOM 先诊断：做一张峰值账本</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-3</span>
+          <span class="chapter-card-title">七件武器（下）：CPU Offload、PEFT、梯度累积与组合顺序</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

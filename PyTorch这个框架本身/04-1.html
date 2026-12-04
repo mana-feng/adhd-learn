@@ -1,0 +1,1556 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-1 · requires_grad 与 no_grad：一个属性，一个开关 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="04-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-1 · requires_grad 与 no_grad：一个属性，一个开关</span>
+  <span class="prevnext"><a href="04-detach与no_grad.html" aria-label="上一页">←</a>
+  <a href="04-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 04-1</p>
+  <h1 id="page-title">04-1 · requires_grad 与 no_grad：一个属性，一个开关</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>三个词都叫「断梯度」，断的东西不同：requires_grad 是叶子上的一个属性，只能设在叶子上，中间结果的这个标志是算出来的；no_grad 是一段代码的作用域开关，块里参数的标志不变，变的是块里新算出来的东西，它省下的是为反向存的那一份。实测 y.detach() 和 no_grad 里算的 x * 3 三个字段一模一样，但前者那次乘法建了图，后者根本没建。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 requires_grad、no_grad、detach 各自断的是什么、作用在什么对象上；看懂「can only change requires_grad flags of leaf variables」这条报错；说出 no_grad 块里的参数和新算出的张量各变了什么。</p>
+  <p class="prereq"><strong>先修：</strong>02 autograd 怎么建图；03 就地操作。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 三个词都叫「断梯度」，断的不是一个东西</a><a href="#s2">2. 先把三个摆在一起看</a><a href="#s3">3. requires_grad：一个属性，而且只能设在叶子上</a><a href="#s4">4. no_grad：它是个开关，不是个标记</a><a href="#s5">回顾与衔接</a><a href="#_13">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为 no_grad 会把块里碰到的张量设成不要梯度。它从不改张量的属性，只让块里新算出来的东西不建图（第 4 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 三个词都叫「断梯度」，断的不是一个东西</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 206" role="img" aria-label="三种做法作用在三个不同的位置" class="wb-svg" data-wb-styled="1" style="--wb-max-w:680px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q326.4 4 673 8 L672 198 Q374 202 7 198 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q121.38 -4 238 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">三种做法作用在三个不同的位置</text>
+<path d="M32 67 Q126 64 220 67 Q225 66 224 72 L224 142 Q225 148 219 147 Q126 150 33 147 Q27 148 28 142 L28 72 Q27 66 32 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="88" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">叶子属性</text>
+<text x="38" y="109" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">requires_grad_(False)</text>
+<text x="38" y="129" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">影响参与记录的条件</text>
+<path d="M246 67 Q340 64 434 67 Q439 66 438 72 L438 142 Q439 148 433 147 Q340 150 247 147 Q241 148 242 142 L242 72 Q241 66 246 67 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="252" y="88" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">代码作用域</text>
+<text x="252" y="109" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">with no_grad()</text>
+<text x="252" y="129" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">块内普通运算不记录</text>
+<path d="M460 67 Q554 64 648 67 Q653 66 652 72 L652 142 Q653 148 647 147 Q554 150 461 147 Q455 148 456 142 L456 72 Q455 66 460 67 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="466" y="88" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">已有张量</text>
+<text x="466" y="109" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">y.detach()</text>
+<text x="466" y="129" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">新入口没有原梯度路径</text>
+<text x="27" y="176" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">detach 不自动复制底层数据；no_grad 不改已有张量的属性。</text>
+</g>
+</svg>
+<figcaption>判断你要改的是叶子属性、代码块的反向建图开关，还是一个已有张量的梯度路径。依据：<a href="https://docs.pytorch.org/docs/stable/notes/autograd.html#locally-disabling-gradient-computation" target="_blank" rel="noopener">Autograd mechanics：关闭梯度记录</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>本章存在的理由：</strong>ML 基础 附录A 里这三个词各有一行词条 —— 「no_grad()：不建计算图，验证时用，省显存」「detach()：切断梯度」「model.eval() vs no_grad()：验证时两个都要」。站内有这几行词条，但没有一页说清它们断的不是同一个东西 —— 于是「想冻住主干该用哪个」这种问题只能靠猜，而 04-2 第 2 节的实测会告诉你：三个写法里有两个会给你一个你不想要的结果，并且都不报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>（本章也接着 03-2 第 3 节：</strong>那里实测过 no_grad 和 detach 都拦不住版本计数器。那是从「它们拦不住什么」的角度说的，本章反过来讲它们各自拦得住什么。）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 先把三个摆在一起看</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+
+<span class="k">def</span><span class="nf"> show</span><span>(tag, t):</span>
+<span>    fn = </span><span class="nb">type</span><span>(t.grad_fn).__name__ </span><span class="k">if</span><span> t.grad_fn </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span class="k"> else</span><span class="s2"> "None"</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{tag</span><span class="k">:14s</span><span>}</span><span class="s2"> requires_grad=</span><span>{</span><span class="nb">str</span><span>(t.requires_grad)</span><span class="k">:6s</span><span>}</span><span class="s2">"</span>
+<span class="k">          f</span><span class="s2">" grad_fn=</span><span>{fn</span><span class="k">:14s</span><span>}</span><span class="s2"> is_leaf=</span><span>{t.is_leaf}</span><span class="s2">"</span><span>)</span>
+
+
+<span>x = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+
+<span>y = x * </span><span class="mi">3</span>
+<span>show(</span><span class="s2">"y = x * 3"</span><span>, y)</span>
+<span>show(</span><span class="s2">"y.detach()"</span><span>, y.detach())</span>
+<span class="k">with</span><span> torch.no_grad():</span>
+<span>    show(</span><span class="s2">"no_grad 里 x*3"</span><span>, x * </span><span class="mi">3</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">y = x * 3      requires_grad=True   grad_fn=MulBackward0   is_leaf=False
+y.detach()     requires_grad=False  grad_fn=None           is_leaf=True
+no_grad 里 x*3  requires_grad=False  grad_fn=None           is_leaf=True</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>后两行的三个字段一模一样 —— 这就是「它们看起来是同一件事」的来源。 但它们是两条完全不同的路走到同一个结果的：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">y.detach()</th><th scope="col">no_grad 里的 x * 3</th></tr></thead>
+  <tbody><tr><th scope="row">那次乘法发生了吗</th><td>发生了，而且建了图（y 自己有 grad_fn）</td><td>发生了，但没建图</td></tr><tr><th scope="row">它作用在谁身上</th><td>一个已经存在的张量</td><td>一段还没执行的代码</td></tr><tr><th scope="row">结果张量</th><td>是 y 的一个「不带图的替身」</td><td>是一个凭空生出来的叶子</td></tr><tr><th scope="row">什么时候用得上</th><td>你手里已经有个张量，想让它从这里往回不再回传</td><td>你接下来这一段根本不打算求导</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>is_leaf=True 这一列容易误读：它不代表「这是参数」。02 章第五节说过，叶子的定义是「不是由要求导的运算算出来的」—— detach 和 no_grad 的产物都符合这个定义，所以它们都是叶子，但它们的 requires_grad 是 False，也就拿不到 .grad。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. requires_grad：一个属性，而且只能设在叶子上</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.tensor([</span><span class="mi">1.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>y = x * </span><span class="mi">2</span>
+<span class="k">try</span><span>:</span>
+<span>    y.requires_grad_(</span><span class="k">False</span><span>)</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"对非叶子设 requires_grad ->"</span><span>, e)</span>
+
+<span>a = torch.tensor([</span><span class="mi">1.0</span><span>])                          </span><span class="c1"># 默认 requires_grad=False</span>
+<span>b = torch.tensor([</span><span class="mi">1.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"False op False ->"</span><span>, (a * a).requires_grad)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"False op True  ->"</span><span>, (a * b).requires_grad)</span>
+
+<span>d = (x * </span><span class="mi">2</span><span>).detach()</span>
+<span>d.requires_grad_(</span><span class="k">True</span><span>)                           </span><span class="c1"># ⭐ detach 出来的是叶子，能重新打开</span>
+<span class="nb">print</span><span>(</span><span class="s2">"detach 出来的  : is_leaf ="</span><span>, d.is_leaf, </span><span class="s2">" 重新打开后 requires_grad ="</span><span>, d.requires_grad)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">对非叶子设 requires_grad -&gt; you can only change requires_grad flags of leaf variables. If you want to use a computed variable in a subgraph that doesn&#39;t require differentiation use var_no_grad = var.detach().
+False op False -&gt; False
+False op True  -&gt; True
+detach 出来的  : is_leaf = True  重新打开后 requires_grad = True</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这条报错原文自己把答案写出来了（这正是 00 章立的主题 ④）：「想让一个算出来的变量进入一张不求导的子图，就用 var.detach()」—— PyTorch 官方在这里明确告诉你：requires_grad 是给叶子用的，中间结果请用 detach。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三条规则：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">规则</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">只能设在叶子上</th><td>参数、你自己 torch.tensor(..., requires_grad=True) 造的那些。中间结果一律拒绝</td></tr><tr><th scope="row">中间结果的它是算出来的</th><td>判据是 OR：只要任何一个输入要梯度，输出就要（实测 False op True -&gt; True）</td></tr><tr><th scope="row">它是个持久属性</th><td>设一次就一直是那样，不像 no_grad 出了块就恢复（第 4 节实测）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><code>requires_grad=False</code> 的普通叶子仍会参与前向；它不会在反向收到新的参数梯度，但切换属性不会清除已有的 <code>.grad</code>。如果另一个输入需要梯度，该运算仍可能需要保存这个叶子的值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. no_grad：它是个开关，不是个标记</h2>
+  <p><strong>最常见的误解：</strong>以为 with torch.no_grad(): 会把块里碰到的张量「设成不要梯度」。它不会。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>w = torch.tensor([</span><span class="mi">1.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+
+<span class="k">with</span><span> torch.no_grad():</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"块内 w.requires_grad ="</span><span>, w.requires_grad)</span>
+<span>    t1 = w * </span><span class="mi">2</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"块内算的 t1.requires_grad ="</span><span>, t1.requires_grad)</span>
+
+<span>t2 = w * </span><span class="mi">2</span>
+<span class="nb">print</span><span>(</span><span class="s2">"块外算的 t2.requires_grad ="</span><span>, t2.requires_grad)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">块内 w.requires_grad = True
+块内算的 t1.requires_grad = False
+块外算的 t2.requires_grad = True</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三行分别在说三件事：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. w 自己一点没变 —— 进了块它还是 requires_grad=True。no_grad 从来不改张量的属性。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 变的是「新算出来的东西」 —— 块内的乘法不建图，所以 t1 身上没有回去的路。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 出了块立刻恢复 —— 同一行代码 w * 2 写在块外就正常建图。它是个作用域开关，不是标记。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>工程补充：</strong>在 <code>no_grad</code> 中可以用 <code>with torch.enable_grad():</code> 让内层新运算恢复记录，也可用 <code>with torch.set_grad_enabled(need_grad):</code> 按布尔值切换。它们离开块就恢复外层设置，不会补建先前遗漏的图。在 <code>no_grad</code> 下，显式接收 <code>requires_grad</code> 的工厂函数是例外，例如新建的 <code>nn.Parameter</code> 仍可要求梯度。依据：<a href="https://docs.pytorch.org/docs/stable/generated/torch.enable_grad.html" target="_blank" rel="noopener">enable_grad</a>、<a href="https://docs.pytorch.org/docs/stable/generated/torch.autograd.grad_mode.set_grad_enabled.html" target="_blank" rel="noopener">set_grad_enabled</a>、<a href="https://docs.pytorch.org/docs/stable/generated/torch.no_grad.html" target="_blank" rel="noopener">no_grad</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_3">它到底省了什么</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.tensor([</span><span class="mi">1.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+
+<span>v = x</span>
+<span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">5</span><span>):</span>
+<span>    v = v * </span><span class="mi">2</span>
+<span class="nb">print</span><span>(</span><span class="s2">"建图 5 层后 v.grad_fn ->"</span><span>, </span><span class="nb">type</span><span>(v.grad_fn).__name__)</span>
+
+<span class="k">with</span><span> torch.no_grad():</span>
+<span>    u = x</span>
+<span class="k">    for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">5</span><span>):</span>
+<span>        u = u * </span><span class="mi">2</span>
+<span class="nb">print</span><span>(</span><span class="s2">"no_grad 里 5 层后    ->"</span><span>, u.grad_fn)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">建图 5 层后 v.grad_fn -&gt; MulBackward0
+no_grad 里 5 层后    -&gt; None</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>None 的意思是「根本没建」，不是「建了但断开了」。02 章第七节量过：一次前向为反向存下来的东西是 44.0 MB 量级。no_grad 省的就是这一份 —— 这才是「验证时用 no_grad 省显存」的真正含义，它省的不是激活值本身，是为了反向而额外留下的那一份引用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_4">一个容易踩空的地方：从块里带出来的张量</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>w = torch.tensor([</span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+
+<span class="k">with</span><span> torch.no_grad():</span>
+<span>    a = w * </span><span class="mi">3</span>
+<span class="nb">print</span><span>(</span><span class="s2">"no_grad 出来的 a: requires_grad ="</span><span>, a.requires_grad)</span>
+<span>b = a * </span><span class="mi">2</span><span class="c1">                       # ⚠️ 出了块，但 a 身上没有图</span>
+<span class="nb">print</span><span>(</span><span class="s2">"a * 2 呢       : requires_grad ="</span><span>, b.requires_grad, </span><span class="s2">" grad_fn ="</span><span>, b.grad_fn)</span>
+<span>(a * w).sum().backward()        </span><span class="c1"># ⭐ a 当常数用，w 那条路照样能回传</span>
+<span class="nb">print</span><span>(</span><span class="s2">"a * w 回传后   : w.grad ="</span><span>, w.grad.tolist())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">no_grad 出来的 a: requires_grad = False
+a * 2 呢       : requires_grad = False  grad_fn = None
+a * w 回传后   : w.grad = [6.0]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>「出了块就恢复」说的是代码，不是数据。a 是在块里生出来的，它身上永远没有回去的路 —— 拿它出来再算 a * 2，结果照样 requires_grad=False。但这不影响别的路径：a * w 里 w 还是要梯度的，实测 w.grad = [6.0]（a 的值是 6，被当成常数）。典型事故：在 no_grad 里算了个 embedding 或者一段特征，出来接着拿它算 loss，loss 能算出来、backward() 也不报错，但那一段的参数一步都不会动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>三个词都叫「断梯度」，断的分别是一个属性、一段代码、一条边。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>requires_grad 标记「这个叶子要不要梯度」，只能设在叶子上——而它的报错原文自己会让你改用 detach()。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>no_grad 关的是「当前这段代码建不建图」，它是作用域开关不是标记：块内参数的标志没变，变的是块内新算出来的东西。但「出了块恢复」说的是代码不是数据——在 no_grad 里算特征再拿去算 loss，不报错，那段参数一步不动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>02 · autograd 怎么建图｜为什么：本页第 2 节说的「叶子的定义」和第 3 节说的 AccumulateGrad，分别在它的第五节和第一节；第 4 节和 04-3 第 1 节两次引的 44.0 MB 是它第七节量出来的</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>03 · 就地操作：</strong>三种报错｜为什么：它的 03-2 第 3 节实测 no_grad 和 detach 都拦不住版本计数器，本章讲它们各自拦得住什么；.data 为什么不能用也在它的 03-2 第 2 节</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>04-2 讲 detach 剪的是边不是内存，以及想冻住一层到底该用哪个。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_13">✅ 检查点</h2>
+  <p>1. 用一句话分别说清 requires_grad / no_grad / detach 各自「断」的是什么？三者作用的对象分别是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 实测里 y.detach() 和 no_grad 里算的 x*3，三个字段完全一样。那它们的区别在哪？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 为什么不能对一个中间结果设 requires_grad？那条报错原文自己给了什么建议？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. with torch.no_grad(): 块里，w.requires_grad 变了吗？块内算的和块外算的分别是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 在 no_grad 块里算出来的张量，拿到块外继续算，还能建图吗？为什么说「出了块就恢复」说的是代码不是数据？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. requires_grad 标记的是这个叶子要不要梯度（对象是一个属性）；no_grad 关的是当前这段代码建不建图（对象是一段代码）；detach 剪的是这一个张量往回的那条边（对象是一个已经存在的张量）。三件事都被叫「断梯度」，尺度差了三个量级。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 实测两行都是 requires_grad=False grad_fn=None is_leaf=True。区别在那次乘法建没建图：y = x * 3 建了（y 自己有 MulBackward0），detach 只是给它做了个不带图的替身；而 no_grad 里那次乘法根本没建图。一个作用在已经存在的张量上，一个作用在还没执行的代码上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 因为 requires_grad 是给叶子用的 —— 中间结果的这个标志是算出来的（判据是 OR：任一输入要梯度，输出就要，实测 False op True -&gt; True）。报错原文自己写了修法：If you want to use a computed variable in a subgraph that doesn't require differentiation use var_no_grad = var.detach().</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. w 一点没变，块内它仍然 requires_grad = True。变的是新算出来的东西：块内的 t1.requires_grad = False，块外的 t2.requires_grad = True —— 它是个作用域开关，不是标记。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. ❌ 不能。实测 a = w * 3（块内）出来后 a.requires_grad = False，块外再算 a * 2 仍然是 False、grad_fn = None —— a 身上永远没有回去的路。但别的路径不受影响：(a * w).backward() 照样给出 w.grad = [6.0]（a 当常数）。典型事故：在 no_grad 里算了一段特征再拿去算 loss，不报错，但那段的参数一步都不动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-detach与no_grad.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04</span>
+          <span class="chapter-card-title">detach / no_grad / requires_grad：三个都在断，断的不是一个东西</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-2</span>
+          <span class="chapter-card-title">detach：剪的是边，不是内存；想冻住一层，到底该用哪个</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

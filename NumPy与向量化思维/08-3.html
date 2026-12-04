@@ -1,0 +1,1798 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08-3 · np.errstate 不保证捕获整数回绕；整数这一侧只能自己兜 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="08-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">08-3 · np.errstate 不保证捕获整数回绕；整数这一侧只能自己兜</span>
+  <span class="prevnext"><a href="08-2.html" aria-label="上一页">←</a>
+  <a href="09-log域运算.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 08-3</p>
+  <h1 id="page-title">08-3 · np.errstate 不保证捕获整数回绕；整数这一侧只能自己兜</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>np.errstate 不保证捕获整数数组回绕：它能把浮点溢出变成报错，int32 最大值加 1 却照样得到 −2147483648。整数这一侧只能自己兜，要在哪一步防回绕，就在哪一步之前升宽：[12000, 25000, 31000] 存成 int16 直接乘 2 得到 [24000, −15536, −3536]，先升 int32 再乘才对；100 个 30000 的 int16 求和，默认用 int64 累加得 3000000，指定 int16 累加得 −14656。数据里一撮值正好等于 32767，多半是某处被截断了。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 np.errstate 能管什么、不能管什么；用 np.can_cast 和范围检查在边界上兜住；按运算顺序决定在哪一步升宽；说出数据里出现 32767、65535 时最可能的成因。</p>
+  <p class="prereq"><strong>先修：</strong>08-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. np.errstate 不保证捕获整数数组回绕</a><a href="#s2">2. 整数这一侧只能自己兜</a><a href="#s3">3. 站里已经在诊断这个 bug，只是没讲成因</a><a href="#s4">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>先算完再转成宽类型。回绕在运算那一步已经发生，转成 int32 后仍是 −15536（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. np.errstate 不保证捕获整数数组回绕</h2>
+  <p>下一章用 np.errstate 把浮点运算的 inf 等异常变成报错。它不能通用地捕获整数数组回绕：下面的 int32 数组加法仍会回绕。要与 NumPy 整数标量运算区分：例如 with np.errstate(over=&quot;raise&quot;) 内，np.int16(32000) * np.int16(3) 会抛 FloatingPointError。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span class="k">try</span><span>:</span>
+<span class="k">    with</span><span> np.errstate(over=</span><span class="s2">"raise"</span><span>):</span>
+<span class="nb">        print</span><span>(np.exp(np.array([</span><span class="mi">800.0</span><span>])))</span>
+<span class="k">except</span><span class="nb"> FloatingPointError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"浮点溢出被抓到:"</span><span>, e)</span>
+
+<span class="k">with</span><span> np.errstate(over=</span><span class="s2">"raise"</span><span>, invalid=</span><span class="s2">"raise"</span><span>, all=</span><span class="s2">"raise"</span><span>):</span>
+<span>    r = np.array([</span><span class="mi">2147483647</span><span>], np.int32) + np.int32(</span><span class="mi">1</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"整数回绕没被抓到:"</span><span>, r)</span>
+
+<span class="k">def</span><span class="nf"> add_checked</span><span>(a, b):</span>
+<span class="s2">    """先升到 int64 算，再确认结果装得回原来的 dtype"""</span>
+<span>    out = a.astype(np.int64) + np.int64(b)</span>
+<span>    info = np.iinfo(a.dtype)</span>
+<span class="k">    if</span><span> (out &#x3C; info.min).any() </span><span class="k">or</span><span> (out > info.max).any():</span>
+<span class="k">        raise</span><span class="nb"> OverflowError</span><span>(</span><span class="k">f</span><span class="s2">"结果超出 </span><span>{a.dtype}</span><span class="s2"> 的范围 </span><span>{info.min}</span><span class="s2">~</span><span>{info.max}</span><span class="s2">"</span><span>)</span>
+<span class="k">    return</span><span> out.astype(a.dtype)</span>
+
+<span class="k">try</span><span>:</span>
+<span>    add_checked(np.array([</span><span class="mi">2147483647</span><span>], np.int32), </span><span class="mi">1</span><span>)</span>
+<span class="k">except</span><span class="nb"> OverflowError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"自己查出来了:"</span><span>, e)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"np.can_cast(int32 -> int16, 'safe') ="</span><span>, np.can_cast(np.int32, np.int16, </span><span class="s2">"safe"</span><span>))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"np.can_cast(int16 -> int32, 'safe') ="</span><span>, np.can_cast(np.int16, np.int32, </span><span class="s2">"safe"</span><span>))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>关键信息</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>浮点溢出被抓到: overflow encountered in exp</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>整数回绕没被抓到: [-2147483648]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>自己查出来了: 结果超出 int32 的范围 -2147483648~2147483647</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>np.can_cast(int32 -&gt; int16, 'safe') = False</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>np.can_cast(int16 -&gt; int32, 'safe') = True</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>边界：</strong>errstate 控制 NumPy 的数值错误处理；本节整数数组加法的回绕没有被它报告，但 NumPy 的部分整数标量运算会受这些设置影响。因此不能从数组示例推断“所有整数运算都不受影响”，也不能把它当作通用整数越界检测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>with np.errstate(all=&quot;raise&quot;) 不能保证整数数组计算没有越界。是否报告还取决于标量或数组及具体运算；范围安全仍需单独检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s1">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s2">2. 整数这一侧只能自己兜</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">手段</th><th scope="col">怎么用</th><th scope="col">什么时候用</th></tr></thead>
+  <tbody><tr><th scope="row">先升到 int64 再算，算完检查范围</th><td>上面那个 add_checked</td><td>有条件的较窄整数加法示例：a 的值、b 及精确中间和都必须能由 int64 表示，代价是一份 int64 临时内存。它不是任意整数的通用兜底；int64 最大值加 1 会先在临时结果中回绕，后续范围检查可能漏过。64 位边界应在运算前用安全的判界逻辑，或转为 Python int / object 做精确整数运算后再检查目标范围；不能假设再升到 int64 就安全。</td></tr><tr><th scope="row">np.can_cast(src, dst, &quot;safe&quot;)</th><td>转换前先问一句</td><td>写库函数、要给调用方一个明确报错时</td></tr><tr><th scope="row">np.iinfo(dtype).min / .max 自查</th><td>((x &gt;= lo) &amp; (x &lt;= hi)).all()</td><td>⭐ 从外部读进来的数据落库前，最值钱的一道闸</td></tr><tr><th scope="row">选好存储和中间类型</th><td>按值域和运算规模检查 dtype</td><td>int64 能表示较宽范围的有符号整数，适合值与中间结果都落在其范围内的任务。若要写回窄类型，仍需检查目标范围。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>假设传感器给了三次整数计数 [12000, 25000, 31000]，全部存得进 int16。现在要把每次计数乘 2，再求总数。先把输入、乘法结果和最后的求和分别写下来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>同一份输入，比较三种升宽时机</caption>
+  <thead><tr><th scope="col">路径</th><th scope="col">乘法后得到的三项</th><th scope="col">最终输出</th></tr></thead>
+  <tbody><tr><th scope="row">乘完再转 int32</th><td>24000、−15536、−3536</td><td>同样的三项，存成 int32</td></tr><tr><th scope="row">乘完用 int64 求和</th><td>24000、−15536、−3536</td><td>4928</td></tr><tr><th scope="row">先转 int32，再乘，再用 int64 求和</th><td>24000、50000、62000</td><td>136000</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>int16 能存 −32768 到 32767。第一项 12000 × 2 = 24000 仍在范围内。后两项 25000 × 2 = 50000 与 31000 × 2 = 62000 各减去一轮的 2**16 = 65536，才落回范围，变成 −15536 和 −3536。用 int64 加总这些数，只会准确地算出 24000 − 15536 − 3536 = 4928。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>raw = np.array([</span><span class="mi">12000</span><span>, </span><span class="mi">25000</span><span>, </span><span class="mi">31000</span><span>], dtype=np.int16)  </span><span class="c1"># (3,)</span>
+<span>products = raw * np.int16(</span><span class="mi">2</span><span>)  </span><span class="c1"># (3,), int16</span>
+<span>late_cast = products.astype(np.int32)</span>
+<span>late_sum = products.sum(dtype=np.int64)</span>
+<span class="nb">print</span><span>(late_cast.tolist(), late_cast.dtype)  </span><span class="c1"># [24000, -15536, -3536] int32</span>
+<span class="nb">print</span><span>(late_sum, late_sum.dtype)  </span><span class="c1"># 4928 int64</span>
+
+<span>wide_products = raw.astype(np.int32) * np.int32(</span><span class="mi">2</span><span>)  </span><span class="c1"># (3,), int32</span>
+<span>wide_sum = wide_products.sum(dtype=np.int64)</span>
+<span class="nb">print</span><span>(wide_products.tolist())  </span><span class="c1"># [24000, 50000, 62000]</span>
+<span class="nb">print</span><span>(wide_sum, wide_sum.dtype)  </span><span class="c1"># 136000 int64</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先升宽那条路径保住了乘法的三项，求和得到 24000 + 50000 + 62000 = 136000。累加器（Accumulator）是求和中保存中间总数的量。sum(dtype=np.int64) 在求和阶段使用 int64 累加，只有传给它的数值仍然正确，这一步才有用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>再单独测一次求和。下一个例子有 100 个各为 30000 的 int16 计数。数学上的总和为 100 × 30000 = 3000000，均值为 3000000 ÷ 100 = 30000。试想如果用 int16 累加，哪一步先装不下？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>raw = np.array([</span><span class="mi">12000</span><span>, </span><span class="mi">25000</span><span>, </span><span class="mi">31000</span><span>], dtype=np.int16)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"原始 int16     "</span><span>, raw)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"直接 *2 (int16)"</span><span>, raw * np.int16(</span><span class="mi">2</span><span>))            </span><span class="c1"># 静默回绕</span>
+<span class="nb">print</span><span>(</span><span class="s2">"先升 int32 再乘"</span><span>, raw.astype(np.int32) * </span><span class="mi">2</span><span>)      </span><span class="c1"># 正确</span>
+
+<span>big = np.full(</span><span class="mi">100</span><span>, </span><span class="mi">30000</span><span>, dtype=np.int16)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"sum 的 dtype   "</span><span>, big.sum().dtype, </span><span class="s2">"值"</span><span>, big.sum())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"逐元素累加 int16"</span><span>, np.add.reduce(big, dtype=np.int16))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"mean 的 dtype  "</span><span>, big.mean().dtype, </span><span class="s2">"值"</span><span>, big.mean())</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"int16 + float32 ->"</span><span>, (np.array([</span><span class="mi">1</span><span>], np.int16) + np.array([</span><span class="mi">1</span><span>], np.float32)).dtype)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"bool  + bool    ->"</span><span>, (np.array([</span><span class="k">True</span><span>]) + np.array([</span><span class="k">True</span><span>])).dtype,</span>
+<span>      np.array([</span><span class="k">True</span><span>]) + np.array([</span><span class="k">True</span><span>]))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>关键信息</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原始 int16 [12000 25000 31000]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>直接 *2 (int16) [ 24000 -15536 -3536]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先升 int32 再乘 [24000 50000 62000]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>sum 的 dtype int64 值 3000000</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>逐元素累加 int16 -14656</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>mean 的 dtype float64 值 30000.0</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>int16 + float32 -&gt; float32</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>bool + bool -&gt; bool [ True]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这个例子里，第二个 30000 加上去就达到 60000，超出 int16。显式指定 np.add.reduce(big, dtype=np.int16) 时，最终结果 3000000 − 46 × 65536 = −14656 落回了 int16 的范围。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>当输入的整数位宽小于平台默认整数的位宽时，sum() 默认用更宽的整数类型累加。这份有符号 int16 输入在 64 位 NumPy 2.x 中得到 int64。整数输入的 mean() 默认使用 float64 计算并返回结果。整数和仍可能超出累加器的范围，浮点均值也可能舍入。分别核对乘法的中间值、求和的中间值和最后写回的目标类型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>最后一行加的是两个 NumPy 布尔数组，逐元素相加在这里等价于逻辑或，得到 [True]。要数一份布尔数组里有多少个 True，可以直接调用 .sum()，NumPy 会用整数计数。单独写 Python 的 True + True 得到的是 2。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s2">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s3">3. 站里已经在诊断这个 bug，只是没讲成因</h2>
+  <p>数据这一关 · 07 · 异常值是错还是真 把「某一列的值正好是 32767 / 65535 / 2147483647」列为脏数据的判别信号——那就是 08-1 第 5 节那张表里的三个数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两章合起来才是完整的一件事：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">那一章</th><th scope="col">本章</th></tr></thead>
+  <tbody><tr><th scope="row">教你认出症状：一列数据里堆着一撮 32767</th><td>教你认出成因：某处一个 astype(np.int16)，或者一个 int16 数组做了乘法</td></tr><tr><th scope="row">视角是「拿到别人的数据，怎么发现它坏了」</th><td>视角是「我自己的代码，正在制造这种数据」</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最难查的一种：</strong>回绕之后的值仍然落在合法范围内。32768 -&gt; -32768 不会被「值域检查」拦下来，因为 −32768 是一个完全合法的 int16。你只能靠「它和前后样本的关系不对劲」发现它，而那已经是异常检测的活了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s3">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>np.errstate 不是整数数组的通用越界保护。 本章数组加法在 all=&quot;raise&quot; 中仍静默回绕；部分 NumPy 整数标量运算却能报告溢出。升宽后检查只在原值、操作数和精确中间结果都装得进中间类型时可靠；原 add_checked 的 int64 中间量也会溢出。64 位边界应运算前判界，或先用 Python int / object 精确运算再检查范围。can_cast 的安全模式检查转换关系，不能代替算术结果的范围验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>要在哪一步防回绕，就在哪一步之前升宽。用宽类型求和不能修复已经回绕的乘法结果。布尔数组逐元素相加得到逻辑或的结果，数一份数组里的真值可用 .sum()。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>09 · log 域运算｜为什么：</strong>同一个 np.errstate，在那边真的管用。那一章讲怎么用它把静默的 inf/nan 变成异常——去看一眼「有信号」的那一半长什么样，就知道整数这一侧亏在哪</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数据这一关 · 07 · 异常值是错还是真｜为什么：那里把 32767 / 65535 / 2147483647 列为脏数据的判别信号。读完本章你会知道那三个数是怎么被制造出来的，以及你自己的 astype 正在制造它</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>07 · 把循环改写成数组运算｜为什么：那一章的套路 ② 用整数组号做 bincount。组号很多时用 int16 存看着省内存，但只要参与一次乘法就会回绕</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 09-log域运算.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>整数可能回绕，浮点数则可能在中间步骤先溢出。结果本身有限，也不保证写法稳定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s4">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. with np.errstate(all=&quot;raise&quot;) 能不能抓住 int32 最大值 +1？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. np.full(100, 30000, np.int16).sum() 是多少？dtype 是什么？为什么它没有溢出，而 raw * 2 溢出了？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. np.array([True]) + np.array([True]) 等于什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 数据里出现一撮值正好等于 32767，最可能的成因是什么？为什么值域检查抓不住 32768 -&gt; -32768 这种回绕？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>再预测一次：</strong>把 raw * np.int16(2) 的结果转成 int32，后两项是什么？分别转为 float32 的两个整数 2<strong>24 与 2</strong>24 + 1 还能区分吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 本节 int32 数组示例抓不住，np.array([2147483647], dtype=np.int32) + np.int32(1) 在 np.errstate(all=&quot;raise&quot;) 中仍回绕成 -2147483648。这不代表全部整数运算都如此：np.int16(32000) * np.int16(3) 的标量乘法会在 over=&quot;raise&quot; 下抛出 FloatingPointError。它不能替代整数数组的范围检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 3000000。64 位 NumPy 2.x 默认用 int64 累加这批 int16，这个总和装得下。指定 int16 累加得到 −14656。而 raw * np.int16(2) 在乘法阶段就让后两项变成 −15536、−3536，后面的求和没有机会恢复原值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. True（dtype 还是 bool）。布尔数组相加是逻辑或，不是 2。数 True 的个数要 .astype(int) 或直接 .sum()。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 最可能是某处 astype(np.int16)（或 int16 数组做了乘法）把超范围的值截断了 —— 32767 是 int16 的上界。值域检查抓不住 32768 -&gt; -32768，因为 −32768 是一个完全合法的 int16；只能靠「它和前后样本的关系不对劲」发现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>乘完再转换，后两项仍为 −15536、−3536，因为回绕已经发生。2<strong>24 与 2</strong>24 + 1 转为 float32 后也相同，都是 16777216，因为此处的相邻可表示数间距已经变成 2。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="_7">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="08-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">08-2</span>
+          <span class="chapter-card-title">astype 是截断，不是四舍五入；类型提升：NEP 50 之后的规则</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-log域运算.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09</span>
+          <span class="chapter-card-title">log 域运算：logaddexp、logsumexp 与 log1p</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1472 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>16c-3 · 流式输出：用户不该盯着空白屏幕等 · 智能体工程教程</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="智能体工程教程" data-progress-key="agent-progress" data-progress-file="16c-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">16c-3 · 流式输出：用户不该盯着空白屏幕等</span>
+  <span class="prevnext"><a href="16c-2.html" aria-label="上一页">←</a>
+  <a href="16c-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">智能体工程教程 · 16c-3</p>
+  <h1 id="page-title">16c-3 · 流式输出：用户不该盯着空白屏幕等</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>要流式，是因为首 token 时间（TTFT）比总时长更影响体感，常见做法是 SSE。JSON 没输出完就不是合法 JSON，所以流式增量和最终结构校验要分开处理。首 token 是一条分界线：之前可以在身份、幂等和总预算允许时静默重试，之后再重试就是推翻用户已经看到的内容。已经发出去的收不回来，错误和取消要贯穿整条链路，一路传到推理引擎。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 SSE 的基本形态和几个常见坑；说出流式增量与最终结构校验的两种解法；说出首 token 前后各能做什么；把取消从前端一路传到后端；说出工具调用在流式里各阶段前端该显示什么。</p>
+  <p class="prereq"><strong>先修：</strong>16c-1；AI 全栈 05（流式输出）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 9 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 为什么要流式：TTFT 比总时长更影响体感</a><a href="#s2">2. 怎么流：SSE 的基本形态</a><a href="#s3">3. 流式增量与最终结构校验要分开</a><a href="#s4">4. 流式下的错误处理：已经发出去的收不回来</a><a href="#s5">5. 中断与取消：用户关了页面，后端还在烧 token</a><a href="#s6">6. 流式让「重试」变复杂</a><a href="#s7">7. 工具调用在流式里长什么样</a><a href="#s8">回顾与衔接</a><a href="#_22">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>首 token 发出后还想静默重试。用户已经看到了内容，再重试就是推翻它（第 6 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 为什么要流式：TTFT 比总时长更影响体感</h2>
+  <p>TTFT（Time To First Token，首字延迟） 是用户从点下发送到看见第一个字的时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方案</th><th scope="col">TTFT</th><th scope="col">总时长</th><th scope="col">用户感受</th></tr></thead>
+  <tbody><tr><th scope="row">非流式</th><td>12 s</td><td>12 s</td><td>「是不是卡死了」——很多人 5 秒就重刷</td></tr><tr><th scope="row">流式</th><td>0.4 s</td><td>12 s</td><td>「它在思考，还挺快」——愿意读完</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>总时长一模一样。差别只在于用户有没有在等待期间获得反馈。这也是为什么优化 TTFT 的性价比通常远高于优化总吞吐——后者用户根本感知不到。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 怎么流：SSE 的基本形态</h2>
+  <p>服务端返回 Content-Type: text/event-stream，然后一帧一帧地往同一个连接里写，帧之间用空行分隔：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>要点</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>event: delta</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>data: {&quot;text&quot;: &quot;退&quot;}</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>event: delta</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>data: {&quot;text&quot;: &quot;款&quot;}</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>event: done</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>data: {&quot;chars&quot;: 128}</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>前端用 EventSource 或 fetch + ReadableStream 逐帧接收，把 text 累加进同一个气泡里。关键点：HTTP 状态码在第一帧发出去的那一刻就已经定死了 200——这条会在下面反复咬你。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>前端拼接的三个坑（每一个都会让你怀疑人生半天）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">坑</th><th scope="col">症状</th><th scope="col">修</th></tr></thead>
+  <tbody><tr><th scope="row">帧边界 ≠ 字符边界</th><td>中文变成乱码方块</td><td>网络分片会把一个 UTF-8 多字节字符切成两半。必须按字节缓冲、用流式解码器逐步解码，不能拿到一段就 decode</td></tr><tr><th scope="row">中间层在缓冲</th><td>本地好好的，上了线变成「等 12 秒然后一次性全出现」</td><td>反向代理默认开缓冲（Nginx 的 proxy_buffering）、CDN 也可能攒包。流式坏掉最常见的原因不在你的代码里</td></tr><tr><th scope="row">空闲连接被掐</th><td>长思考时连接莫名断开</td><td>中间设备会掐掉几十秒无数据的连接。定期发一个心跳注释帧保活</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 流式增量与最终结构校验要分开</h2>
+  <p>JSON 没输出完就不是合法 JSON。你没法把 {&quot;intent&quot;: &quot;ref 交给 json.loads。这意味着：可以增量展示经过处理的字段，但必须等完整响应后再做最终结构与业务校验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两种务实解法：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">解法</th><th scope="col">怎么做</th><th scope="col">适用</th></tr></thead>
+  <tbody><tr><th scope="row">① 先流文本，再补结构</th><td>面向用户的自然语言部分流式吐出；结构化字段在流结束后用第二次调用（或同一次的 tool_use 块）产出</td><td>结构只给后端用、用户看不见时</td></tr><tr><th scope="row">② 只对最终字段流式</th><td>schema 里把那个长文本字段（reply / summary）放在最后，用增量解析器只把这个字段的增量往外吐，其余字段等流结束再一次性校验</td><td>用户要看正文、后端也要结构时</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>还有一种「容错解析」的思路——边收边给残缺 JSON 补右括号强行解析。能用，但别拿它做决策：半截的枚举值 &quot;ref&quot; 和半截的数字 99（真值 998800）都是合法但错误的。用它驱动 UI 预览可以，用它触发退款不行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 流式下的错误处理：已经发出去的收不回来</h2>
+  <p>非流式时出错很简单——返回 500，前端显示「失败，请重试」。流式时你已经回了 200 并且吐了 300 个字，这时上游断了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">问题</th><th scope="col">处理</th></tr></thead>
+  <tbody><tr><th scope="row">状态码用不了了</th><td>错误必须走流内错误事件（event: error），前端要能处理「200 + 半截内容 + error 帧」这种组合</td></tr><tr><th scope="row">半截内容怎么办</th><td>要么在末尾追加明确的「以上回答未完成」标记，要么整块置灰。最糟的是什么都不做——用户会把半句话当成完整答案</td></tr><tr><th scope="row">谁断的要分清</th><td>「上游模型断了」要重试或降级，「客户端断了」应该立刻停止一切工作。两者的日志和指标必须分开，混在一起你会以为服务在抖</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 中断与取消：用户关了页面，后端还在烧 token</h2>
+  <p>浏览器标签一关，TCP 连接断开，但你的后端协程可能毫不知情，继续把模型的 2000 个 output token 生成完。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>粗糙的量级感：</strong>一次长回答 2000 output token，如果 10% 的会话被用户中途放弃且没有取消传播，你就白付了 10% 的输出成本——而且这部分完全不产生任何用户价值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>取消要穿透整条调用栈：</strong>HTTP 层检测到断开 → 通知模型调用层关闭上游流 → 正在跑的工具调用也要能被打断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 取消传播：客户端断开 → 关掉上游模型流 → 别再烧 token（框架无关）</span>
+<span class="k">import</span><span> contextlib</span>
+<span class="k">import</span><span> threading</span>
+
+
+<span class="k">class</span><span> Cancellation:</span>
+<span class="s2">    """一个能被多处观察的取消信号。HTTP 层 / 模型调用层 / 工具执行层共用同一个。"""</span>
+
+<span class="k">    def</span><span> __init__(self):</span>
+<span>        self._flag = threading.Event()</span>
+
+<span class="k">    def</span><span class="nf"> cancel</span><span>(self):</span>
+<span>        self._flag.set()</span>
+
+<span class="nf">    @</span><span class="nb">property</span>
+<span class="k">    def</span><span class="nf"> cancelled</span><span>(self):</span>
+<span class="k">        return</span><span> self._flag.is_set()</span>
+
+<span class="k">    def</span><span class="nf"> check</span><span>(self):</span>
+<span class="k">        if</span><span> self.cancelled:</span>
+<span class="k">            raise</span><span class="nb"> RuntimeError</span><span>(</span><span class="s2">"客户端已断开"</span><span>)     </span><span class="c1"># ⭐ 用异常让整条调用栈一起退出</span>
+
+
+<span class="k">def</span><span class="nf"> log_abandoned</span><span>(info):</span>
+<span class="s2">    """把「被放弃的生成」单独记一笔，才能算出白烧了多少钱。"""</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"abandoned:"</span><span>, info)</span>
+
+
+<span class="nf">@contextlib.contextmanager</span>
+<span class="k">def</span><span class="nf"> upstream_stream</span><span>(open_stream, cancel, **kw):</span>
+<span>    s = open_stream(**kw)                          </span><span class="c1"># 换成任意 SDK 的 stream 入口</span>
+<span class="k">    try</span><span>:</span>
+<span class="k">        yield</span><span> s</span>
+<span class="k">    finally</span><span>:</span>
+<span>        s.close()                                  </span><span class="c1"># ⭐ finally 里关：取消/异常/正常结束都会走到</span>
+<span class="k">        if</span><span> cancel.cancelled:</span>
+<span>            log_abandoned({</span><span class="s2">"cancelled"</span><span>: </span><span class="k">True</span><span>})  </span><span class="c1"># 不记录 prompt、凭证或原始调用参数</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>取消示例只演示共享信号与 finally 清理；HTTP 断开检测、迭代中 check、上游超时和工具取消需由适配器连接并实际验证。关闭客户端流也不能证明远端副作用已撤销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">6. 流式让「重试」变复杂</h2>
+  <p>非流式时重试是隐形的——用户只知道等了久一点。流式时重试意味着用户已经看见的内容要被推翻。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>首 token 是一条清晰的分界线：</strong>首 token 之前也只能在身份、幂等与总预算允许时静默重试；首 token 之后，重试就是在打用户的脸。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>这条线的直接推论：</strong>所有可能失败的准备工作都必须挤在第一个 token 之前。鉴权、取上下文、拉用户档案、输入侧护栏检查——全部前置。一旦开始吐字，你就失去了「假装什么都没发生」的权利。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>首 token 之后真出错了，只有三个体面选项：追加一句说明并保留已发内容、把气泡置灰并给一个「重新生成」按钮（由用户发起，不是你偷偷替换）、或者对高风险内容整块清空并给兜底文案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s7">7. 工具调用在流式里长什么样</h2>
+  <p>一次「回答」往往不是一条流，而是几段流拼起来的：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">阶段</th><th scope="col">前端该显示什么</th></tr></thead>
+  <tbody><tr><th scope="row">流文本</th><td>正常打字机效果</td></tr><tr><th scope="row">遇到工具调用，模型停下</th><td>「正在查询订单…」——不是转圈，是具体在干什么</td></tr><tr><th scope="row">后端执行工具</th><td>同上；超时要有单独提示</td></tr><tr><th scope="row">结果回灌，继续流</th><td>接着刚才的位置继续吐字</td></tr><tr><th scope="row">结束</th><td>收尾</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>所以前端状态机至少要有 thinking / streaming / tool_running / done / error 五态，只有 loading 和 done 两态的前端接不住这个模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s8">回顾与衔接</h2>
+  <p>流式前完成身份与已知前置检查；已发内容不能收回，错误与取消须贯穿链路。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AI基础设施 20 · 推理服务化｜为什么：本章的「取消」在推理引擎那一侧对应什么：那一章 20-5 第 1 节把「超时与取消」列为生产必备五件事之一 —— 客户端一断开就要立刻停止生成并释放 KV Cache，否则用户关了页面、服务器还在为他生成 2000 个 token，占着槽位不放。分界：那边是自建推理服务要做的事，本章和《AI 全栈》05 是调用方要做的事</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《AI 全栈》05 · 流式输出 · 10 · 把流式接到界面上｜为什么：本章讲流式的设计（为什么要、护栏怎么配合），那两章讲它的工程链路和坑：SSE 报文格式、反向代理/压缩中间件会把流吃掉、头已经发出去了没法再返回 500（所以错误只能作为流里的一帧）、浏览器端 EventSource 带不了 Authorization、边流边渲染 Markdown 必须净化。要真把流式做对，那两章是必读的另一半</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>16c-4 讲护栏：三层护栏、站在链路哪里，以及审核模型本身也会错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_22">✅ 检查点</h2>
+  <p>1. 为什么流式增量与最终结构校验需要协调？两种务实解法是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 「首 token 是一条分界线」——这条线的两侧分别能做什么、不能做什么？它的直接推论是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 因为 JSON 没输出完就不是合法 JSON，你不能同时要「一开口有字」和「拿到完整结构」。解法：① 先流文本再补结构；② 只对最终字段流式——把长文本字段放在 schema 最后，只增量吐它。容错解析可以驱动 UI 预览，不能驱动决策。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 首 token 之前可在身份、幂等与总预算允许时静默重试；之后重试就是推翻用户已经看见的内容。推论：所有可能失败的准备工作（鉴权、取上下文、输入侧护栏）都必须前置到第一个 token 之前。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="16c-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">16c-2</span>
+          <span class="chapter-card-title">一段框架无关的可跑代码；合成复盘：只校验格式</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="16c-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">16c-4</span>
+          <span class="chapter-card-title">护栏：三层护栏、放在哪里、审核模型也会错</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

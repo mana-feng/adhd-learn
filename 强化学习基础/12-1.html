@@ -1,0 +1,1567 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>12-1 · 为什么需要 RLHF？三个阶段与奖励模型怎么训 · 强化学习基础</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="强化学习基础" data-progress-key="rl-progress" data-progress-file="12-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">12-1 · 为什么需要 RLHF？三个阶段与奖励模型怎么训</span>
+  <span class="prevnext"><a href="12-RLHF全流程.html" aria-label="上一页">←</a>
+  <a href="12-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">强化学习基础 · 12-1</p>
+  <h1 id="page-title">12-1 · 为什么需要 RLHF？三个阶段与奖励模型怎么训</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>经典 RLHF 把人的比较学成奖励，再用奖励更新策略：SFT 用示范得到起点，奖励模型从偏好对里学评分，最后用 PPO 按奖励更新策略。奖励模型用 Bradley–Terry 损失 −log σ(Δr) 训练，只关心同一提示下两个回答的分数差，不关心绝对值。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 SFT 之后为什么还可能需要偏好反馈；说出三个阶段各自产出什么；用 Bradley–Terry 损失说明两个分数同时加 100 时损失为什么不变；说出奖励模型的三个真实问题。</p>
+  <p class="prereq"><strong>先修：</strong>策略与价值估计、PPO。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 经典 RLHF 的依赖</a><a href="#s2">2. 为什么需要它</a><a href="#s3">3. 三个阶段</a><a href="#s4">4. 阶段 2：奖励模型怎么训</a><a href="#s5">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  <script type="application/json" id="formula-help-data">[{"parts":[{"title":"Δr：同题两个回答的奖励分差","meaning":"奖励模型给标注赢家的分数，减去给标注输家的分数；两份回答对应同一个提示 x。","role":"Bradley–Terry 模型把这个差送进 sigmoid 来拟合偏好。分差比绝对分数重要，奖励分数本身不是客观质量刻度。","example":"赢家 2 分、输家 1 分，Δr=1。两者同时加 10 分，差仍然是 1。","html":"\u003cspan class=\"katex-display\">\u003cspan class=\"katex\">\u003cspan class=\"katex-mathml\">\u003cmath xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">\u003csemantics>\u003cmrow>\u003cmi>r\u003c/mi>\u003cmo stretchy=\"false\">(\u003c/mo>\u003cmi>x\u003c/mi>\u003cmo separator=\"true\">,\u003c/mo>\u003cmsub>\u003cmi>y\u003c/mi>\u003cmrow>\u003cmi>w\u003c/mi>\u003cmi>i\u003c/mi>\u003cmi>n\u003c/mi>\u003c/mrow>\u003c/msub>\u003cmo stretchy=\"false\">)\u003c/mo>\u003cmo>−\u003c/mo>\u003cmi>r\u003c/mi>\u003cmo stretchy=\"false\">(\u003c/mo>\u003cmi>x\u003c/mi>\u003cmo separator=\"true\">,\u003c/mo>\u003cmsub>\u003cmi>y\u003c/mi>\u003cmrow>\u003cmi>l\u003c/mi>\u003cmi>o\u003c/mi>\u003cmi>s\u003c/mi>\u003cmi>e\u003c/mi>\u003c/mrow>\u003c/msub>\u003cmo stretchy=\"false\">)\u003c/mo>\u003c/mrow>\u003cannotation encoding=\"application/x-tex\">r(x,y_{win})-r(x,y_{lose})\u003c/annotation>\u003c/semantics>\u003c/math>\u003c/span>\u003cspan class=\"katex-html\" aria-hidden=\"true\">\u003cspan class=\"base\">\u003cspan class=\"strut\" style=\"height:1em;vertical-align:-0.25em;\">\u003c/span>\u003cspan class=\"mord mathnormal\" style=\"margin-right:0.02778em;\">r\u003c/span>\u003cspan class=\"mopen\">(\u003c/span>\u003cspan class=\"mord mathnormal\">x\u003c/span>\u003cspan class=\"mpunct\">,\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.1667em;\">\u003c/span>\u003cspan class=\"mord\">\u003cspan class=\"mord mathnormal\" style=\"margin-right:0.03588em;\">y\u003c/span>\u003cspan class=\"msupsub\">\u003cspan class=\"vlist-t vlist-t2\">\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.3117em;\">\u003cspan style=\"top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;\">\u003cspan class=\"pstrut\" style=\"height:2.7em;\">\u003c/span>\u003cspan class=\"sizing reset-size6 size3 mtight\">\u003cspan class=\"mord mtight\">\u003cspan class=\"mord mathnormal mtight\" style=\"margin-right:0.02691em;\">w\u003c/span>\u003cspan class=\"mord mathnormal mtight\">in\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"vlist-s\">​\u003c/span>\u003c/span>\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.15em;\">\u003cspan>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"mclose\">)\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.2222em;\">\u003c/span>\u003cspan class=\"mbin\">−\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.2222em;\">\u003c/span>\u003c/span>\u003cspan class=\"base\">\u003cspan class=\"strut\" style=\"height:1em;vertical-align:-0.25em;\">\u003c/span>\u003cspan class=\"mord mathnormal\" style=\"margin-right:0.02778em;\">r\u003c/span>\u003cspan class=\"mopen\">(\u003c/span>\u003cspan class=\"mord mathnormal\">x\u003c/span>\u003cspan class=\"mpunct\">,\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.1667em;\">\u003c/span>\u003cspan class=\"mord\">\u003cspan class=\"mord mathnormal\" style=\"margin-right:0.03588em;\">y\u003c/span>\u003cspan class=\"msupsub\">\u003cspan class=\"vlist-t vlist-t2\">\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.3361em;\">\u003cspan style=\"top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;\">\u003cspan class=\"pstrut\" style=\"height:2.7em;\">\u003c/span>\u003cspan class=\"sizing reset-size6 size3 mtight\">\u003cspan class=\"mord mtight\">\u003cspan class=\"mord mathnormal mtight\" style=\"margin-right:0.01968em;\">l\u003c/span>\u003cspan class=\"mord mathnormal mtight\">ose\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"vlist-s\">​\u003c/span>\u003c/span>\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.15em;\">\u003cspan>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"mclose\">)\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>"}]},{"parts":[{"title":"−log σ：把偏好概率变成损失","meaning":"先用 sigmoid 把分差映射到 0 与 1 之间，再取负对数；这里希望损失越小越好。","role":"它惩罚模型没有给标注赢家更高分的情况。拟合了标签不代表标签正确，也不意味着回答事实正确。","example":"Δr=0 时 σ=0.5，损失约 0.693；Δr=1 时，损失约 0.313。","html":"\u003cspan class=\"katex-display\">\u003cspan class=\"katex\">\u003cspan class=\"katex-mathml\">\u003cmath xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">\u003csemantics>\u003cmrow>\u003cmo>−\u003c/mo>\u003cmi>log\u003c/mi>\u003cmo>⁡\u003c/mo>\u003cmi>σ\u003c/mi>\u003cmo stretchy=\"false\">(\u003c/mo>\u003cmi mathvariant=\"normal\">Δ\u003c/mi>\u003cmi>r\u003c/mi>\u003cmo stretchy=\"false\">)\u003c/mo>\u003c/mrow>\u003cannotation encoding=\"application/x-tex\">-\\log\\sigma(\\Delta r)\u003c/annotation>\u003c/semantics>\u003c/math>\u003c/span>\u003cspan class=\"katex-html\" aria-hidden=\"true\">\u003cspan class=\"base\">\u003cspan class=\"strut\" style=\"height:1em;vertical-align:-0.25em;\">\u003c/span>\u003cspan class=\"mord\">−\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.1667em;\">\u003c/span>\u003cspan class=\"mop\">lo\u003cspan style=\"margin-right:0.01389em;\">g\u003c/span>\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.1667em;\">\u003c/span>\u003cspan class=\"mord mathnormal\" style=\"margin-right:0.03588em;\">σ\u003c/span>\u003cspan class=\"mopen\">(\u003c/span>\u003cspan class=\"mord\">Δ\u003c/span>\u003cspan class=\"mord mathnormal\" style=\"margin-right:0.02778em;\">r\u003c/span>\u003cspan class=\"mclose\">)\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>"}]}]</script>
+  
+<p><strong>最容易卡在哪：</strong>以为奖励模型学的是绝对分数。损失只看分数差，两个分数同时加 100，损失不变（第 4 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 监督微调（SFT）：用示范得到起点</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 奖励模型（RM）：复核偏好对，再训练评分</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 策略更新（PPO）：用奖励更新，再独立检查质量</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 经典 RLHF 的依赖</h2>
+  <p>例如，同一个问题有 A、B 两个答案。你更愿意选 A，却很难手写一个函数，自动给所有可能的答案准确打分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>经典做法是用比较训练奖励模型，再让语言模型尝试得到更高分。奖励模型是人的判断的代理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 为什么需要它</h2>
+  <p>示范给出写法，比较提供取舍。SFT 已能改善指令遵循；面对多个可行回答，还要看它们满足目标的程度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">已有训练</th><th scope="col">它提供什么信号</th><th scope="col">还缺什么</th></tr></thead>
+  <tbody><tr><th scope="row">预训练</th><td>给定前文，预测后续 token</td><td>这个续写是否符合当前用户的目标</td></tr><tr><th scope="row">SFT（监督微调）</th><td>提高优质示范回答的概率</td><td>没被选中的回答哪里更差、不同目标冲突时怎么取舍</td></tr><tr><th scope="row">偏好反馈</th><td>同一提示下，更偏好哪个回答</td><td>偏好是否可靠、能否推广到新问题。医学回答或长证明的比较仍可能昂贵。</td></tr><tr><th scope="row">怎样组合</th><td>SFT 和偏好训练可以互补。这里讲 InstructGPT 式经典流程；其他对齐方案也可利用偏好数据。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>SFT 本身就能改善指令遵循，也能泛化到没见过的例子，不是只能复读示范。奖励模型的训练同样是监督学习；下一章的 DPO也能直接学习偏好对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>比较有时比从零写答案省力，但不是永远更容易、更便宜。判断医学回答是否正确、长证明有没有漏洞，仍可能需要专业知识和大量时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>“有帮助”“礼貌”也不是完全不能写进损失函数：难的是得到一个可靠、覆盖目标场景的监督信号，而不是这些词不能出现在数学里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>InstructGPT 的训练方法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 三个阶段</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig" data-fig="rlhf_pipeline"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 732 418" role="img" aria-label="RLHF 的三个阶段" class="wb-svg" data-wb-styled="1" style="--wb-max-w:700px" data-wb-wide="1"><defs><marker id="a7__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-orange-ink,#944618)" /></marker><marker id="a7l__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-blue-ink,#1e4b7a)" /></marker><marker id="a7g__f1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="var(--wb-green-ink,#175c48)" /></marker></defs><path aria-hidden="true" d="M2 3 Q345.6 -2 718 3 L717 403 Q396 408 2 403 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<rect x="40" y="86" width="180" height="128" rx="12" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="2.2" /><text class="dia-t" x="130" y="116" font-size="14.5" text-anchor="middle" fill="var(--wb-blue-ink,#1e4b7a)" font-weight="700">① SFT</text><text class="dia-t" x="130" y="138" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">监督微调</text><text class="dia-t" x="130" y="168" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">人写的示范回答</text><text class="dia-t" x="130" y="188" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">→ 教它「大概该长什么样」</text><rect x="260" y="86" width="180" height="128" rx="12" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2.2" /><text class="dia-t" x="350" y="116" font-size="14.5" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">② 奖励模型</text><text class="dia-t" x="350" y="138" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">学人的偏好</text><text class="dia-t" x="350" y="168" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">人对 A/B 排序</text><text class="dia-t" x="350" y="188" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">→ 训一个会打分的模型</text><rect x="480" y="86" width="180" height="128" rx="12" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-green-ink,#175c48)" stroke-width="2.2" /><text class="dia-t" x="570" y="116" font-size="14.5" text-anchor="middle" fill="var(--wb-green-ink,#175c48)" font-weight="700">③ PPO</text><text class="dia-t" x="570" y="138" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">用奖励优化策略</text><text class="dia-t" x="570" y="168" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">模型生成 → RM 打分</text><text class="dia-t" x="570" y="188" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">→ 策略梯度更新</text><line x1="226" y1="150" x2="254" y2="150" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#a7__f1)" /><line x1="446" y1="150" x2="474" y2="150" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#a7__f1)" /><rect x="480" y="240" width="180" height="46" rx="9" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="570" y="262" font-size="11.5" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">KL 惩罚：别离 SFT 太远</text><text class="dia-t" x="570" y="279" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">降低偏离风险，不保证质量</text><path d="M130 214 L130 300 L480 300 L480 286" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" stroke-dasharray="6 5" marker-end="url(#a7__f1)" /><text class="dia-t" x="300" y="316" font-size="11" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">① 的模型同时作为 PPO 的「参照系」</text><text class="dia-t" x="350" y="32" font-size="13.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">三个阶段，三种不同的数据，解决三个不同的问题</text><text class="dia-t" x="350" y="348" font-size="12.5" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">⭐ 只有第③步是真正的强化学习 —— 前两步都是监督学习</text><text class="dia-t" x="350" y="370" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">KL 与奖励分数不是质量证明，还需独立评估和验证。</text></svg><figcaption>看虚线：监督微调还给策略更新提供参考。前两步是监督学习，只有 PPO 是强化学习。依据：InstructGPT §3.5。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">阶段</th><th scope="col">输入</th><th scope="col">产出和去向</th></tr></thead>
+  <tbody><tr><th scope="row">监督微调（SFT）</th><td>指令与优质示范回答</td><td>策略起点。它可以生成后续比较用的候选，也可冻结用作第 3 步的参考。</td></tr><tr><th scope="row">奖励模型（RM）</th><td>同一提示的候选回答及人的比较或排序</td><td>能给“提示 + 回答”打标量分数的模型；作为第 3 步的评分器。</td></tr><tr><th scope="row">策略更新（PPO）</th><td>当前策略生成的回答、冻结 RM 的得分及冻结参考模型的概率</td><td>从 SFT 起点更新策略。用独立评估检查是否更符合目标。SFT 或 RM 可以复用；也可收集新比较后迭代。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是一次训练周期的依赖顺序。可以复用已有 SFT 或 RM，也可以收集新比较后迭代，不要求每次都从第一步重新开始。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 阶段 2：奖励模型怎么训</h2>
+  <p>同一提示下，让模型预测“标注者更愿意选谁”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如比较两份对量子纠缠的解释时，标注者可偏好更清楚、有类比且注明类比边界的回答，同时核查事实是否正确。后面的退款例会把这两条标准分开记录。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先定义一个差：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi mathvariant="normal">Δ</mi><mi>r</mi><mo>=</mo><mrow><mi>r</mi><mo stretchy="false">(</mo><mi>x</mi><mo separator="true">,</mo><msub><mi>y</mi><mrow><mi>w</mi><mi>i</mi><mi>n</mi></mrow></msub><mo stretchy="false">)</mo><mo>−</mo><mi>r</mi><mo stretchy="false">(</mo><mi>x</mi><mo separator="true">,</mo><msub><mi>y</mi><mrow><mi>l</mi><mi>o</mi><mi>s</mi><mi>e</mi></mrow></msub><mo stretchy="false">)</mo></mrow></mrow><annotation encoding="application/x-tex">\Delta r=\htmlData{fh=0-0}{r(x,y_{win})-r(x,y_{lose})}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord">Δ</span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="enclosing" data-fh="0-0"><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mopen">(</span><span class="mord mathnormal">x</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.02691em;">w</span><span class="mord mathnormal mtight">in</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mopen">(</span><span class="mord mathnormal">x</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.03588em;">y</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.0359em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.01968em;">l</span><span class="mord mathnormal mtight">ose</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mclose">)</span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>x 是同一条提示；y_win、y_lose 分别是被选中与未选中的回答。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>r 是奖励模型输出的分数。下标说的是这次标注的偏好，不是客观真假的判决。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Bradley–Terry 模型把分数差变成偏好概率：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>P</mi><mo stretchy="false">(</mo><mi>w</mi><mi>i</mi><mi>n</mi><mo>≻</mo><mi>l</mi><mi>o</mi><mi>s</mi><mi>e</mi><mo>∣</mo><mi>x</mi><mo stretchy="false">)</mo><mo>=</mo><mi>σ</mi><mo stretchy="false">(</mo><mi mathvariant="normal">Δ</mi><mi>r</mi><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">P(win\succ lose\mid x)=\sigma(\Delta r)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.13889em;">P</span><span class="mopen">(</span><span class="mord mathnormal" style="margin-right:0.02691em;">w</span><span class="mord mathnormal">in</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">≻</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.01968em;">l</span><span class="mord mathnormal">ose</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">∣</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal">x</span><span class="mclose">)</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">σ</span><span class="mopen">(</span><span class="mord">Δ</span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mclose">)</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一对样本的训练损失为：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>L</mi><mo>=</mo><mrow><mo>−</mo><mi>log</mi><mo>⁡</mo><mi>σ</mi><mo stretchy="false">(</mo><mi mathvariant="normal">Δ</mi><mi>r</mi><mo stretchy="false">)</mo></mrow></mrow><annotation encoding="application/x-tex">L=\htmlData{fh=1-0}{-\log\sigma(\Delta r)}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal">L</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="enclosing" data-fh="1-0"><span class="mord">−</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mop">lo<span style="margin-right:0.01389em;">g</span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.03588em;">σ</span><span class="mopen">(</span><span class="mord">Δ</span><span class="mord mathnormal" style="margin-right:0.02778em;">r</span><span class="mclose">)</span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">计算或判断</th><th scope="col">读数</th></tr></thead>
+  <tbody><tr><th scope="row">分数差为 0 或 1</th><td>选中概率分别为 0.5 和约 0.731。训练推动被选回答的相对分数变高。标签仍可能有噪声，不能把每对分差都无限拉大。</td></tr><tr><th scope="row">给两个分数都加 100</th><td>同一提示的分数差与损失都不变。8 分不能读成 80% 正确；跨提示的绝对分数也未必可比。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="rlhf-rm-example">可运行的小实验：只检查损失和梯度</h3>
+  <p>下面需要 PyTorch。用两对人为设定的分数代替 RM 输出，保留真实训练中的 logsigmoid 损失；它不是一个已经训练好的文本奖励模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn.functional </span><span class="k">as</span><span> F</span>
+
+<span class="c1"># 第一对：被选中的回答已经领先；第二对：它暂时落后。</span>
+<span>r_win = torch.tensor([</span><span class="mi">1.0</span><span>, -</span><span class="mi">0.5</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>r_lose = torch.tensor([</span><span class="mi">0.0</span><span>, </span><span class="mi">0.5</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>gap = r_win - r_lose</span>
+<span>loss = -F.logsigmoid(gap).mean()</span>
+
+<span>shifted = -F.logsigmoid((r_win + </span><span class="mi">100</span><span>) - (r_lose + </span><span class="mi">100</span><span>)).mean()</span>
+<span class="k">assert</span><span> torch.allclose(loss, shifted)</span>
+<span>loss.backward()</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"偏好概率:"</span><span>, [</span><span class="nb">round</span><span>(v, </span><span class="mi">3</span><span>) </span><span class="k">for</span><span> v </span><span class="k">in</span><span> gap.detach().sigmoid().tolist()])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"平均损失:"</span><span>, </span><span class="nb">round</span><span>(loss.item(), </span><span class="mi">6</span><span>))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"win 的梯度:"</span><span>, [</span><span class="nb">round</span><span>(v, </span><span class="mi">3</span><span>) </span><span class="k">for</span><span> v </span><span class="k">in</span><span> r_win.grad.tolist()])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">人为设定的两对分数</th><th scope="col">代码读数</th></tr></thead>
+  <tbody><tr><th scope="row">偏好概率</th><td>[0.731, 0.269]</td></tr><tr><th scope="row">平均损失</th><td>0.813262</td></tr><tr><th scope="row">win 梯度</th><td>[−0.134, −0.366]。梯度下降提高 win 分数，暂时排错的第二对推动更大。真实训练还要把梯度传回 RM 参数。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_4">奖励模型的三个真实问题</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">问题</th><th scope="col">为什么会发生</th><th scope="col">怎样检查</th></tr></thead>
+  <tbody><tr><th scope="row">标注噪声与分歧</th><td>标准含糊、事实难判断，或不同人本来就有不同偏好</td><td>记录标注规范、分歧与复核方式；按提示分组划分训练/验证集</td></tr><tr><th scope="row">长度、格式等捷径</th><td>在数据中，“较长”碰巧与“更好”相关</td><td>匹配长度再比较；随机左右位置；检查短而正确的答案是否被低估</td></tr><tr><th scope="row">分布漂移</th><td>新策略产生的回答与训练 RM 时不同</td><td>用新策略回答做独立抽评，覆盖高分、低分与异常样本</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">评估口径</th><th scope="col">示例或限制</th></tr></thead>
+  <tbody><tr><th scope="row">两名标注者是否同意</th><td>InstructGPT 的训练标注者约为 72.6%，保留标注者约为 77.3%。这是该论文第 3.4 节的特定设置，70%–80% 不是统一的精度上限。</td></tr><tr><th scope="row">RM 是否预测对</th><td>预测单个标签和预测多人共识要分别统计。RM 在原分布也可能有误差；反复优化会放大可利用的误差，验证集分数不足以证明优化后的质量。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>要定位标注分歧，可检查同一人换顺序后是否改票。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>三个阶段的产出依次是策略起点、奖励模型和更新后的策略；奖励模型只学同一提示下的分数差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>全景导论主线 4 · 它怎样从续写机变助手｜为什么：这一步在预训练、SFT 与偏好优化中的位置</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>12-2 讲偏好标注怎样复核，以及策略优化时怎样认出奖励攻击。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. SFT 已经能改善指令遵循，为什么还可能需要偏好反馈？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 经典 RLHF 三个阶段分别产出什么？第三阶段还会用到第一阶段的什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 奖励模型的损失关心分数差还是绝对值？两个分数同时加 100 会怎样？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 标注噪声、长度捷径、分布漂移分别是什么？70%–80% 是统一上限吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. SFT 学示范并能泛化；偏好对额外提供候选间的取舍。不是“监督学习不能对齐”，RM 训练本身也是监督学习。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. SFT 得到策略起点；比较数据训出 RM；在线优化更新策略。第三步还用 SFT 初始化策略，并常以冻结 SFT 作参考。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. Bradley–Terry 损失为 −log σ(Δr)，关心同一提示下的分数差。共同加 100 不改变差与损失。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 人可能出错或有不同偏好；RM 可能用长度代替质量；新策略可能离开 RM 的训练分布。特定标注者的一致率不是模型的统一精度上限。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="12-RLHF全流程.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12</span>
+          <span class="chapter-card-title">RLHF 全流程</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="12-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">12-2</span>
+          <span class="chapter-card-title">换了显示顺序还选同一个吗？复核偏好与奖励攻击</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1585 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05-1 · 像素空间哪里贵；把扩散搬进潜空间 · 扩散模型</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="扩散模型" data-progress-key="diff-progress" data-progress-file="05-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">05-1 · 像素空间哪里贵；把扩散搬进潜空间</span>
+  <span class="prevnext"><a href="05-Latent-Diffusion.html" aria-label="上一页">←</a>
+  <a href="05-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">扩散模型 · 05-1</p>
+  <h1 id="page-title">05-1 · 像素空间哪里贵；把扩散搬进潜空间</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>Latent Diffusion 把反复去噪放在较小的潜变量上做，最后用解码器变回图像。在 SD 1.x 的例子里，512×512×3 的图编码成 64×64×4 的潜变量，元素数从 786,432 变成 16,384，是原来的 1/48。像素空间里有的操作确实贵，比如一层 128→128 的 3×3 卷积在 512×512 上约 77.31 GFLOPs；但「137 GB 注意力矩阵」只在每个像素一个 token、全局注意力、完整保存矩阵的假设下成立。训练、文生图、图生图三条流程里，编码器和解码器出现的时机各不相同。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>算出像素和潜变量的元素数；说出 137.44 GB 是按哪些假设算出来的；说出训练、文生图、图生图三条流程里编码器和解码器各在什么时候出现；写出潜空间的加噪公式并说明 z₀ 是什么。</p>
+  <p class="prereq"><strong>先修：</strong>04 DDIM 与采样加速。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. Latent Diffusion 改的是什么</a><a href="#s2">2. 先把账算出来：像素空间的哪些操作很贵</a><a href="#s3">3. 把扩散搬进潜空间：先分清你正在做哪件事</a><a href="#s4">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  <script type="application/json" id="formula-help-data">[{"parts":[{"title":"全像素注意力矩阵有多大","meaning":"假设每个像素都是一个 token，N² 就是一张完整、稠密注意力分数矩阵的元素数。这里统计的是单个样本、单个注意力头的一张矩阵。","role":"它说明空间长度变大后，显式存储全局注意力矩阵为什么昂贵，从而引出在较小潜空间工作的动机。","example":"512² 个 token 产生 68,719,476,736 个元素。每个元素 2 字节时约为 137.44 GB（128 GiB）。这是特定显式矩阵的算账，不是所有像素扩散模型必需的显存；多分辨率网络和不显式存整张矩阵的实现不满足该假设。","html":"\u003cspan class=\"katex-display\">\u003cspan class=\"katex\">\u003cspan class=\"katex-mathml\">\u003cmath xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">\u003csemantics>\u003cmrow>\u003cmsup>\u003cmi>N\u003c/mi>\u003cmn>2\u003c/mn>\u003c/msup>\u003cmo>=\u003c/mo>\u003cmn>68719476736\u003c/mn>\u003c/mrow>\u003cannotation encoding=\"application/x-tex\">N^2=68719476736\u003c/annotation>\u003c/semantics>\u003c/math>\u003c/span>\u003cspan class=\"katex-html\" aria-hidden=\"true\">\u003cspan class=\"base\">\u003cspan class=\"strut\" style=\"height:0.8641em;\">\u003c/span>\u003cspan class=\"mord\">\u003cspan class=\"mord mathnormal\" style=\"margin-right:0.10903em;\">N\u003c/span>\u003cspan class=\"msupsub\">\u003cspan class=\"vlist-t\">\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.8641em;\">\u003cspan style=\"top:-3.113em;margin-right:0.05em;\">\u003cspan class=\"pstrut\" style=\"height:2.7em;\">\u003c/span>\u003cspan class=\"sizing reset-size6 size3 mtight\">\u003cspan class=\"mord mtight\">2\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.2778em;\">\u003c/span>\u003cspan class=\"mrel\">=\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.2778em;\">\u003c/span>\u003c/span>\u003cspan class=\"base\">\u003cspan class=\"strut\" style=\"height:0.6444em;\">\u003c/span>\u003cspan class=\"mord\">68719476736\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>"}]},{"parts":[{"title":"加到潜变量上的噪声尺度","meaning":"把单位方差高斯噪声乘以当前时间的噪声标准差，再与缩小的干净潜变量相加。这里的 z 是扩散模型使用的潜变量，不是输入像素。","role":"这一项给潜空间去噪训练制造带噪输入；去噪模型要从 z_t 学会预测噪声或等价目标。编码器负责得到干净潜变量，不负责在每个去噪步重复编码图像。","example":"若 ᾱ_t = 0.25，噪声系数为 √0.75，噪声项的每维方差为 0.75。信号项的方差还取决于 z_0 的尺度；不能把 0.25 直接读成任意潜分布的信号方差。","html":"\u003cspan class=\"katex-display\">\u003cspan class=\"katex\">\u003cspan class=\"katex-mathml\">\u003cmath xmlns=\"http://www.w3.org/1998/Math/MathML\" display=\"block\">\u003csemantics>\u003cmrow>\u003cmsqrt>\u003cmrow>\u003cmn>1\u003c/mn>\u003cmo>−\u003c/mo>\u003cmsub>\u003cmover accent=\"true\">\u003cmi>α\u003c/mi>\u003cmo>ˉ\u003c/mo>\u003c/mover>\u003cmi>t\u003c/mi>\u003c/msub>\u003c/mrow>\u003c/msqrt>\u003cmtext> \u003c/mtext>\u003cmi>ϵ\u003c/mi>\u003c/mrow>\u003cannotation encoding=\"application/x-tex\">\\sqrt{1-\\bar\\alpha_t}\\,\\epsilon\u003c/annotation>\u003c/semantics>\u003c/math>\u003c/span>\u003cspan class=\"katex-html\" aria-hidden=\"true\">\u003cspan class=\"base\">\u003cspan class=\"strut\" style=\"height:1.04em;vertical-align:-0.1589em;\">\u003c/span>\u003cspan class=\"mord sqrt\">\u003cspan class=\"vlist-t vlist-t2\">\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.8811em;\">\u003cspan class=\"svg-align\" style=\"top:-3em;\">\u003cspan class=\"pstrut\" style=\"height:3em;\">\u003c/span>\u003cspan class=\"mord\" style=\"padding-left:0.833em;\">\u003cspan class=\"mord\">1\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.2222em;\">\u003c/span>\u003cspan class=\"mbin\">−\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.2222em;\">\u003c/span>\u003cspan class=\"mord\">\u003cspan class=\"mord accent\">\u003cspan class=\"vlist-t\">\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.5678em;\">\u003cspan style=\"top:-3em;\">\u003cspan class=\"pstrut\" style=\"height:3em;\">\u003c/span>\u003cspan class=\"mord mathnormal\" style=\"margin-right:0.0037em;\">α\u003c/span>\u003c/span>\u003cspan style=\"top:-3em;\">\u003cspan class=\"pstrut\" style=\"height:3em;\">\u003c/span>\u003cspan class=\"accent-body\" style=\"left:-0.2222em;\">\u003cspan class=\"mord\">ˉ\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"msupsub\">\u003cspan class=\"vlist-t vlist-t2\">\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.2806em;\">\u003cspan style=\"top:-2.55em;margin-left:-0.0037em;margin-right:0.05em;\">\u003cspan class=\"pstrut\" style=\"height:2.7em;\">\u003c/span>\u003cspan class=\"sizing reset-size6 size3 mtight\">\u003cspan class=\"mord mathnormal mtight\">t\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"vlist-s\">​\u003c/span>\u003c/span>\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.15em;\">\u003cspan>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan style=\"top:-2.8411em;\">\u003cspan class=\"pstrut\" style=\"height:3em;\">\u003c/span>\u003cspan class=\"hide-tail\" style=\"min-width:0.853em;height:1.08em;\">\u003csvg xmlns=\"http://www.w3.org/2000/svg\" width=\"400em\" height=\"1.08em\" viewBox=\"0 0 400000 1080\" preserveAspectRatio=\"xMinYMin slice\">\u003cpath d=\"M95,702\nc-2.7,0,-7.17,-2.7,-13.5,-8c-5.8,-5.3,-9.5,-10,-9.5,-14\nc0,-2,0.3,-3.3,1,-4c1.3,-2.7,23.83,-20.7,67.5,-54\nc44.2,-33.3,65.8,-50.3,66.5,-51c1.3,-1.3,3,-2,5,-2c4.7,0,8.7,3.3,12,10\ns173,378,173,378c0.7,0,35.3,-71,104,-213c68.7,-142,137.5,-285,206.5,-429\nc69,-144,104.5,-217.7,106.5,-221\nl0 -0\nc5.3,-9.3,12,-14,20,-14\nH400000v40H845.2724\ns-225.272,467,-225.272,467s-235,486,-235,486c-2.7,4.7,-9,7,-19,7\nc-6,0,-10,-1,-12,-3s-194,-422,-194,-422s-65,47,-65,47z\nM834 80h400000v40h-400000z\"/>\u003c/svg>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"vlist-s\">​\u003c/span>\u003c/span>\u003cspan class=\"vlist-r\">\u003cspan class=\"vlist\" style=\"height:0.1589em;\">\u003cspan>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003cspan class=\"mspace\" style=\"margin-right:0.1667em;\">\u003c/span>\u003cspan class=\"mord mathnormal\">ϵ\u003c/span>\u003c/span>\u003c/span>\u003c/span>\u003c/span>"}]}]</script>
+  
+<p><strong>最容易卡在哪：</strong>以为文生图要先把一张图片编码进潜空间。文生图从潜空间的高斯噪声开始去噪，图像编码器根本不运行（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. Latent Diffusion 改的是什么</h2>
+  <p>Latent Diffusion 把反复去噪放在较小的潜变量张量上做，最后用解码器变成图像。它能减少某些计算开销，但尺寸比不等于整机加速比，重建误差也不是所有生成图的统一画质上限。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>先记一组具体尺寸：</strong>在本页采用的 Stable Diffusion 1.x 示例中，512×512×3 的图像可编码成 64×64×4 的潜变量。元素数从 786,432 变成 16,384，是原来的 1/48。潜变量仍是一组实数，不是一张缩小后给人看的 RGB 图片。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上一章的 DDIM 主要改变采样方式和步数。本章主要改变反复计算发生在哪里；两者可以组合，但不能保证任意压缩率和任意步数都保持原质量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 先把账算出来：像素空间的哪些操作很贵</h2>
+  <p>512×512 的 RGB 图有 512×512×3 = 786,432 个数。若在像素空间直接去噪，网络处理的输入、输出仍是这个空间尺度的图像张量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但 U-Net 的中间特征图不是始终 512×512：它会下采样，再逐步上采样，通道数和注意力位置也由架构决定。不能把最高分辨率的单层成本乘上总层数，当成真实 U-Net 的总成本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title" id="latent-conv-assumption"><strong>一个明确假设下的卷积账</strong></p>
+  <ul class="xm-structured-list"><li>只比较一层保持空间大小的 3×3 卷积，输入、输出都为 128 通道，batch 为 1。一次乘法加一次加法计 2 FLOPs，不计偏置及其他操作。
+      </li><li>在 512×512 上，这层约要 77.31 GFLOPs。
+      </li><li>同一层运行 50 次，合计约 3.87 TFLOPs。
+      </li><li>这是浮点运算次数，不是 GPU 速度，也不是一次真实出图的总成本。
+      </li><li>下面会把同一层移到 64×64 上比较，其他条件不动。先控制变量，才知道节省来自哪里。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="latent-attention-memory">“137 GB 注意力矩阵”是怎样算出来的？</h3>
+  <p>假设每个像素位置是一个 token，并且在 512×512 上做全局自注意力，单头、单样本的打分矩阵有：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>N</mi><mo>=</mo><mn>51</mn><msup><mn>2</mn><mn>2</mn></msup><mo>=</mo><mn>262144</mn><mo separator="true">,</mo><mspace width="2em"/><mrow><msup><mi>N</mi><mn>2</mn></msup><mo>=</mo><mn>68719476736</mn></mrow><mi mathvariant="normal">.</mi></mrow><annotation encoding="application/x-tex">N=512^2=262144,\qquad \htmlData{fh=0-0}{N^2=68719476736}.</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8641em;"></span><span class="mord">51</span><span class="mord"><span class="mord">2</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8641em;"><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.0585em;vertical-align:-0.1944em;"></span><span class="mord">262144</span><span class="mpunct">,</span><span class="mspace" style="margin-right:2em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="enclosing" data-fh="0-0"><span class="mord"><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="msupsub"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.8641em;"><span style="top:-3.113em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">2</span></span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mord">68719476736</span></span><span class="mord">.</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>如果把这张矩阵完整保存为 fp16，每项 2 字节，单这个矩阵就约为 137.44 GB（128 GiB）。这里 GB 按十进制、GiB 按二进制计，不能混着比。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这笔算术没有错，错的是把它读成“所有像素扩散模型都必须占这些显存”。实际模型可以在较低分辨率做注意力，也可以采用不完整保存打分矩阵的实现；模型参数、其他激活和训练梯度还要另外计算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>事实上，OpenAI 的 guided-diffusion 官方仓库已提供 512×512 像素模型，并把注意力放在指定的较低分辨率上；同一仓库也提供 64→256、128→512 的超分路线。级联超分是一种设计，不是高分辨率像素扩散唯一能走的路。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 把扩散搬进潜空间：先分清你正在做哪件事</h2>
+  <p>潜空间就是自编码器学到的图像表示空间。“潜”不是另一个神秘坐标系，而是模型内部用来表达图像的一组数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>自编码器有两个部分：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>编码器 E：</strong>从已有图像得到潜变量。本页用 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>z</mi><mrow><mi mathvariant="normal">A</mi><mi mathvariant="normal">E</mi></mrow></msub><mo>=</mo><mi>E</mi><mo stretchy="false">(</mo><mi>x</mi><mo stretchy="false">)</mo></mrow><annotation encoding="application/x-tex">z_{\mathrm{AE}}=E(x)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.04398em;">z</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3283em;"><span style="top:-2.55em;margin-left:-0.044em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight">AE</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathnormal" style="margin-right:0.05764em;">E</span><span class="mopen">(</span><span class="mord mathnormal">x</span><span class="mclose">)</span></span></span></span> 简记一次编码结果；KL 版实际可从条件高斯后验取样，05-4 第 2 节再解释。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>解码器 D：</strong>从潜变量得到像素图像。它不是把一个小缩略图简单放大，而是学习怎样用这组数合成图像。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先训练好 E、D，再训练潜空间去噪器，是原始 LDM 的两阶段思路。原论文 §3.1–3.2给出了这个分工；具体编码细节与缩放见附录 G。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="latent-three-paths">训练、文生图、图生图不是同一条流程</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 792 462" role="img" aria-label="三条不同路径：扩散训练把训练图编码、抽一个时间加噪并训练预测器；文生图从潜空间高斯噪声反复去噪后解码，不经过图像编码器；图生图先编码参考图，再加噪、去噪和解码。" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<path aria-hidden="true" d="M2 3 Q374.4 -2 778 3 L777 447 Q429 452 2 447 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="28" y="24" font-size="15" fill="var(--wb-ink,#344453)" font-weight="700">扩散训练：自编码器已经训练好并冻结</text>
+<rect x="28" y="44" width="122" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="184" y="44" width="122" height="68" rx="8" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" />
+<rect x="340" y="44" width="154" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="528" y="44" width="204" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="89" y="71" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">训练图片</text>
+<text x="89" y="93" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)">512×512×3</text>
+<text x="245" y="71" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">E 得到潜变量</text>
+<text x="245" y="93" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)">64×64×4</text>
+<text x="417" y="71" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">抽一个 t 加噪</text>
+<text x="417" y="93" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)">直接得到 zₜ</text>
+<text x="630" y="71" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">预测噪声并计算损失</text>
+<text x="630" y="93" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)">更新去噪网络</text>
+<path d="M150 78 H174" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="181,78 173,73 173,83" fill="var(--wb-orange-ink,#944618)" />
+<path d="M306 78 H330" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="337,78 329,73 329,83" fill="var(--wb-orange-ink,#944618)" />
+<path d="M494 78 H518" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="525,78 517,73 517,83" fill="var(--wb-orange-ink,#944618)" />
+<text x="28" y="156" font-size="15" fill="var(--wb-ink,#344453)" font-weight="700">文生图：不需要把一张真实图片交给 E</text>
+<rect x="28" y="176" width="150" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="212" y="176" width="204" height="68" rx="8" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" />
+<rect x="450" y="176" width="110" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="594" y="176" width="138" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="103" y="203" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">潜空间高斯噪声</text>
+<text x="103" y="225" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)">64×64×4</text>
+<text x="314" y="203" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">若干次潜空间去噪</text>
+<text x="314" y="225" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)">使用文本条件</text>
+<text x="505" y="215" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">D 解码</text>
+<text x="663" y="203" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">生成图片</text>
+<text x="663" y="225" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)">512×512×3</text>
+<path d="M178 210 H202" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="209,210 201,205 201,215" fill="var(--wb-orange-ink,#944618)" />
+<path d="M416 210 H440" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="447,210 439,205 439,215" fill="var(--wb-orange-ink,#944618)" />
+<path d="M560 210 H584" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="591,210 583,205 583,215" fill="var(--wb-orange-ink,#944618)" />
+<text x="28" y="288" font-size="15" fill="var(--wb-ink,#344453)" font-weight="700">图生图：参考图先编码，再从选定的噪声强度开始</text>
+<rect x="28" y="308" width="122" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="184" y="308" width="100" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="318" y="308" width="128" height="68" rx="8" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" />
+<rect x="480" y="308" width="110" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="624" y="308" width="108" height="68" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="89" y="347" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">参考图像</text>
+<text x="234" y="347" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">E 编码</text>
+<text x="382" y="336" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">加噪到选定 t</text>
+<text x="382" y="358" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)">仍在潜空间</text>
+<text x="535" y="347" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">去噪</text>
+<text x="678" y="347" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)">D 解码</text>
+<path d="M150 342 H174" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="181,342 173,337 173,347" fill="var(--wb-orange-ink,#944618)" />
+<path d="M284 342 H308" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="315,342 307,337 307,347" fill="var(--wb-orange-ink,#944618)" />
+<path d="M446 342 H470" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="477,342 469,337 469,347" fill="var(--wb-orange-ink,#944618)" />
+<path d="M590 342 H614" fill="none" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="621,342 613,337 613,347" fill="var(--wb-orange-ink,#944618)" />
+<text x="28" y="415" font-size="12.5" fill="var(--wb-sub,#586878)">尺寸是本页示例；潜变量的约定缩放省略在图中，正文另行说明。</text>
+</svg>
+
+<figcaption>先看第二行：文生图从潜空间噪声开始，不是先压缩一张输入图片。第一行训练通常只抽一个时间点来计算损失，也不是每次训练样本都跑完整条采样链。</figcaption></figure>
+
+
+
+
+
+
+
+<p>对应到基本单次流程：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>训练自编码器：</strong>E、D 都参加前向计算，训练更新会重复很多轮，不是“总共各跑一次”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>训练扩散模型：</strong>编码训练图片或使用预先缓存的潜变量，随机取一个 t 加噪并训练去噪器；基础噪声预测损失在潜空间计算，不必每次解码到像素。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>文生图：</strong>图像 E 不运行；文本编码器是另一组件。潜空间去噪结束后，D 解码一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>图生图：</strong>先编码一次参考图，再加到选定噪声水平，从那里去噪，最后解码一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里不含额外的高分辨率二次处理、阶段预览或分块解码。原始 Stable Diffusion 的 txt2img 脚本与 img2img 脚本可直接核对后两条路径。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="latent-noising">加噪公式保留，作用对象和尺度要说清</h3>
+  <p>先按模型约定把自编码器潜变量缩放成 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>z</mi><mn>0</mn></msub></mrow><annotation encoding="application/x-tex">z_0</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.04398em;">z</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.044em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">0</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span>。前向加噪仍可以写成：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>z</mi><mi>t</mi></msub><mo>=</mo><msqrt><msub><mover accent="true"><mi>α</mi><mo>ˉ</mo></mover><mi>t</mi></msub></msqrt><mtext> </mtext><msub><mi>z</mi><mn>0</mn></msub><mo>+</mo><mrow><msqrt><mrow><mn>1</mn><mo>−</mo><msub><mover accent="true"><mi>α</mi><mo>ˉ</mo></mover><mi>t</mi></msub></mrow></msqrt><mtext> </mtext><mi>ϵ</mi></mrow><mo separator="true">,</mo><mspace width="2em"/><mi>ϵ</mi><mo>∼</mo><mi mathvariant="script">N</mi><mo stretchy="false">(</mo><mn>0</mn><mo separator="true">,</mo><mi>I</mi><mo stretchy="false">)</mo><mi mathvariant="normal">.</mi></mrow><annotation encoding="application/x-tex">z_t=\sqrt{\bar\alpha_t}\,z_0+\htmlData{fh=1-0}{\sqrt{1-\bar\alpha_t}\,\epsilon},\qquad \epsilon\sim\mathcal N(0,I).</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.04398em;">z</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.044em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1.04em;vertical-align:-0.1972em;"></span><span class="mord sqrt"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8428em;"><span class="svg-align" style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord" style="padding-left:0.833em;"><span class="mord"><span class="mord accent"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.5678em;"><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span></span><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="accent-body" style="left:-0.2222em;"><span class="mord">ˉ</span></span></span></span></span></span></span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0037em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span><span style="top:-2.8028em;"><span class="pstrut" style="height:3em;"></span><span class="hide-tail" style="min-width:0.853em;height:1.08em;"><svg xmlns="http://www.w3.org/2000/svg" width="400em" height="1.08em" viewBox="0 0 400000 1080" preserveAspectRatio="xMinYMin slice"><path d="M95,702
+c-2.7,0,-7.17,-2.7,-13.5,-8c-5.8,-5.3,-9.5,-10,-9.5,-14
+c0,-2,0.3,-3.3,1,-4c1.3,-2.7,23.83,-20.7,67.5,-54
+c44.2,-33.3,65.8,-50.3,66.5,-51c1.3,-1.3,3,-2,5,-2c4.7,0,8.7,3.3,12,10
+s173,378,173,378c0.7,0,35.3,-71,104,-213c68.7,-142,137.5,-285,206.5,-429
+c69,-144,104.5,-217.7,106.5,-221
+l0 -0
+c5.3,-9.3,12,-14,20,-14
+H400000v40H845.2724
+s-225.272,467,-225.272,467s-235,486,-235,486c-2.7,4.7,-9,7,-19,7
+c-6,0,-10,-1,-12,-3s-194,-422,-194,-422s-65,47,-65,47z
+M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.1972em;"><span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.04398em;">z</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.044em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">0</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1.0755em;vertical-align:-0.1944em;"></span><span class="enclosing" data-fh="1-0"><span class="mord sqrt"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.8811em;"><span class="svg-align" style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord" style="padding-left:0.833em;"><span class="mord">1</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">−</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mord"><span class="mord accent"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.5678em;"><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span></span><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="accent-body" style="left:-0.2222em;"><span class="mord">ˉ</span></span></span></span></span></span></span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0037em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span><span style="top:-2.8411em;"><span class="pstrut" style="height:3em;"></span><span class="hide-tail" style="min-width:0.853em;height:1.08em;"><svg xmlns="http://www.w3.org/2000/svg" width="400em" height="1.08em" viewBox="0 0 400000 1080" preserveAspectRatio="xMinYMin slice"><path d="M95,702
+c-2.7,0,-7.17,-2.7,-13.5,-8c-5.8,-5.3,-9.5,-10,-9.5,-14
+c0,-2,0.3,-3.3,1,-4c1.3,-2.7,23.83,-20.7,67.5,-54
+c44.2,-33.3,65.8,-50.3,66.5,-51c1.3,-1.3,3,-2,5,-2c4.7,0,8.7,3.3,12,10
+s173,378,173,378c0.7,0,35.3,-71,104,-213c68.7,-142,137.5,-285,206.5,-429
+c69,-144,104.5,-217.7,106.5,-221
+l0 -0
+c5.3,-9.3,12,-14,20,-14
+H400000v40H845.2724
+s-225.272,467,-225.272,467s-235,486,-235,486c-2.7,4.7,-9,7,-19,7
+c-6,0,-10,-1,-12,-3s-194,-422,-194,-422s-65,47,-65,47z
+M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.1589em;"><span></span></span></span></span></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">ϵ</span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:2em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal">ϵ</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">∼</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathcal" style="margin-right:0.14736em;">N</span><span class="mopen">(</span><span class="mord">0</span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mclose">)</span><span class="mord">.</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>z</mi><mn>0</mn></msub></mrow><annotation encoding="application/x-tex">z_0</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.04398em;">z</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3011em;"><span style="top:-2.55em;margin-left:-0.044em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight">0</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span> 是干净的、已按约定缩放的潜变量，不是 RGB 像素。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mover accent="true"><mi>α</mi><mo>ˉ</mo></mover><mi>t</mi></msub></mrow><annotation encoding="application/x-tex">\bar\alpha_t</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7178em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord accent"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.5678em;"><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span></span><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="accent-body" style="left:-0.2222em;"><span class="mord">ˉ</span></span></span></span></span></span></span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0037em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span> 控制保留多少信号；另一项加入同形状的高斯噪声。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在噪声预测训练中，去噪器根据 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>z</mi><mi>t</mi></msub></mrow><annotation encoding="application/x-tex">z_t</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.5806em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.04398em;">z</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.044em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span></span></span></span>、t 和可选条件，预测这次实际加进去的 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>ϵ</mi></mrow><annotation encoding="application/x-tex">\epsilon</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.4306em;"></span><span class="mord mathnormal">ϵ</span></span></span></span>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mover accent="true"><mi>α</mi><mo>ˉ</mo></mover><mi>t</mi></msub><mo>=</mo><mn>0.25</mn></mrow><annotation encoding="application/x-tex">\bar\alpha_t=0.25</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7178em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord accent"><span class="vlist-t"><span class="vlist-r"><span class="vlist" style="height:0.5678em;"><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord mathnormal" style="margin-right:0.0037em;">α</span></span><span style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="accent-body" style="left:-0.2222em;"><span class="mord">ˉ</span></span></span></span></span></span></span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:-0.0037em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">0.25</span></span></span></span> 时，干净信号乘 0.5，噪声乘 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msqrt><mn>0.75</mn></msqrt></mrow><annotation encoding="application/x-tex">\sqrt{0.75}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1.04em;vertical-align:-0.1328em;"></span><span class="mord sqrt"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.9072em;"><span class="svg-align" style="top:-3em;"><span class="pstrut" style="height:3em;"></span><span class="mord" style="padding-left:0.833em;"><span class="mord">0.75</span></span></span><span style="top:-2.8672em;"><span class="pstrut" style="height:3em;"></span><span class="hide-tail" style="min-width:0.853em;height:1.08em;"><svg xmlns="http://www.w3.org/2000/svg" width="400em" height="1.08em" viewBox="0 0 400000 1080" preserveAspectRatio="xMinYMin slice"><path d="M95,702
+c-2.7,0,-7.17,-2.7,-13.5,-8c-5.8,-5.3,-9.5,-10,-9.5,-14
+c0,-2,0.3,-3.3,1,-4c1.3,-2.7,23.83,-20.7,67.5,-54
+c44.2,-33.3,65.8,-50.3,66.5,-51c1.3,-1.3,3,-2,5,-2c4.7,0,8.7,3.3,12,10
+s173,378,173,378c0.7,0,35.3,-71,104,-213c68.7,-142,137.5,-285,206.5,-429
+c69,-144,104.5,-217.7,106.5,-221
+l0 -0
+c5.3,-9.3,12,-14,20,-14
+H400000v40H845.2724
+s-225.272,467,-225.272,467s-235,486,-235,486c-2.7,4.7,-9,7,-19,7
+c-6,0,-10,-1,-12,-3s-194,-422,-194,-422s-65,47,-65,47z
+M834 80h400000v40h-400000z"/></svg></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.1328em;"><span></span></span></span></span></span></span></span></span>。系数的形式与像素扩散相同，不代表可以把任何像素模型的调度、缩放和预测目标原封不动移过来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>反复去噪器能在较小空间工作，这是潜空间路线的核心收益。E、D、文本编码等开销是否可以忽略，仍取决于分辨率、步数和具体实现；尤其步数很少时，固定开销占比会变大。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>文生图从潜空间噪声去噪再解码，不先编码一张真实图片。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AI 基础设施 09 · 显存优化全家桶｜为什么：潜空间减少某些重复计算；显存还包括参数、激活、梯度和优化器状态。训练遇到 OOM 时，要按实际占用选技术，不能把 FLOPs 比当显存比</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>全景导论 10b · 图像生成｜为什么：从本页返回组件总览，重新看自编码器、去噪主干和条件控制各负责什么；导论已经链接到本站完整《扩散模型》板块，不再需要为了本主题另找站外入口</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>05-2 讲 48、64、4096 三个倍数各在比什么，并用小程序自己算一遍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 本页 SD 1.x 尺寸例子中，512×512×3 和 64×64×4 各有多少元素？48 倍是在比什么，能否泛化为所有潜空间模型？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 137.44 GB（128 GiB）是按哪些假设算出的？它为什么不是所有像素扩散模型必需的显存？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 训练去噪器、文生图、图生图三种流程中，图像编码器 E 与解码器 D 各在什么时候出现？为什么不能统一说“E、D 各跑一次”？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 786,432 与 16,384 个元素，前者是后者的 48 倍。这是本页指定高、宽、通道的张量元素比，不是实际生成速度或所有 LDM 的固定压缩率。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 单样本、单头、512×512 个 token 做全局自注意力，N² 项的整张打分矩阵按 fp16 每项 2 字节保存，约为 137.44 GB，即 128 GiB。实际可以在较低分辨率做注意力或不完整保存矩阵，还要另算其他存储，所以它不是必需显存的通用下界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 训练去噪器编码训练图或读缓存潜变量，抽 t 加噪算潜空间损失，基础流程不必解码；文生图从潜空间噪声开始，不经过图像 E，最后 D 解码；图生图先 E 编码参考图，再加噪和去噪，最后 D 解码。自编码器自身训练又是另一阶段，E、D 要随训练重复前向与更新。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="05-Latent-Diffusion.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05</span>
+          <span class="chapter-card-title">Latent Diffusion：在压缩过的空间里扩散</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-2</span>
+          <span class="chapter-card-title">三个倍数，别混成一个；这笔账自己算一遍</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

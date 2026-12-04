@@ -1,0 +1,678 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02-3 · 显存优化；R-Drop、FreeLB、SAM、Lookahead；解冻、课程学习、Flooding、DropPath · Kaggle竞赛方法论</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="Kaggle竞赛方法论" data-progress-key="kaggle-progress" data-progress-file="02-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02-3 · 显存优化；R-Drop、FreeLB、SAM、Lookahead；解冻、课程学习、Flooding、DropPath</span>
+  <span class="prevnext"><a href="02-2.html" aria-label="上一页">←</a>
+  <a href="02-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">Kaggle竞赛方法论 · 02-3</p>
+  <h1 id="page-title">02-3 · 显存优化；R-Drop、FreeLB、SAM、Lookahead；解冻、课程学习、Flooding、DropPath</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>显存不够时可以组合梯度检查点、梯度累加、FP16 混合精度、模型卸载和动态填充。几种正则和优化技巧各改一处：R-Drop 用双向 KL 约束两次前向的输出一致；FreeLB 和 SAM 分别对输入和参数加扰动；Lookahead 让慢权重每 5～10 步向快权重靠拢；渐进式解冻和课程学习控制先学什么；Flooding 给训练 loss 设下限；DropPath 随机跳过整个残差块。它们大多要多花训练时间，一次只加一样。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>为有限显存组合几种省显存的办法；说出 R-Drop 和 Multi-Sample Dropout 的区别；说出 FreeLB、SAM 和 FGM 各对什么加扰动；为一次小数据微调选择渐进式解冻、课程学习或 Flooding。</p>
+  <p class="prereq"><strong>先修：</strong>02-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 11 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 显存优化综合策略</a><a href="#s2">2. R-Drop（一致性正则）</a><a href="#s3">3. FreeLB（对抗训练升级）</a><a href="#s4">4. SAM（Sharpness-Aware Minimization）</a><a href="#s5">5. Lookahead Optimizer</a><a href="#s6">6. 渐进式解冻（Gradual Unfreezing）</a><a href="#s7">7. 课程学习（Curriculum Learning）</a><a href="#s8">8. Flooding</a><a href="#s9">9. Stochastic Depth / DropPath</a><a href="#s10">回顾与衔接</a><a href="#ckpt">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把 R-Drop 当成另一种 Multi-Sample Dropout。后者对多次输出求和或取平均，R-Drop 多了一项让两次输出分布一致的约束（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 显存优化综合策略</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">梯度检查点</th><td>训练时丢弃部分中间层的激活值，反向传播时重新计算，用&quot;计算时间换显存&quot;，可提升Batch Size数倍</td></tr><tr><th scope="row">梯度累加</th><td>低显存下模拟大Batch Size训练效果</td></tr><tr><th scope="row">FP16混合精度</th><td>部分计算使用FP16，关键计算保持FP32，显存占用减半，训练速度提升约30%-50%，必须配合梯度截断</td></tr><tr><th scope="row">模型卸载</th><td>将部分参数卸载到CPU，进一步降低显存占用</td></tr><tr><th scope="row">动态填充</th><td>DataCollatorWithPadding按batch内最长填充，短文本训练加速75%</td></tr><tr><th scope="row">组合使用</th><td>多种策略组合使用可在有限显存下训练更大模型</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. R-Drop（一致性正则）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>同一样本两次前向传播（不同Dropout mask），用KL散度约束两次输出分布一致</td></tr><tr><th scope="row">与Multi-Sample Dropout区别</th><td>Multi-Sample Dropout是对多次Dropout输出的Logits求和/平均；R-Drop是约束两次输出的概率分布尽量一致，多了输出一致性约束</td></tr><tr><th scope="row">损失函数</th><td>loss = CE_loss + alpha * KL(p1 \|\| p2) + KL(p2 \|\| p1)，双向KL取平均</td></tr><tr><th scope="row">alpha权重</th><td>通常取1~5，需根据验证集调整</td></tr><tr><th scope="row">训练开销</th><td>每个样本需两次前向，训练时间约翻倍</td></tr><tr><th scope="row">适用场景</th><td>NLP分类/NER任务，上分明显；与FGM等对抗训练可叠加</td></tr><tr><th scope="row">竞赛价值</th><td>简单有效，几行代码即可实现，NLP竞赛中常作为独立上分点</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. FreeLB（对抗训练升级）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">全称</th><td>Free Large-Batch Adversarial Training</td></tr><tr><th scope="row">与FGM/PGD区别</th><td>FGM/PGD是单点扰动；FreeLB在扰动区间内取多个点的平均梯度，更稳定</td></tr><tr><th scope="row">核心方法</th><td>在Embedding周围epsilon球内均匀采样多个扰动点，对这些点的梯度取平均作为更新方向</td></tr><tr><th scope="row">优势</th><td>比FGM更稳定，比PGD更快（不需要多步迭代），BERT官方对抗训练方案</td></tr><tr><th scope="row">epsilon取值</th><td>通常1e-5~1e-4，比FGM的扰动范围更小</td></tr><tr><th scope="row">与FGM关系</th><td>可视为FGM的平滑升级版，推荐在NLP对抗训练中优先尝试</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. SAM（Sharpness-Aware Minimization）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>优化时同时关注loss值和loss曲面的平坦度，寻找平坦极小值，泛化更好</td></tr><tr><th scope="row">第一步</th><td>计算当前参数的梯度，找到扰动方向：epsilon = rho * grad / \|\|grad\|\|</td></tr><tr><th scope="row">第二步</th><td>在扰动后的参数处重新计算梯度，用该梯度更新原始参数</td></tr><tr><th scope="row">rho参数</th><td>控制对平坦度的关注程度，通常取0.05~0.1</td></tr><tr><th scope="row">计算开销</th><td>每步需要两次前向+反向，训练时间约翻倍</td></tr><tr><th scope="row">与FGM区别</th><td>FGM是对输入加扰动做正则化；SAM是对参数加扰动寻找平坦极小值</td></tr><tr><th scope="row">竞赛价值</th><td>CV竞赛近年热门，尤其在小数据集上效果显著</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. Lookahead Optimizer</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>在Adam等基础优化器外层包一层&quot;前瞻&quot;机制：先快步探索，再慢步确认</td></tr><tr><th scope="row">快权重(Fast Weights)</th><td>基础优化器（如Adam）正常更新k步</td></tr><tr><th scope="row">慢权重(Slow Weights)</th><td>将快权重和慢权重做线性插值：slow = slow + alpha * (fast - slow)</td></tr><tr><th scope="row">k值</th><td>通常5~10，即快权重走5~10步后慢权重同步一次</td></tr><tr><th scope="row">alpha值</th><td>通常0.5，慢权重向快权重靠拢的比例</td></tr><tr><th scope="row">优势</th><td>几乎无额外计算开销，收敛更稳定，减少对学习率的敏感性</td></tr><tr><th scope="row">适用场景</th><td>通用，可与任何优化器组合，适合作为默认优化器增强</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">6. 渐进式解冻（Gradual Unfreezing）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>微调时先冻结预训练层只训练分类头，再逐层解冻，由顶向底逐步放开</td></tr><tr><th scope="row">与分层学习率区别</th><td>分层学习率是所有层同时训练但学习率不同；渐进式解冻是逐层放开训练，更保守</td></tr><tr><th scope="row">典型流程</th><td>Epoch 1: 只训练分类头 → Epoch 2: 解冻最后2层 → Epoch 3: 解冻最后4层 → ... → 全部解冻</td></tr><tr><th scope="row">适用场景</th><td>小数据微调防灾难性遗忘，预训练模型与目标任务差异大时</td></tr><tr><th scope="row">竞赛价值</th><td>数据量少于1000条时效果明显，可防止微调初期大梯度破坏预训练表征</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s7">7. 课程学习（Curriculum Learning）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>先用简单样本训练，再逐步加入困难样本，模拟人类学习过程</td></tr><tr><th scope="row">难度定义</th><td>可按样本长度(短=简单)、预测置信度(高=简单)、标注一致性(一致=简单)等定义</td></tr><tr><th scope="row">实现方式</th><td>(1) 预排序：训练前按难度排序，逐步加入；(2) 动态调整：每个epoch根据loss排序</td></tr><tr><th scope="row">与Anti-Curriculum对比</th><td>Anti-Curriculum是先学困难样本，某些场景反而更优，需实验对比</td></tr><tr><th scope="row">适用场景</th><td>数据噪声大、样本难度差异大时有效</td></tr><tr><th scope="row">竞赛价值</th><td>数据质量参差不齐时可作为上分手段，但需额外实验验证</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s8">8. Flooding</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>设定loss下限b，当训练loss低于b时将梯度取反，使loss在b附近波动，防止过拟合</td></tr><tr><th scope="row">公式</th><td>loss = \|\|loss - b\|\| + b，即loss &gt; b时正常下降，loss &lt; b时反弹</td></tr><tr><th scope="row">b值选取</th><td>通常取训练loss即将收敛时的值，如0.01~0.1</td></tr><tr><th scope="row">本质</th><td>类似隐式正则化，阻止模型过度拟合训练数据</td></tr><tr><th scope="row">优势</th><td>实现极简（一行代码），可与任何优化器/调度器组合</td></tr><tr><th scope="row">竞赛价值</th><td>简单有效，适合后期冲刺时防止过拟合</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s9">9. Stochastic Depth / DropPath</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">维度</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">核心思想</th><td>训练时以概率p随机跳过整个残差块（直接用恒等映射），推理时使用全部层</td></tr><tr><th scope="row">与Dropout区别</th><td>Dropout跳过神经元；DropPath跳过整个残差块/层，粒度更大</td></tr><tr><th scope="row">生存概率</th><td>浅层概率高(接近1)，深层概率低(如0.5)，线性衰减：p_l = 1 - l/L * (1 - p_L)</td></tr><tr><th scope="row">适用场景</th><td>ViT/DeiT/Swin Transformer等深层模型训练标配</td></tr><tr><th scope="row">竞赛价值</th><td>CV竞赛中使用ViT系列模型时必用，不设DropPath深层ViT极易过拟合</td></tr><tr><th scope="row">典型取值</th><td>最大丢弃率p_L通常0.1~0.3（分类），0.2~0.5（检测/分割）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s10">回顾与衔接</h2>
+  <p>先让小数据上的模型稳定收敛，再逐项加入正则与训练技巧。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AI基础设施 09 显存优化全家桶｜为什么：梯度累加、梯度检查点省的到底是哪块显存</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>02-4 讲梯度中心化、Weight Standardization、LayerScale、半监督训练、竞赛损失函数，以及 Mixup 的正则化视角。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="ckpt">✅ 检查点</h2>
+  <p>1. 为什么说「在模型还没稳定收敛时就堆技巧」是错的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 因为你分不清是哪个环节出的问题。同时开着 Warmup、对抗训练、R-Drop、SWA，效果变差时你有四个嫌疑人。一次只加一样，每样都跑一次 CV 记录——这也是全站反复强调的「一次只改一个变量」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-2</span>
+          <span class="chapter-card-title">SWA 与对比学习；早停与 EMA；知识蒸馏；训练稳定性与收敛排查</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="02-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-4</span>
+          <span class="chapter-card-title">梯度中心化、WS、LayerScale；半监督训练；竞赛损失函数；Mixup 的正则化视角</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

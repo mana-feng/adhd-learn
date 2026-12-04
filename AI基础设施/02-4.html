@@ -1,0 +1,1092 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02-4 · 非合并访存、主流卡的关键数字与软件抽象层 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="02-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02-4 · 非合并访存、主流卡的关键数字与软件抽象层</span>
+  <span class="prevnext"><a href="02-3.html" aria-label="上一页">←</a>
+  <a href="03-显存与带宽墙.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 02-4</p>
+  <h1 id="page-title">02-4 · 非合并访存、主流卡的关键数字与软件抽象层</h1>
+  <p class="question">同样 32 个线程各读一个数，为什么覆盖的内存区段不一样多？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>同一条读指令的地址挤在少数扇区里，请求覆盖的数据就少。先看地址怎样排，再看显存带宽和监控数字。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>数出同一组线程访问的扇区，并区分请求覆盖量、显存流量和 GPU 活跃时间。</p>
+  <p class="prereq"><strong>先修：</strong><a href="02-3.html#s1">02-3 · 线程怎么分工</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 连续与分散访存</a><a href="#s2">2. 怎样读显卡规格</a><a href="#s3">3. 从框架到监控</a><a href="#s4">回顾与衔接</a><a href="#_5">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把请求覆盖的字节数当作实际显存流量；缓存也能满足请求。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 连续与分散访存</h2>
+  <p>继续看给 100 个数加 1 的块 0、warp 0。每个线程读一个不同的 4 字节数，32 个线程共需要 128 字节。这里用现代 NVIDIA GPU 的 32 字节扇区口径数请求，从 32 字节对齐的起点算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>连续：</strong>第 0、1、…、31 个线程的起始偏移为 0、4、…、124。一个扇区装 32 ÷ 4 = 8 个数，32 个数覆盖 32 ÷ 8 = 4 个扇区，共 128 字节。把同组访问归并到少数扇区叫合并访存（coalesced access）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>分散：</strong>改为以 32 字节为步长存放同一组数据，偏移为 0、32、…、992。每个线程落在不同扇区，覆盖 32 × 32 = 1,024 字节，只需其中 128 ÷ 1,024 = 1/8。计算不变，只改地址；未用的字节不等于必定从显存搬来，耗时也不是必然慢 8 倍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram wb-fig">
+<svg viewBox="0 0 720 470" role="img" aria-label="连续时 8 个线程共享一个 32 字节扇区，4 个扇区全用，覆盖 128 字节。跨步时每线程命中不同扇区，每扇区读 4 字节，32 个扇区覆盖 1024 字节；图中抽画四个。" style="display:block;height:auto;--wb-max-w:720px" class="wb-svg" data-wb-styled="1" data-wb-wide="1">
+<defs><pattern id="gpu-access-hatch" width="8" height="8" patternUnits="userSpaceOnUse"><path d="M-2 2L2-2M0 8L8 0M6 10L10 6" fill="none" stroke="var(--wb-sub,#586878)" stroke-opacity=".42" stroke-width="1.2" /></pattern></defs>
+<path aria-hidden="true" d="M7 8 Q345.6 4 713 8 L712 462 Q396 466 7 462 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" /><g transform="translate(20 22)"><g font-family="system-ui, 'Microsoft YaHei', sans-serif">
+<path aria-hidden="true" d="M13 24 q33.32 -3 64 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="12" y="28" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">连续地址</text>
+<text x="193" y="28" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">偏移 0、4、…、124 B</text>
+<text x="66" y="75" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 0–7</text>
+<path d="M66 84 q-2.2 9 0 19 m-5 -6 l5 6 5 -6" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="12" y="106" width="108" height="34" rx="3" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-ink,#344453)" />
+<rect x="15" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="28" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="41" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="54" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="67" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="80" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="93" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="106" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<text x="66" y="169" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">扇区 0</text>
+<text x="194" y="75" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">8–15</text>
+<path d="M194 84 q-2.2 9 0 19 m-5 -6 l5 6 5 -6" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="140" y="106" width="108" height="34" rx="3" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-ink,#344453)" />
+<rect x="143" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="156" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="169" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="182" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="195" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="208" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="221" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="234" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<text x="194" y="169" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">扇区 1</text>
+<text x="322" y="75" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">16–23</text>
+<path d="M322 84 q-2.2 9 0 19 m-5 -6 l5 6 5 -6" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="268" y="106" width="108" height="34" rx="3" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-ink,#344453)" />
+<rect x="271" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="284" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="297" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="310" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="323" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="336" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="349" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="362" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<text x="322" y="169" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">扇区 2</text>
+<text x="450" y="75" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">24–31</text>
+<path d="M450 84 q-2.2 9 0 19 m-5 -6 l5 6 5 -6" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="396" y="106" width="108" height="34" rx="3" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-ink,#344453)" />
+<rect x="399" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="412" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="425" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="438" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="451" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="464" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="477" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<rect x="490" y="109" width="11" height="28" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.1" />
+<text x="450" y="169" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">扇区 3</text>
+<path aria-hidden="true" d="M530 109.35 Q538 55 616.6 55 Q674 52 674 113.04 Q673 178 606.38 176 Q528 178 530 109.35 Z" stroke="none" fill="var(--wb-green,#d1fae5)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /><text x="602" y="88" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-green-ink,#175c48)">4 个扇区</text>
+<text x="602" y="124" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">128 B</text>
+<text x="602" y="157" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-green-ink,#175c48)">全部用上</text>
+<path d="M12 197H675" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<path aria-hidden="true" d="M13 232 q33.32 -3 64 -1" stroke="var(--wb-yellow,#fef3c7)" fill="none" stroke-width="13" stroke-linecap="round" stroke-linejoin="round" /><text x="12" y="236" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">跨步地址</text>
+<text x="193" y="236" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">偏移 0、32、…、992 B</text>
+<text x="66" y="281" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 0</text>
+<path d="M66 290 q-2.2 9 0 19 m-5 -6 l5 6 5 -6" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="12" y="312" width="108" height="34" rx="3" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-ink,#344453)" />
+<rect x="15" y="315" width="11" height="28" rx="1" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.1" />
+<rect x="28" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="41" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="54" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="67" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="80" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="93" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="106" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="66" y="375" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">扇区 0</text>
+<text x="194" y="281" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 1</text>
+<path d="M194 290 q-2.2 9 0 19 m-5 -6 l5 6 5 -6" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="140" y="312" width="108" height="34" rx="3" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-ink,#344453)" />
+<rect x="143" y="315" width="11" height="28" rx="1" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.1" />
+<rect x="156" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="169" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="182" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="195" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="208" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="221" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="234" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="194" y="375" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">扇区 1</text>
+<text x="322" y="281" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 2</text>
+<path d="M322 290 q-2.2 9 0 19 m-5 -6 l5 6 5 -6" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="268" y="312" width="108" height="34" rx="3" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-ink,#344453)" />
+<rect x="271" y="315" width="11" height="28" rx="1" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.1" />
+<rect x="284" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="297" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="310" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="323" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="336" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="349" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="362" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="322" y="375" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">扇区 2</text>
+<text x="450" y="281" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">线程 31</text>
+<path d="M450 290 q-2.2 9 0 19 m-5 -6 l5 6 5 -6" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+<rect x="396" y="312" width="108" height="34" rx="3" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-ink,#344453)" />
+<rect x="399" y="315" width="11" height="28" rx="1" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.1" />
+<rect x="412" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="425" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="438" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="451" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="464" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="477" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<rect x="490" y="315" width="11" height="28" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="450" y="375" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">… 扇区 31</text>
+<path aria-hidden="true" d="M530 315.35 Q538 261 616.6 261 Q674 258 674 319.04 Q673 384 606.38 382 Q528 384 530 315.35 Z" stroke="none" fill="var(--wb-orange,#ffedd5)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /><text x="602" y="294" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-orange-ink,#944618)">32 个扇区</text>
+<text x="602" y="330" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-ink,#344453)">1,024 B</text>
+<text x="602" y="363" font-size="14.5" font-weight="700" text-anchor="middle" fill="var(--wb-orange-ink,#944618)">仅用 1/8</text>
+<rect x="12" y="394" width="14" height="19" rx="1" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" />
+<text x="35" y="412" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">一格 4 B</text>
+<rect x="168" y="394" width="14" height="19" rx="1" fill="url(#gpu-access-hatch)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="193" y="412" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">此指令没用到的字节</text>
+</g>
+</g></svg>
+<figcaption>每个方框都代表 32 字节。连续区每框用满，分散区每框只用 4 字节。依据：<a href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#coalesced-access-to-global-memory" target="_blank" rel="noopener">NVIDIA 全局内存合并访问</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>PyTorch 的 stride（步长）描述沿某个维度走一格在底层跨过多少元素；它不说明算子把哪些元素分给同一 warp。<code>contiguous()</code> 在需要时复制出连续布局，不保证读得更合并。依据：<a href="https://docs.pytorch.org/docs/stable/tensor_view.html" target="_blank" rel="noopener">PyTorch 张量视图</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>选读：看转置怎样改变步长</summary>
+  <p>安装 PyTorch 后可运行；只观察布局，不测性能。输出步长分别为 <code>(1, 4)</code>、<code>(4, 1)</code>；连续性分别为 <code>False</code>、<code>True</code>。两个结果形状是 <code>(4, 2)</code>，值相同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>device = </span><span class="s2">'cuda'</span><span class="k"> if</span><span> torch.cuda.is_available() </span><span class="k">else</span><span class="s2"> 'cpu'</span>
+<span>x = torch.arange(</span><span class="mi">16</span><span>, dtype=torch.float32, device=device).reshape(</span><span class="mi">4</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>w = torch.ones(</span><span class="mi">4</span><span>, </span><span class="mi">2</span><span>, device=device)</span>
+<span>y = x.t()</span>
+<span>y_contiguous = y.contiguous()</span>
+
+<span>z = y @ w</span>
+<span>z_contiguous = y_contiguous @ w</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"device:"</span><span>, device)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"stride:"</span><span>, y.stride(), y_contiguous.stride())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"contiguous:"</span><span>, y.is_contiguous(), y_contiguous.is_contiguous())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"shape:"</span><span>, </span><span class="nb">tuple</span><span>(z.shape))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"same result:"</span><span>, torch.equal(z, z_contiguous))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 怎样读显卡规格</h2>
+  <p>算力说明能算多快，显存容量说明能装多少，显存带宽说明卡内搬运有多快，卡间互联是另一笔账。下表是三个型号的读表练习，不是购买推荐。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>非稀疏理论峰值与标称带宽</caption>
+  <thead><tr><th scope="col">比较项</th><th scope="col">A100 80 GB SXM</th><th scope="col">H100 SXM</th><th scope="col">RTX 4090</th></tr></thead>
+  <tbody><tr><th scope="row">BF16 Tensor Core（FP32 累加）</th><td>312 TFLOPS</td><td>约 989 TFLOPS</td><td>约 165 TFLOPS</td></tr><tr><th scope="row">FP8 Tensor Core</th><td>不支持</td><td>约 1979 TFLOPS</td><td>支持，需核对累加精度和软件</td></tr><tr><th scope="row">显存</th><td>80 GB HBM2e</td><td>80 GB HBM3</td><td>24 GB GDDR6X</td></tr><tr><th scope="row">显存带宽</th><td>约 2.04 TB/s</td><td>3.35 TB/s</td><td>约 1.01 TB/s</td></tr><tr><th scope="row">NVLink 双向汇总</th><td>600 GB/s</td><td>900 GB/s</td><td>无 NVLink</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong><a href="https://www.nvidia.com/en-us/data-center/a100/" target="_blank" rel="noopener">A100</a>、<a href="https://www.nvidia.com/en-us/data-center/h100/" target="_blank" rel="noopener">H100</a>、<a href="https://www.nvidia.com/en-us/geforce/graphics-cards/40-series/rtx-4090/" target="_blank" rel="noopener">RTX 4090</a>、<a href="https://images.nvidia.com/aem-dam/Solutions/geforce/ada/nvidia-ada-gpu-architecture.pdf" target="_blank" rel="noopener">Ada 架构白皮书</a>。RTX 4090 走 PCIe 4.0；x16 理论编码后约 31.5 GB/s 单向、63 GB/s 双向合计，不是实际 GPU 间吞吐。FP8 要验证缩放和数值误差，不能只按峰值选精度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 从框架到监控</h2>
+  <p>从 <code>torch.matmul</code> 出发，后端可能选 cuBLAS 等库，也可能生成或执行自定义内核；运行时与驱动提交硬件工作。CUTLASS 是实现矩阵算子的模板库，不是必经步骤。先用现成实现，定位瓶颈后再选 CUDA 或 Triton。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><code>GPU-Util</code> 是采样窗口内有至少一个内核执行的时间占比。即使 100%，内核仍可能在等数据。先用任务吞吐和延迟定位，再看带宽、算子或训练 MFU。依据：<a href="https://docs.nvidia.com/deploy/nvidia-smi/index.html#utilization" target="_blank" rel="noopener">NVIDIA GPU 利用率口径</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>选读：NVIDIA 驱动监控命令</summary>
+  <p>部分命令取决于系统和设备支持。第一条看概要，第二条看互联，第三条持续监控。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="bash"><pre><code><span class="nf">nvidia-smi</span>
+<span class="nf">nvidia-smi</span><span class="s2"> topo</span><span class="s2"> -m</span>
+<span class="nf">nvidia-smi</span><span class="s2"> dmon</span><span class="s2"> -s</span><span class="s2"> pucm</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>先数这次读取覆盖的扇区，再测实际流量。<a href="03-显存与带宽墙.html">下一章</a>用显存容量和带宽解释哪些任务会卡在数据搬运。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">✅ 检查点</h2>
+  <p>1. 满员 warp 各读 8 字节；连续、32 字节对齐时覆盖多少扇区？调用 <code>contiguous()</code> 就能保证合并吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么 <code>GPU-Util</code> 到 100% 还可能有优化空间？比较两张卡时，除算力外还该看什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 间隔复习：同一 warp 走两条路径时，没选中当前路径的线程做什么？回看<a href="02-3.html#warp-branch-mask">分支发散</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 用一两句话总结：算的工作量相同，什么因素仍会改变读取成本？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 每扇区 32 ÷ 8 = 4 个数，32 ÷ 4 = 8 个扇区，共 256 字节。张量连续不够，还要看算子怎样给线程分配地址。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 它只量有内核在运行的时间，内核也可能受带宽限制；比较硬件还应看容量、带宽、互联和软件支持。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 不参与当前路径的指令；哪一条路径先执行不是本例假设的条件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 同一组线程请求的字节落在越多扇区，这次覆盖的数据就越多；实际显存流量还受缓存等因素影响。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-3</span>
+          <span class="chapter-card-title">执行模型：线程块、warp 与分支发散</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-显存与带宽墙.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03</span>
+          <span class="chapter-card-title">显存与带宽墙</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

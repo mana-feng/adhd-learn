@@ -1,0 +1,1176 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14-2 · 目标编码、预处理先于切分、分组泄漏 · 数据这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="数据这一关" data-progress-key="data-progress" data-progress-file="14-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">14-2 · 目标编码、预处理先于切分、分组泄漏</span>
+  <span class="prevnext"><a href="14-1.html" aria-label="上一页">←</a>
+  <a href="14-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">数据这一关 · 14-2</p>
+  <h1 id="page-title">14-2 · 目标编码、预处理先于切分、分组泄漏</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>用整份数据算目标编码，会让一个完全无关的随机 ID 把 CV 抬到 0.854；修好之后 CV 变难看是必然的。预处理先于切分里最毒的是 SMOTE，它泄漏了测试集正例的位置。同一个用户的记录跨集时，模型学到的是「认人」：0.706 里有 0.14 来自认人。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>写出折外目标编码，说出修好泄漏后 CV 为什么会掉；说出标准化、缺失填充、SMOTE 三种预处理泄漏哪种损失最大、为什么；按用户分组切分，并用一行代码验证有没有跨集的组。</p>
+  <p class="prereq"><strong>先修：</strong>14-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. ② 目标编码没做嵌套 CV</a><a href="#s2">2. ③ 预处理在切分之前做</a><a href="#s3">3. ④ 分组泄漏：同一个用户跨集</a><a href="#s4">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>修好目标编码后 CV 掉了，就以为改坏了。掉下来的那部分本来就是假的（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. ② 目标编码没做嵌套 CV</h2>
+  <p>高基数类别（城市 id、商户 id、SKU）做 target encoding 时，如果用整个训练集算编码、再在同一份数据上做 CV，每一行的标签都参与了它自己那个类别的均值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑（2000 个取值、平均每类 4 行、这个类别和标签完全无关）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">做法</th><th scope="col">训练集 5 折 CV AUC</th><th scope="col">真正 holdout AUC</th></tr></thead>
+  <tbody><tr><th scope="row">朴素目标编码</th><td>0.854 </td><td>0.577</td></tr><tr><th scope="row">OOF 目标编码</th><td>0.707</td><td>0.726</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第一行是所有虚假 CV 分数的教科书样本：一个完全没有信息的随机 id，被朴素编码之后，把 CV 从 0.71 抬到了 0.85，而 holdout 只有 0.577 —— 它抬高的全是幻觉，而且还顺手把真特征挤掉了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第二行有个反直觉但极重要的现象：</strong>修好泄漏之后 CV 从 0.854 掉到 0.707，但 holdout 从 0.577 涨到 0.726。「修泄漏会让你的线下分数变难看」是正常的、也是必然的。如果你的团队按 CV 分数考核，那这个修复动作在流程上就是不可能发生的 —— 这是一个组织问题，不是技术问题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">内容</th></tr></thead>
+  <tbody><tr><th scope="row">症状</th><td>高基数类别特征在重要性榜上排第一，但它的业务含义你说不清</td></tr><tr><th scope="row"></th><td>类别取值越碎，&quot;效果&quot;越好（平均每类 3 行时最夸张）这是判定信号</td></tr><tr><th scope="row"></th><td>CV 和 holdout 差 ＞ 0.1</td></tr><tr><th scope="row">怎么验证</th><td>把该类别列打乱重排再跑一次。分数没掉多少 = 它本来就没信息，掉的分是泄漏</td></tr><tr><th scope="row">怎么修</th><td>out-of-fold 编码：编码器只在当前折以外的数据上 fit</td></tr><tr><th scope="row"></th><td>低频类别做平滑（(sum + prior*k) / (cnt + k)，k 取 10–50）</td></tr><tr><th scope="row"></th><td>编码器必须进 Pipeline，不能在切分之前算好</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. ③ 预处理在切分之前做</h2>
+  <p class="xm-labeled-paragraph"><strong>这一类里最贵的三个：</strong>标准化、缺失填充、重采样（SMOTE）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>标准化 —— 泄漏了测试集的均值和方差 损失通常很小（0.00x）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>缺失填充 —— 泄漏了测试集的中位数/众数 损失中等</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>SMOTE —— 💀 泄漏了测试集正例的【位置】 损失巨大</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑（正例率 8.3%，随机森林）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">做法</th><th scope="col">AUC</th></tr></thead>
+  <tbody><tr><th scope="row">先对全量 SMOTE，再随机切分</th><td>0.984</td></tr><tr><th scope="row">先切分，只对训练集 SMOTE，在真实测试集上评估</th><td>0.849</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>为什么 SMOTE 是这三个里最毒的：</strong>SMOTE 的合成样本是两个真实少数类样本之间的插值点。先合成再切分，等于把测试集正例的坐标，以&quot;合成样本&quot;的名义抄进了训练集 —— 模型不需要学规律，只要记住&quot;我见过这个点附近&quot;。而且它的最终指标是在一个被合成样本污染的测试集上算的，双重虚高。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">内容</th></tr></thead>
+  <tbody><tr><th scope="row">症状</th><td>不平衡数据上 AUC ＞ 0.97，但上线后精确率惨不忍睹</td></tr><tr><th scope="row"></th><td>混淆矩阵好得不真实：极低的假阳性 + 极低的假阴性同时出现</td></tr><tr><th scope="row">怎么验证</th><td>检查代码顺序：train_test_split 这一行在不在所有 fit/fit_resample 之前</td></tr><tr><th scope="row"></th><td>用 Pipeline 重跑一次，两个分数一对比就知道了</td></tr><tr><th scope="row">怎么修</th><td>一条铁律：切分是第一步，永远是第一步。</td></tr><tr><th scope="row"></th><td>所有有状态的变换（scaler / imputer / encoder / 采样）全部塞进 Pipeline</td></tr><tr><th scope="row"></th><td>测试集永远保持原始分布，绝不重采样 —— 重采样只是训练技巧，不是评测口径</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. ④ 分组泄漏：同一个用户跨集</h2>
+  <p>同一个人、同一个病例、同一台设备的多条记录，被随机切分拆散到了训练集和测试集。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑（900 个用户 × 12 条记录，用户级随机效应很强）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">切分方式</th><th scope="col">AUC</th></tr></thead>
+  <tbody><tr><th scope="row">随机切分（行级）</th><td>0.706</td></tr><tr><th scope="row">GroupKFold 按用户切</th><td>0.564</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>0.706 里有 0.14 是&quot;认人&quot;，不是&quot;预测行为&quot;。模型学到的是「这个用户的另外 8 条记录标签是什么」，而线上遇到的是新用户，它一条也没见过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">内容</th></tr></thead>
+  <tbody><tr><th scope="row">症状</th><td>线上对老用户表现尚可、对新用户明显更差 这是最强的信号</td></tr><tr><th scope="row"></th><td>用户级特征（注册渠道、设备型号、常驻城市）重要性异常高</td></tr><tr><th scope="row"></th><td>训练集和测试集的用户 id 交集很大</td></tr><tr><th scope="row">怎么验证</th><td>一行代码：len(set(uid_train) &amp; set(uid_test))。期望是 0</td></tr><tr><th scope="row"></th><td>换 GroupKFold 重跑，掉 ＞ 0.03 就确认</td></tr><tr><th scope="row">怎么修</th><td>按业务实体切分（用户 / 病人 / 门店 / 设备），不按行切</td></tr><tr><th scope="row"></th><td>组的选择要看线上会遇到谁：如果线上大多是新用户，就必须按用户切；如果线上永远是老用户的新行为，那按时间切才对</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>医疗和风控里这个坑最贵：同一个病人的多张影像、同一个人的多笔交易。一篇论文报 AUC 0.95，换成按病人切之后是 0.78 —— 这类&quot;复现失败&quot;绝大多数是它。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>「修泄漏会让线下分数变难看」是必然的——修好目标编码之后 CV 会掉、holdout 才涨。如果团队按 CV 考核，这个修复在流程上就不可能发生。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>预处理先于切分里最毒的是在切分前做过采样：合成样本是真实少数类之间的插值点，等于把测试集正例的坐标抄进训练集。铁律：切分永远是第一步，测试集绝不重采样。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 05 评估与过拟合｜为什么：切分和交叉验证的基本功。泄漏本质上是评测协议的问题，不是模型问题</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>科学问题怎么变成模型 07 · 评测的坑｜为什么：④ 分组泄漏在科学数据上的样子：那边同一份数据只改划分，R² 从 0.707 掉到 −1.199。区别是「组」给没给你 —— 这里 user_id 是现成一列，一行就能验；那里没有这一列，「哪些算同一组」得自己按序列相似度聚，连阈值都是你的决定</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>14-3 讲重复样本、代理变量和外部数据，以及「离线好得离谱」的症状速查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 朴素目标编码在那个实验里把 CV 抬到了多少、holdout 是多少？修好之后 CV 和 holdout 分别变成多少？这个变化方向为什么很重要？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 标准化、缺失填充、SMOTE 三种&quot;预处理先于切分&quot;里，哪一种损失最大？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 分组泄漏最强的线上症状是什么？怎么用一行代码验证？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 朴素编码 CV 0.854 / holdout 0.577；OOF 编码 CV 0.707 / holdout 0.726。方向很重要因为：修好泄漏会让 CV 分数掉（0.854→0.707）而真实分数涨（0.577→0.726）。如果团队按 CV 分数考核，这个修复动作在流程上就是不可能发生的——这是组织问题不是技术问题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. SMOTE 最大（0.984 vs 0.849）。因为合成样本是两个真实少数类样本之间的插值点，先合成再切分等于把测试集正例的坐标以&quot;合成样本&quot;的名义抄进训练集；而且最终指标还是在被合成样本污染的测试集上算的，双重虚高。铁律：切分永远是第一步，测试集永远保持原始分布、绝不重采样。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 对老用户表现尚可、对新用户明显更差。验证：len(set(uid_train) &amp; set(uid_test))，期望是 0；或换 GroupKFold 重跑，掉超过 0.03 即确认（实验里 0.706 → 0.564）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="14-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">14-1</span>
+          <span class="chapter-card-title">泄漏有多贵？三个判断问题与时间穿越</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="14-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">14-3</span>
+          <span class="chapter-card-title">重复样本、代理变量、外部数据；「离线好得离谱」的症状速查</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1084 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15-1 · 推荐系统上线的全景：特征平台减少什么分歧 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="15-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">15-1 · 推荐系统上线的全景：特征平台减少什么分歧</span>
+  <span class="prevnext"><a href="15-工程落地.html" aria-label="上一页">←</a>
+  <a href="15-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 15-1</p>
+  <h1 id="page-title">15-1 · 推荐系统上线的全景：特征平台减少什么分歧</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>上线不是把模型文件放到服务器，而是让整条推荐链路可观察、可降级、可回滚；一次在线请求和一次模型更新走的是两条路。特征平台让训练和线上共用同一份特征定义，减少两套实现的分歧，但仍要核对时间与可用性、默认值、类型、版本和物化进度；重建训练输入时只能用请求当时已经知道的信息。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>画出在线请求和模型更新的两条路径；说出特征平台减少什么差异、用了以后还要检查什么；判断一条迟到的记录能不能用于重建某个时刻的训练输入；为一次请求的批量特征读取写出合同。</p>
+  <p class="prereq"><strong>先修：</strong>前面的召回、排序章节；12 评估与 AB 实验。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 全景架构：一次请求与一次更新不是同一条路</a><a href="#s2">2. 组件一：特征平台，减少两套输入逻辑的分歧</a><a href="#s3">回顾与衔接</a><a href="#s4">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  <script type="application/json" class="lesson-glossary">{"inference":{"title":"推理（在线模型计算）","group":"在线推荐","meaning":"用已经训练好的模型，把当前输入算成预测分数或其他结果。它不同于训练时更新模型参数。","role":"本章把推理看作在线链路中的一个环节：既要检查结果质量，也要检查延迟与资源开销。特征读取、资格过滤和输出响应并不会因此消失。","example":"例如精排模型为当前候选打分；这次计算通常不更新参数，后面仍可能按资格规则和多样性要求调整列表。"},"batch":{"title":"批大小（批量读取与计算）","group":"在线请求","meaning":"这里先指一次批量特征读取包含多少个键或物品，不是训练时一次参数更新用了多少样本。后文的推理组批则是把多个输入合并计算。","role":"批量处理可以减少重复调用，但更大的批次也可能增加返回体积、内存占用或等待。需要同时限制每批规模与超时。","example":"例如把 1000 个物品分成每批 100 个，是 10 个批次；这只是拆分方式，不表示延迟必定降低 10 倍。"},"hash":{"title":"哈希槽与哈希分桶","group":"数据分布","meaning":"用确定的规则，把键或 ID 映射到有限个槽或桶。本章的 Redis 哈希槽用于组织数据位置；后文的 Embedding 分桶用于让多个 ID 共享有限的表项。","role":"这里不是用密码学摘要证明安全。不同键落到同一个 Redis 槽仍是不同的数据；不同 ID 共用一个 Embedding 桶则会共享表示，可能带来相互干扰。","example":"Redis Cluster 的多键操作通常要求相关键处于同一槽。查清槽归属和客户端能力，不能把“都经过了哈希”当成可以任意跨节点合并。"},"b-ann":{"title":"ANN（近似最近邻检索）","group":"候选召回","meaning":"寻找与查询向量接近的候选时，允许漏掉部分精确近邻，以换取一种可能更省时或省资源的搜索方式。向量检索也可以采用精确搜索，二者不是同义词。","role":"本章的“减少 ANN 搜索预算”是在延迟紧张时缩减搜索工作，但可能降低召回质量。需要与精确基准和实际延迟一起比较。","example":"降低 HNSW 的搜索范围后，应重新测同一测试集的 Recall@K 与延迟；不能只看到变快，就认定召回质量没有变化。"},"b-coarse-rank":{"title":"粗排","group":"推荐阶段","meaning":"在召回之后，用相对低成本的规则或模型筛选、排序候选，让后续更昂贵的打分处理较小的集合。候选规模与模型大小不是固定标准。","role":"本章还把已完成的粗排结果作为精排失败时的一种可用结果。只有粗排真正完成，才能使用它；召回候选不等于粗排结果。","example":"预算模拟中，精排超时后返回已完成粗排的顺序；如果粗排本身没完成，就继续检查缓存和热门来源。"},"b-fine-rank":{"title":"精排","group":"推荐阶段","meaning":"对筛选后的候选做更细致的预测与排序。输出可以是点击、转化等目标的预测分数，但“精排”不保证得到精确概率，也不要求模型一定最大。","role":"它提供后续列表选择的重要依据，需验证排序质量；若要把分数当概率使用，还要检查校准。重排、资格规则和其他业务目标仍可能改变最终顺序。","example":"本章用 ID 倒序代替精排，只为看清降级路径；它不是真实模型，也没有测得点击概率。精排完成后仍要留出重排与输出预算。"},"c-vram":{"title":"显存（GPU 内存）","group":"部署资源","meaning":"GPU 使用的内存。推理时常用它存放模型权重、输入和中间张量；是否需要其他缓存取决于具体模型。训练还可能需要梯度与优化器状态。","role":"本章要求把权重大小和额外运行开销分开计算。显存、计算、数据读取和排队都可能成为瓶颈，不能预先认定总是显存不够。","example":"1 亿个 ID、每个 64 维、每个数 4 字节，对应 25.6 GB 权重数据；这不包含训练状态、额外副本、缓存或服务开销。"},"quantization":{"title":"量化（本章以 INT8 为例）","group":"推理优化","meaning":"把部分权重或中间数值表示成较少位数的形式，例如 INT8。为了完成这种表示与计算，需要相应的数值映射和受支持的算子。","role":"可能减少存储或计算开销，但转换本身也有代价。实际速度和质量变化取决于模型、硬件、算子与数据，不能承诺固定加速或固定 AUC 下降。","example":"在同一测试集和部署硬件上，对照量化前后的质量、分组表现、吞吐与请求延迟，再决定是否采用。"},"d-auc":{"title":"ROC AUC（二分类排序指标）","group":"质量验收","meaning":"在正、负样本都存在的二分类评估中，比较正样本是否排在负样本前面；同分配对计半分。它衡量的是排序区分能力，不是预测概率是否准确。","role":"本章用它作为量化等优化后需要复测的一类质量指标。总体 AUC 不能替代分组表现、校准检查或线上业务验证。","example":"只有一正一负且两者分数相同，这个配对得到 0.5；这不表示模型已经能给出可靠的点击概率。"},"embedding":{"title":"Embedding（推荐特征向量）","group":"特征表示","meaning":"把用户、物品或类别等 ID 表示成一组可学习的数值。本章主要讨论按 ID 读取向量表，以及这张表的存储、分片、预取和更新。","role":"查到的向量会参与推荐计算。它们的关系取决于训练目标；不能把任意向量表都解释成通用的文本语义相似度。","example":"一个物品 ID 对应 64 个数，查询这个 ID 就读取相应的向量；预取时仍需核对版本、缓存有效期与本次请求上下文。"},"gradient":{"title":"梯度","group":"训练状态","meaning":"描述目标函数对各个参数的局部变化率的一组数。梯度是用于更新参数的信息，不等于“梯度下降”这个更新方法本身。","role":"本章在估算存储时，把梯度与权重分开：训练可能需要额外保存梯度和优化器状态，普通在线推理通常不需要为更新参数保存这些训练状态。","example":"先算出 Embedding 权重表本身的容量，再按实际训练或推理任务添加所需的额外内存，而不是把同一套状态一律加给所有服务。"},"gpu":{"title":"GPU（并行计算设备）","group":"部署硬件","meaning":"擅长并行数值计算的处理器；GPU 使用的内存通常称为显存。CUDA 是面向 NVIDIA GPU 的软件平台，并非所有 GPU 的通用接口。","role":"本章需要对照具体设备的可用显存与模型运行开销；计算、数据搬运和排队也都可能限制性能，不能只凭设备名判断够不够用或快不快。","example":"先把 25.6 GB 权重与额外开销一起估算，再同目标设备可用显存比较；装得下以后，还要测实际请求延迟。"}}</script>
+  
+  
+<p><strong>最容易卡在哪：</strong>重建训练输入时，用了事件已经发生、但请求当时还不知道的记录。「发生过」不等于「当时已经知道」，这样会造成穿越（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 全景架构：一次请求与一次更新不是同一条路</h2>
+  <p>上线不是把模型文件放到服务器，而是让整条推荐链路可观察、可降级、可回滚。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>“特征”是模型读到的输入；“推理”是用已经训练好的模型计算结果。数据加工、在线服务、训练发布与监控各有职责，不需要把它们硬分成“模型占 5%、工程占 95%”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia reading-diagram wb-fig" style="--diagram-width:1160px">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 1192 977" role="img" aria-labelledby="rec15-serving-cycle-title rec15-serving-cycle-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<title id="rec15-serving-cycle-title">先响应请求，再用数据改进下一版模型</title><desc id="rec15-serving-cycle-desc">上方从请求路由、用户特征，到召回物品候选、补充物品特征与粗排，再到精排重排和响应展示。展示后的曝光与行为进入下方日志、样本、训练验证、发布链；已验证模型与索引再回到上方召回或排序。下方更新过程不是每个在线请求都要等待的步骤。</desc>
+<defs><marker id="rec15-serving-cycle-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="var(--wb-sub,#586878)" /></marker></defs>
+<path aria-hidden="true" d="M2 3 Q566.4 -2 1178 3 L1177 962 Q649 967 2 962 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="28" y="62" font-size="25" font-weight="700" fill="var(--wb-ink,#344453)">先响应请求，再用数据改进下一版模型</text>
+<text x="28" y="108" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">这是职责与数据关系，不是每个系统都要独立部署这些服务。</text>
+<text x="28" y="152" font-size="22" font-weight="700" fill="var(--wb-ink,#344453)">在线请求：在预算内返回合格结果</text>
+<rect x="28" y="180" width="174" height="148" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="44" y="215" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">请求与路由</text>
+<text x="44" y="253" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">确定上下文</text>
+<text x="44" y="284" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">传递剩余期限</text>
+<rect x="250" y="180" width="196" height="148" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="266" y="215" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">用户特征</text>
+<text x="266" y="253" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">读取用户输入</text>
+<text x="266" y="284" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">核对可用性</text>
+<rect x="494" y="180" width="198" height="148" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="510" y="215" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">召回与粗排</text>
+<text x="510" y="253" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">召回物品候选</text>
+<text x="510" y="284" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">补物品特征并粗排</text>
+<rect x="740" y="180" width="198" height="148" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="756" y="215" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">精排与重排</text>
+<text x="756" y="253" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">细致比较与组合</text>
+<text x="756" y="284" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">保留必需约束</text>
+<rect x="986" y="180" width="146" height="148" rx="14" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="1002" y="215" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">响应与展示</text>
+<text x="1002" y="253" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">合格列表</text>
+<text x="1002" y="284" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">或受控空态</text>
+<path d="M202 254 H250" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<path d="M446 254 H494" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<path d="M692 254 H740" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<path d="M938 254 H986" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<text x="874" y="411" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">曝光与后续行为</text>
+<path d="M1059 328 V470" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<text x="28" y="441" font-size="22" font-weight="700" fill="var(--wb-ink,#344453)">数据与版本更新：另行处理，不阻塞本次响应</text>
+<rect x="28" y="470" width="252" height="170" rx="14" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="44" y="505" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">发布版本</text>
+<text x="44" y="543" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">通过检查再切换</text>
+<text x="44" y="574" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">模型 / 索引 / 配置</text>
+<text x="44" y="605" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">保留兼容回退</text>
+<rect x="312" y="470" width="252" height="170" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="328" y="505" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">训练与验证</text>
+<text x="328" y="543" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">使用合格样本</text>
+<text x="328" y="574" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">比较质量与资源</text>
+<text x="328" y="605" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">不合格则停止</text>
+<rect x="596" y="470" width="252" height="170" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="612" y="505" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">准备训练样本</text>
+<text x="612" y="543" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">关联曝光与反馈</text>
+<text x="612" y="574" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">重建当时可见输入</text>
+<text x="612" y="605" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">检查成熟度和版本</text>
+<rect x="880" y="470" width="252" height="170" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="896" y="505" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">日志与反馈</text>
+<text x="896" y="543" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">记录曝光和行为</text>
+<text x="896" y="574" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">保留必要决策上下文</text>
+<text x="896" y="605" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">处理迟到、去重</text>
+<path d="M880 550 H848" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<path d="M596 550 H564" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<path d="M312 550 H280" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<path d="M28 520 H14 V365 H839 V328" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<path d="M593 365 V328" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-serving-cycle-arrow)" />
+<text x="180" y="395" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">已验证版本回到召回 / 排序</text>
+<rect x="28" y="725" width="1104" height="145" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="44" y="760" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">贯穿各环节的检查，不是最后才补的一站</text>
+<text x="44" y="798" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">版本与新鲜度、延迟与错误、输入输出和业务护栏，都需要能回查。</text>
+<text x="44" y="829" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">未完成或不合格的结果不能冒充成功；降级与回滚必须经过验证。</text>
+<text x="28" y="914" font-size="20" font-weight="700" fill="var(--wb-green-ink,#175c48)">看上方请求方向与下方更新方向：模型文件只是这条链路的一部分。</text>
+</svg>
+
+<figcaption>看两条方向：在线请求向右得到结果，曝光与反馈进入下方数据链；新版本经过训练验证与发布，才回到召回或排序。用户不需要等一次训练完成才拿到本次结果。图中分组省略了实现细节，例如不同位置的资格过滤、缓存与监控采集；“职责要存在”不意味着必须拆成同样数量的服务。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>看两条方向：</strong>在线链路把结果送给用户；日志和反馈进入数据链路，支持后续训练与评估。新模型经过验证和发布，才回到在线服务，不是每收到一条行为就立即替换模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>图中的职责可以由少量组件承担，也可以拆成多个服务。组件数量由规模、时延、数据更新和团队维护能力决定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 组件一：特征平台，减少两套输入逻辑的分歧</h2>
+  <p><strong>要解决的问题：</strong>训练时算的是“过去 7 天点击次数”，上线却用了另一种时间边界或缺失值规则；同一个用户就会得到不同输入。这类差异属于训练与服务不一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia reading-diagram wb-fig" style="--diagram-width:1100px">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 1132 882" role="img" aria-labelledby="rec15-feature-consistency-title rec15-feature-consistency-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<title id="rec15-feature-consistency-title">共用特征定义，还要对照当时真正读到的值</title><desc id="rec15-feature-consistency-desc">上方共同定义分出离线与在线两条路径。离线路径按请求时点和当时可用信息重建；在线路径读取已物化或实时可用输入。两条路径汇入对同次请求的逐项校验，检查值、时间、默认规则与版本。共用定义并不自动保证完全一致。</desc>
+<defs><marker id="rec15-feature-consistency-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="var(--wb-sub,#586878)" /></marker></defs>
+<path aria-hidden="true" d="M2 3 Q537.6 -2 1118 3 L1117 867 Q616 872 2 867 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="28" y="62" font-size="25" font-weight="700" fill="var(--wb-ink,#344453)">共用特征定义，还要对照当时真正读到的值</text>
+<text x="28" y="109" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">例如“过去 7 天点击次数”：窗口边界和缺失值规则都属于定义。</text>
+<rect x="280" y="153" width="540" height="137" rx="14" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="296" y="188" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">共同定义与版本</text>
+<text x="296" y="226" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">聚合窗口、数据类型、缺失值规则</text>
+<text x="296" y="257" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">记录定义版本，保留可复查的输入来源</text>
+<path d="M550 290 V330 H267 V369" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-feature-consistency-arrow)" />
+<path d="M550 330 H833 V369" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-feature-consistency-arrow)" />
+<rect x="28" y="369" width="478" height="191" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="44" y="404" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">离线：构造训练输入</text>
+<text x="44" y="442" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">对应到要重建的那次请求</text>
+<text x="44" y="473" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">只纳入当时已经可用的信息</text>
+<text x="44" y="504" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">后来的补数不能假装当时已知</text>
+<rect x="594" y="369" width="478" height="191" rx="14" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="610" y="404" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">在线：取得服务输入</text>
+<text x="610" y="442" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">读取当前已经物化或实时可用的值</text>
+<text x="610" y="473" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">检查更新时间、缓存与缺失规则</text>
+<text x="610" y="504" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">按获准范围记录实际输入或重建依据</text>
+<path d="M267 560 V605 H550 V644" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-feature-consistency-arrow)" />
+<path d="M833 560 V605 H550" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2.2" marker-end="url(#rec15-feature-consistency-arrow)" />
+<rect x="28" y="644" width="1044" height="139" rx="14" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="44" y="679" font-size="21" font-weight="700" fill="var(--wb-ink,#344453)">针对同次请求，逐项校验</text>
+<text x="44" y="717" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">值、事件时间、可用时间、类型、默认规则与版本是否对应？</text>
+<text x="44" y="748" font-size="19" font-weight="400" fill="var(--wb-sub,#586878)">共用逻辑减少一种差异；物化延迟、晚到记录和版本错配仍须检查。</text>
+<text x="28" y="824" font-size="20" font-weight="700" fill="var(--wb-green-ink,#175c48)">先核对“当时能知道什么”，再判断离线与在线是否一致。</text>
+</svg>
+
+<figcaption>看分叉与汇合：同一份定义服务两条计算/读取路径；末尾比较的是同次请求的输入证据，而不是随便抽两个时刻的结果。“时点正确”不只看事件是否已经发生，还要核对记录何时可用。具体平台默认做哪一层过滤，需要按其实现与配置验证。</figcaption></figure>
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>看图中的共同定义和两条读取路径：</strong>共用规则能减少重复实现，但仍要检查时间、类型、默认值、版本，以及线上数据是否已经更新到位。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里的物化，指把算好的特征保存下来，供之后的请求读取。定义已经更新，不代表每一份在线存储都已经换成新值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="feature-availability-example">一个迟到记录：发生过，不等于当时已经知道</h3>
+  <p>假设推荐请求发生在 10:00。下面是两个行为记录的事件时间与系统收到它的时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>构造例子，不是生产日志</caption>
+  <thead><tr><th scope="col">记录</th><th scope="col">事件发生</th><th scope="col">系统可用</th><th scope="col">10:00 的请求能用吗？</th></tr></thead>
+  <tbody><tr><th scope="row">A</th><td>09:58</td><td>09:59</td><td>可以，其他资格与定义条件也要满足。</td></tr><tr><th scope="row">B</th><td>09:57</td><td>10:05</td><td>不可以，当时还没收到。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>事后重建 10:00 的训练输入时，仅检查“事件早于 10:00”会错误地纳入 B。需要重建当时可见的信息，而不是使用后来补齐的完整历史。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Feast 的时点连接默认按事件时间寻找过去记录；若要排除晚到、后来回填的记录，还需按其功能与存储支持配置可用时间过滤，且相应时间戳必须确实表示记录何时可用。用了特征平台不等于自动消除全部泄漏。Feast 时点连接说明</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>工具先分职责：</strong>Feast 是开源特征存储项目；Tecton 提供托管特征基础设施；Hopsworks 也是可进一步了解的特征平台。不要把这些名字一概写成相同的开源方案。自建 Spark、Redis 与一份定义文件，也仍要承担历史重建、版本、物化和监控。Tecton 官方介绍</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="feature-serving-requirements">在线读取：先说清一次请求读多少</h3>
+  <p>P99 是把耗时从小到大排列后，约 99% 请求不超过的那个值；它不是最大耗时。吞吐看单位时间处理多少请求，别和一次请求用了多久混为一谈。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>需求清单，不是所有系统都必须达到的数字</caption>
+  <thead><tr><th scope="col">要量什么</th><th scope="col">先明确口径</th><th scope="col">可能的设计</th></tr></thead>
+  <tbody><tr><th scope="row">读取延迟</th><td>某次批量读取的 P99，还是单个键的延迟？5 ms 只能是一个待验证的预算。</td><td>按请求记录分布，区分命中、未命中与错误。</td></tr><tr><th scope="row">吞吐</th><td>推荐请求数/秒，与每次要读的用户、物品数量分开。</td><td>有界批量读取；避免大量串行往返。</td></tr><tr><th scope="row">容量</th><td>键数量、每键大小、版本数、过期时间和副本数。</td><td>按实际容量估算，不默认每个系统都有亿级键。</td></tr><tr><th scope="row">一致性与可用性</th><td>过期值可用多久？哪些字段缺失时应停止个性化？</td><td>Redis Cluster、Aerospike 或自建 KV 都需配合明确策略。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>例如一次要取 1000 个物品：</strong>逐个等待远端返回会累积网络往返。批量接口可以合并请求，但仍要限制批大小、返回体积和超时。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Redis 的 MGET 与 pipeline 不是同一个承诺。Cluster 中多键 MGET 通常要求同一哈希槽；跨分片要由合适的客户端按节点组织。pipeline 合并往返，但不是原子事务，也不宜无限堆积回复。Redis Cluster 多键约束；有界 pipeline</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>读到这里先定合同：</strong>某字段可旧多久、哪些读取能降级，与分区时的正确性保证要分别写清。下面用一次特征读和一次扩容小例深入；读主线可以先跳过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>CAP 与一致性哈希的两种「一致」（见 15-选读）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>输入用当时可见的特征；标签按曝光归因和反馈窗口生成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>15-2 讲在线服务怎样在有限时间内做选择：时间预算和降级。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">✅ 检查点</h2>
+  <p>1. 特征平台减少什么差异？用了它以后还要检查什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 为什么要知道请求当时用了哪些特征？事后重建怎样避免穿越？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>对照答案</strong></p>
+  <ul class="xm-structured-list"><li>1. 共用定义减少两套实现的分歧；仍要核对时间与可用性、默认值、类型、版本和物化进度。
+      </li><li>2. 输入特征只用请求时已知的信息；可以记录获准保留的实际输入，或用可靠历史与可用时间重建。标签则按已定义的后续观察窗口生成，不是把后来的点击也排除掉。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="15-工程落地.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15</span>
+          <span class="chapter-card-title">工程落地</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="15-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15-2</span>
+          <span class="chapter-card-title">在线服务的时间预算与降级</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

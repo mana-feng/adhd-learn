@@ -1,0 +1,1592 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-3 · BCE 为什么要写成 log 域；np.errstate：让它报错 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="09-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-3 · BCE 为什么要写成 log 域；np.errstate：让它报错</span>
+  <span class="prevnext"><a href="09-2.html" aria-label="上一页">←</a>
+  <a href="09b-浮点数精度与NaN语义.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 09-3</p>
+  <h1 id="page-title">09-3 · BCE 为什么要写成 log 域；np.errstate：让它报错</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>BCE 要写成 log 域：naive 写法在 z = 30、y = 0 时给出 30.00102056，正确答案是 30.0，既不报错也不出 inf，因为算 1 − p 时前 13 位被抵消了，和 log1p 那个坑是同一种病。np.errstate 能让浮点的除零、上溢、无效运算变成异常，而不是静默出 inf 或 nan，作用域严格限于 with 块；下溢通常不该开 raise，它也不能当整数溢出的通用保护。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>用 log 域写出数值稳定的 BCE，说出 naive 写法错在哪一步；用 np.errstate 把浮点异常变成报错，说出四种错误里哪种不该开 raise；说出 errstate 管不住什么。</p>
+  <p class="prereq"><strong>先修：</strong>09-2；08 整数 dtype 的真相（整数回绕）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 一个真实现场：BCE 为什么要写成 log 域</a><a href="#s2">2. np.errstate：让它报错，而不是静默出 inf</a><a href="#s3">回顾与衔接</a><a href="#_3">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为数量级对、没报错就是对的。naive BCE 的 30.00102056 看起来完全合理（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 一个真实现场：BCE 为什么要写成 log 域</h2>
+  <p>站内 ML 基础 · 18 · 挑战项目 A · 手搓 mini-torch 有一条要求是「BCE 要用 logsumexp 形式」。这一节把那句话展开。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>下面只算无权重、逐元素 BCE：</strong>输入是可表示为 float64 的有限实数 logits，目标 y∈[0,1]（含 0/1 硬标签和区间内软标签），形状须可广播。教学函数显式转成 float64；非有限值或越界目标报 ValueError，不把它们当作正常样本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+<span class="k">import</span><span> warnings</span>
+
+<span>x = np.array([-</span><span class="mi">800</span><span>., -</span><span class="mi">50</span><span>., </span><span class="mi">0</span><span>., </span><span class="mi">50</span><span>., </span><span class="mi">800</span><span>.])</span>
+
+<span class="k">with</span><span> warnings.catch_warnings(record=</span><span class="k">True</span><span>) </span><span class="k">as</span><span> w:</span>
+<span>    warnings.simplefilter(</span><span class="s2">"always"</span><span>)</span>
+<span>    naive = np.log(</span><span class="mi">1</span><span> + np.exp(x))              </span><span class="c1"># softplus 的教科书写法</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"naive log(1+exp(x)) ="</span><span>, naive, </span><span class="s2">"|"</span><span>, w[</span><span class="mi">0</span><span>].message </span><span class="k">if</span><span> w </span><span class="k">else</span><span class="s2"> "无警告"</span><span>)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"np.logaddexp(0, x)  ="</span><span>, np.logaddexp(</span><span class="mi">0</span><span>, x))   </span><span class="c1"># 同一个东西，不会炸</span>
+
+<span class="k">def</span><span class="nf"> bce_naive</span><span>(z, y):</span>
+<span>    p = </span><span class="mi">1</span><span> / (</span><span class="mi">1</span><span> + np.exp(-z))</span>
+<span class="k">    return</span><span> -(y * np.log(p) + (</span><span class="mi">1</span><span> - y) * np.log(</span><span class="mi">1</span><span> - p))</span>
+
+<span class="k">def</span><span class="nf"> bce_stable</span><span>(z, y):</span>
+<span>    z = np.asarray(z, dtype=np.float64)</span>
+<span>    y = np.asarray(y, dtype=np.float64)</span>
+<span class="k">    if</span><span> (</span><span class="k">not</span><span> np.all(np.isfinite(z)) </span><span class="k">or</span><span class="k"> not</span><span> np.all(np.isfinite(y))</span>
+<span class="k">            or</span><span> np.any((y &#x3C; </span><span class="mi">0</span><span>) | (y > </span><span class="mi">1</span><span>))):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"finite logits and targets in [0, 1] required"</span><span>)</span>
+<span>    tail = np.log1p(np.exp(-np.abs(z)))</span>
+<span class="k">    return</span><span> np.maximum(z, </span><span class="mi">0</span><span>) * (</span><span class="mi">1</span><span> - y) + np.maximum(-z, </span><span class="mi">0</span><span>) * y + tail</span>
+
+<span>z = np.array([-</span><span class="mi">800</span><span>., -</span><span class="mi">30</span><span>., </span><span class="mi">0</span><span>., </span><span class="mi">30</span><span>., </span><span class="mi">800</span><span>.])</span>
+<span>y = np.array([</span><span class="mi">1</span><span>., </span><span class="mi">1</span><span>., </span><span class="mi">1</span><span>., </span><span class="mi">0</span><span>., </span><span class="mi">0</span><span>.])</span>
+<span class="k">with</span><span> warnings.catch_warnings(record=</span><span class="k">True</span><span>) </span><span class="k">as</span><span> w:</span>
+<span>    warnings.simplefilter(</span><span class="s2">"always"</span><span>)</span>
+<span class="nb">    print</span><span>()</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"naive  BCE ="</span><span>, bce_naive(z, y), </span><span class="s2">"| 警告"</span><span>, [</span><span class="nb">str</span><span>(i.message) </span><span class="k">for</span><span> i </span><span class="k">in</span><span> w])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"stable BCE ="</span><span>, bce_stable(z, y))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>naive log(1+exp(x)) = [ 0. 0. 0.69314718 50. inf] | overflow encountered in exp</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>np.logaddexp(0, x) = [0.00000000e+00 1.92874985e-22 6.93147181e-01 5.00000000e+01</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8.00000000e+02]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>naive BCE = [ inf 30. 0.69314718 30.00102056 inf] | 警告 ['overflow encountered in exp', 'divide by zero encountered in log', 'divide by zero encountered in log']</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>stable BCE = [8.00000000e+02 3.00000000e+01 6.93147181e-01 3.00000000e+01</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8.00000000e+02]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三处出事，严重程度递增：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">位置</th><th scope="col">naive</th><th scope="col">stable</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">z=±800</th><td>inf</td><td>800.0</td><td>会炸掉整个 batch 的 loss</td></tr><tr><th scope="row">x=-50 那一格</th><td>0.0</td><td>1.93e-22</td><td>小量被吃掉——log(1+exp(-50)) 里的 1+ 把它抹平了</td></tr><tr><th scope="row">z=30, y=0</th><td>30.00102056</td><td>30.0</td><td>既没报错也没出 inf，就是错的</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>最后一行才是这一节的价值。p = 1/(1+exp(-30)) 约等于 1 − 9.36e-14，接着算 1 - p 时前 13 位全被抵消掉——这是 09-2 第 3 节 log1p 那个坑的同一种病，只是换了个身份出现。它不报警告、不出 inf、数量级也对，只是从第 4 位小数开始就是错的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>np.logaddexp(0, x) 就是 softplus 的正确写法，也是 log(1+exp(x)) 这个式子在 NumPy 里的标准答案。记住这一个搭配，比记住整个推导有用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>softplus 稳定，不代表任意等价变形都保住小损失。旧写法 np.logaddexp(0,-z)+(1-y)*z 在 z=-50,y=0 会把约 50 与 −50 相加，float64 得到 0；新函数拆成非负线性项，再加 log1p(exp(-abs(z)))，避免这次相消。(z,y)=(-50,0) 与 (50,1) 均约为 1.9287498479639178e-22；(-800,1) 与 (800,0) 均为 800。正确极端标签在 ±800 的真损失已低于 float64 可表示范围，可以下溢成 0；稳定计算不等于无限精度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>PyTorch 2.14 的 BCE 定义与目标范围、NumPy 2.3 log1p 的小量精度说明。这里的非负项写法由同一 BCE 定义代数整理，并用高精度标量参考核对；没有声称与某个框架内核逐位一致或完成模型训练验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s1">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s2">2. np.errstate：让它报错，而不是静默出 inf</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"默认行为 exp(800) ="</span><span>, np.exp(np.array([</span><span class="mi">800.0</span><span>])))</span>
+
+<span class="k">for</span><span> kind, expr </span><span class="k">in</span><span> [</span>
+<span>    (</span><span class="s2">"over"</span><span>,    </span><span class="k">lambda</span><span>: np.exp(np.array([</span><span class="mi">800.0</span><span>]))),</span>
+<span>    (</span><span class="s2">"invalid"</span><span>, </span><span class="k">lambda</span><span>: np.array([np.inf]) - np.inf),</span>
+<span>    (</span><span class="s2">"divide"</span><span>,  </span><span class="k">lambda</span><span>: np.array([</span><span class="mi">1.0</span><span>]) / np.array([</span><span class="mi">0.0</span><span>])),</span>
+<span>    (</span><span class="s2">"under"</span><span>,   </span><span class="k">lambda</span><span>: np.exp(np.array([-</span><span class="mi">800.0</span><span>]))),</span>
+<span>]:</span>
+<span class="k">    try</span><span>:</span>
+<span class="k">        with</span><span> np.errstate(**{kind: </span><span class="s2">"raise"</span><span>}):</span>
+<span>            r = expr()</span>
+<span class="nb">        print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{kind</span><span class="k">:&#x3C;8</span><span>}</span><span class="s2"> 没抓到，结果 = </span><span>{r}</span><span class="s2">"</span><span>)</span>
+<span class="k">    except</span><span class="nb"> FloatingPointError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">        print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{kind</span><span class="k">:&#x3C;8</span><span>}</span><span class="s2"> FloatingPointError: </span><span>{e}</span><span class="s2">"</span><span>)</span>
+
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"nan 的检测  np.isnan([nan, 1.0])    ="</span><span>, np.isnan(np.array([np.nan, </span><span class="mi">1.0</span><span>])))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"inf 的检测  np.isfinite([inf, 1.0]) ="</span><span>, np.isfinite(np.array([np.inf, </span><span class="mi">1.0</span><span>])))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"nan == nan  ->"</span><span>, np.nan == np.nan, </span><span class="s2">"  所以只能用 isnan"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>默认行为 exp(800) = [inf]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>over FloatingPointError: overflow encountered in exp</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>invalid FloatingPointError: invalid value encountered in subtract</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>divide FloatingPointError: divide by zero encountered in divide</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>under FloatingPointError: underflow encountered in exp</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>因果链</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>nan 的检测 np.isnan([nan, 1.0]) = [ True False]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>inf 的检测 np.isfinite([inf, 1.0]) = [False True]</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>nan == nan -&gt; False 所以只能用 isnan</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>四种浮点错误，errstate 全都能变成异常：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">种类</th><th scope="col">什么时候触发</th><th scope="col">该不该 raise</th></tr></thead>
+  <tbody><tr><th scope="row">over</th><td>结果太大 → inf</td><td>该。几乎一定是 bug</td></tr><tr><th scope="row">invalid</th><td>inf - inf、0/0、sqrt(-1) → nan</td><td>最该。nan 会污染下游所有计算</td></tr><tr><th scope="row">divide</th><td>除以 0 → inf，log(0) → -inf</td><td>该，除非你确实想要 -inf（log 域里 -inf 表示概率 0，是合法的）</td></tr><tr><th scope="row">under</th><td>结果太小 → 0</td><td>通常不该。归一化之后大量小数下溢是正常的，开了会满地噪声</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>推荐用法：</strong>不要全局 np.seterr，用 with np.errstate(...) 只包住你怀疑的那几行：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span class="k">def</span><span class="nf"> normalize</span><span>(x):</span>
+<span class="k">    with</span><span> np.errstate(divide=</span><span class="s2">"raise"</span><span>, invalid=</span><span class="s2">"raise"</span><span>):    </span><span class="c1"># 只管这一段</span>
+<span class="k">        return</span><span> x / x.sum()</span>
+
+<span class="nb">print</span><span>(normalize(np.array([</span><span class="mi">1</span><span>., </span><span class="mi">2</span><span>., </span><span class="mi">3</span><span>.])))</span>
+<span class="k">try</span><span>:</span>
+<span class="nb">    print</span><span>(normalize(np.array([</span><span class="mi">0</span><span>., </span><span class="mi">0</span><span>., </span><span class="mi">0</span><span>.])))              </span><span class="c1"># 0/0</span>
+<span class="k">except</span><span class="nb"> FloatingPointError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"提前抓住了:"</span><span>, e)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"with 之外:"</span><span>, np.array([</span><span class="mi">0</span><span>., </span><span class="mi">0</span><span>., </span><span class="mi">0</span><span>.]) / </span><span class="mi">0.0</span><span>)          </span><span class="c1"># 同一件事，又变回静默</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">[0.16666667 0.33333333 0.5       ]
+提前抓住了: invalid value encountered in divide
+with 之外: [nan nan nan]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>最后一行是这段的重点：errstate 的作用域严格限于 with 块内，出了块同一件事又静默出 nan。所以它是「在可疑的地方装一个报警器」，不是「全局保险」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>一条必须记住的边界：</strong>np.errstate 不能保证捕获整数数组回绕。08 章的 int32 数组最大值加 1 在 all=&quot;raise&quot; 中仍得到 −2147483648；但部分整数标量运算受错误设置影响，例如 np.int16(32000) * np.int16(3) 可在 over=&quot;raise&quot; 下抛 FloatingPointError。要分清标量、数组和具体运算，不能把浮点保护当作通用整数范围检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s2">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>稳定写法改的是计算路径，不改数学结果；errstate 负责让浮点异常不再静默。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 · 18 · 挑战项目 A · 手搓 mini-torch｜为什么：那里有两处把「用 logsumexp 技巧」「BCE 要用 logsumexp 形式」当命令给出。第 1 节就是把那两句话展开——包括 z=30, y=0 那个既不报错也不出 inf、只是从第 4 位小数开始错的例子</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>08 · 整数 dtype 的真相｜为什么：np.errstate 不能通用地捕获整数数组回绕；08 章数组加法在 all=&quot;raise&quot; 中仍回绕，但部分整数标量运算会受设置影响。两章一起核对保护范围</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 10-随机数种子与可复现.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>计算路径稳定后，实验还需要可复现。随机数生成器现在处于哪一个状态？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s3">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="_3">✅ 检查点</h2>
+  <p>1. naive BCE 在 z=30, y=0 上给出 30.00102056 而正确答案是 30.0 —— 它报错了吗？成因是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. np.errstate 的四种错误里，哪一种通常不该开 raise？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. np.errstate(all=&quot;raise&quot;) 能不能兜住整数溢出？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 没报错，也没出 inf，数量级还是对的。成因：p = 1/(1+exp(-30)) 约等于 1 − 9.36e-14，算 1 - p 时前 13 位全被抵消——和 09-2 第 3 节 log1p 那个坑是同一种病，只是换了身份。正确写法 bce_stable(z, y) 的非负项写法给出显示为 30.0 的结果，也保留正确标签在 ±50 时的小损失。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. under（下溢）通常不该开。归一化之后大量小数下溢是正常现象，开了满地噪声。最该开的是 invalid ——nan 会污染下游所有计算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 不能当通用保护。08 章的 int32 数组最大值加 1 即使放在 np.errstate(all=&quot;raise&quot;) 里，仍静默回绕为 −2147483648；部分整数标量运算却会报告溢出，例如 np.int16(32000) * np.int16(3) 在 over=&quot;raise&quot; 中抛出 FloatingPointError。应区分具体标量或数组运算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="_3">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-2</span>
+          <span class="chapter-card-title">log 域相加是通解；真实的溢出阈值；log1p / expm1</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09b-浮点数精度与NaN语义.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09b</span>
+          <span class="chapter-card-title">浮点数精度与 NaN 语义</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

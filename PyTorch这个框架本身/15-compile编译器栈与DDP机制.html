@@ -1,0 +1,1009 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15 · compile 编译器栈与 DDP 机制 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+<link rel="stylesheet" href="../assets/lesson-components.css">
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="15-compile编译器栈与DDP机制.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">15 · compile 编译器栈与 DDP 机制</span>
+  <span class="prevnext"><a href="14-Hooks与函数式变换.html" aria-label="上一页">←</a>
+  <a href="附录A-速查.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 15</p>
+  <h1 id="page-title">15 · compile 编译器栈与 DDP 机制</h1>
+  <p class="question">训练步骤变慢时，是编译没复用，还是进程在等同步？</p>
+  
+  <p class="one-line"><strong>一句话：</strong>图断裂发生在捕获时，守卫失败涉及复用；多进程训练还要单独看梯度何时就绪并同步。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>区分图断裂和守卫失败，并从简化时间线算出同步等待。</p>
+  <p class="prereq"><strong>先修：</strong>知道反向产生梯度、<a href="10-把模型交出去.html#torchcompile"><code>torch.compile</code> 不是导出格式</a>，也知道<a href="12-CUDA异步与显存分配器.html#streams">并行工作要满足依赖</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#compile">1. 为什么编过一次还会再编？</a><a href="#buckets">2. 为什么反向没结束，通信可能已开始？</a><a href="#code">3. 把同步范围写进更新函数</a><a href="#check">✅ 检查点</a><a href="#review">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 259" role="img" aria-label="捕获图与复用图，是两个不同的问题" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 251 Q330 255 7 251 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q138.72 -4 272 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">捕获图与复用图，是两个不同的问题</text>
+<path d="M32 67 Q110.667 64 189.333 67 Q194.333 66 193.333 72 L193.333 95 Q194.333 101 188.333 100 Q110.667 103 33 100 Q27 101 28 95 L28 72 Q27 66 32 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">Dynamo 捕获</text>
+<path d="M197.333 84 Q206.333 82 213.333 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 67 Q300 64 378.667 67 Q383.667 66 382.667 72 L382.667 95 Q383.667 101 377.667 100 Q300 103 222.333 100 Q216.333 101 217.333 95 L217.333 72 Q216.333 66 221.333 67 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">AOTAutograd</text>
+<path d="M386.667 84 Q395.667 82 402.667 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 67 Q489.333 64 568 67 Q573 66 572 72 L572 95 Q573 101 567 100 Q489.333 103 411.667 100 Q405.667 101 406.667 95 L406.667 72 Q405.667 66 410.667 67 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">Inductor 生成核</text>
+<path d="M32 120 Q159.5 117 287 120 Q292 119 291 125 L291 195 Q292 201 286 200 Q159.5 203 33 200 Q27 201 28 195 L28 125 Q27 119 32 120 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">图断裂</text>
+<text x="38" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">捕获到这里停下</text>
+<text x="38" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">后续可能进入另一段图</text>
+<path d="M313 120 Q440.5 117 568 120 Q573 119 572 125 L572 195 Q573 201 567 200 Q440.5 203 314 200 Q308 201 309 195 L309 125 Q308 119 313 120 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="141" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">守卫不满足</text>
+<text x="319" y="162" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">已有图不适合当前输入</text>
+<text x="319" y="182" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">可能换缓存或重新编译</text>
+<text x="27" y="229" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">图中是训练编译主路径的简图；并非每种后端都相同。</text>
+</g>
+</svg>
+<figcaption>先沿编译入口区分捕获边界与复用条件，再沿反向看进程何时同步梯度。依据：<a href="https://docs.pytorch.org/docs/stable/torch.compiler_troubleshooting.html" target="_blank" rel="noopener">PyTorch 编译排障</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="compile">1. 为什么编过一次还会再编？</h2>
+  <p>运行到了无法捕获的操作，可能出现图断裂；输入没满足已有产物的守卫，才是复用条件没对上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>图断裂不等于每次重编译，重编译也不必先发生图断裂。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>逐个调用 PyTorch 算子的普通运行方式称为即时执行（eager）。<code>torch.compile</code> 尝试捕获一段可优化计算；默认训练路径可从三个职责理解，实际后端选择会改变流程：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">阶段</th><th scope="col">职责</th></tr></thead>
+  <tbody><tr><th scope="row">TorchDynamo</th><td>捕获 Python 代码中可表示成图的运算，并建立守卫</td></tr><tr><th scope="row">AOTAutograd</th><td>为可微部分组织或追踪前向、反向图</td></tr><tr><th scope="row">TorchInductor</th><td>默认后端，把图转换为目标平台的优化代码</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>图断裂（graph break）：</strong>当前片段无法继续捕获时，在默认允许断裂的模式下，可能先编前段、让不支持的部分即时执行，再从后面继续捕获。典型例是依赖张量值的 Python 分支；<code>fullgraph=True</code> 则要求完整捕获，遇到断裂会报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>守卫（guard）：</strong>检查编译时采用的假设，例如张量的类型、设备或形状约束。若新输入不满足当前产物的守卫，先看有无其他可用缓存；否则可能重编译、或在达到相应限制后退回即时执行。形状变化不必然重编：某些守卫允许一段动态范围。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">观察到的症状</th><th scope="col">先看哪种编译日志</th></tr></thead>
+  <tbody><tr><th scope="row">捕获被切开</th><td><code>graph_breaks</code></td></tr><tr><th scope="row">某些输入反复出现编译开销</th><td><code>recompiles</code> 与 <code>guards</code></td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong><a href="https://docs.pytorch.org/docs/stable/torch.compiler_troubleshooting.html" target="_blank" rel="noopener">PyTorch 编译排障</a>、<a href="https://arxiv.org/abs/2402.02494" target="_blank" rel="noopener">PyTorch 2 编译器论文</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="buckets">2. 为什么反向没结束，通信可能已开始？</h2>
+  <p>在常见的梯度分桶路径里，一个桶内的梯度就绪后可以发起集体通信，不一定等所有参数的梯度都算完。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>桶上限不是每桶固定大小；能重叠不等于每次都能得到同样收益。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>分布式数据并行（DistributedDataParallel，DDP）通常让各进程持有一份模型副本，各算自己的数据，再对梯度做归约。归约（all-reduce）把多个进程的相应值合起来，并把结果交回各进程。默认路径使梯度按进程平均；各进程样本数相同、损失按样本平均时，这与整体样本均值相符。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>桶（bucket）把多个梯度合成一组进行通信，避免每个小梯度都单独发起一次操作。若用 <code>25 MiB</code> 作容量配置值，单位换算为 <code>25×1024×1024 = 26 214 400</code> 字节。例中 <code>12+8+5=25 MiB</code> 只是三项数据加起来的大小，不能推断实现一定这样分桶。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>时间模型：</strong>同一通信通道，两桶都需 <code>2 ms</code>；反向结束于 <code>6 ms</code>，A 桶于 <code>3 ms</code> 就绪、B 桶于 <code>6 ms</code> 就绪；假设所有进程同时就绪，没有其它等待。允许重叠时 A 在 <code>3–5 ms</code>，B 在 <code>6–8 ms</code>，完工 <code>8 ms</code>；都等反向结束才发，完工 <code>6+2+2=10 ms</code>。这是演示，不是多卡实测。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 256" role="img" aria-label="桶先就绪，通信可以和后面的反向重叠" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 248 Q330 252 7 248 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q147.39 -4 289 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">桶先就绪，通信可以和后面的反向重叠</text>
+<text x="27" y="86" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">反向</text>
+<path d="M105 94H556" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M110 67 Q172.65 64 235.3 67 Q240.3 66 239.3 72 L239.3 87 Q240.3 93 234.3 92 Q172.65 95 111 92 Q105 93 106 87 L106 72 Q105 66 110 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="172.65" y="84" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">到 A 就绪</text>
+<path d="M245.3 67 Q307.95 64 370.6 67 Q375.6 66 374.6 72 L374.6 87 Q375.6 93 369.6 92 Q307.95 95 246.3 92 Q240.3 93 241.3 87 L241.3 72 Q240.3 66 245.3 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="307.95" y="84" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">到 B 就绪</text>
+<text x="27" y="127" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">重叠通信</text>
+<path d="M105 135H556" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M245.3 108 Q285.4 105 325.5 108 Q330.5 107 329.5 113 L329.5 128 Q330.5 134 324.5 133 Q285.4 136 246.3 133 Q240.3 134 241.3 128 L241.3 113 Q240.3 107 245.3 108 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="285.4" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">A</text>
+<path d="M380.6 108 Q420.7 105 460.8 108 Q465.8 107 464.8 113 L464.8 128 Q465.8 134 459.8 133 Q420.7 136 381.6 133 Q375.6 134 376.6 128 L376.6 113 Q375.6 107 380.6 108 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="420.7" y="125" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">B</text>
+<text x="27" y="168" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">无重叠</text>
+<path d="M105 176H556" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M380.6 149 Q420.7 146 460.8 149 Q465.8 148 464.8 154 L464.8 169 Q465.8 175 459.8 174 Q420.7 177 381.6 174 Q375.6 175 376.6 169 L376.6 154 Q375.6 148 380.6 149 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="420.7" y="166" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">A</text>
+<path d="M470.8 149 Q510.9 146 551 149 Q556 148 555 154 L555 169 Q556 175 550 174 Q510.9 177 471.8 174 Q465.8 175 466.8 169 L466.8 154 Q465.8 148 470.8 149 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="510.9" y="166" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">B</text>
+<text x="105" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">0</text>
+<text x="150.1" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">1</text>
+<text x="195.2" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">2</text>
+<text x="240.3" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">3</text>
+<text x="285.4" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">4</text>
+<text x="330.5" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">5</text>
+<text x="375.6" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">6</text>
+<text x="420.7" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">7</text>
+<text x="465.8" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">8</text>
+<text x="510.9" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">9</text>
+<text x="556" y="199" font-size="12.5" font-weight="450" text-anchor="middle" fill="var(--wb-sub,#586878)">10</text>
+<text x="568" y="199" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">ms</text>
+<text x="27" y="226" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-sub,#586878)">教学模型：每次通信 2 ms。总时长 8 ms 对比 10 ms。</text>
+</g>
+</svg>
+<figcaption>对比两个时间线，注意先就绪的是桶，不是整个反向。依据：<a href="https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html" target="_blank" rel="noopener">PyTorch DDP</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>小批积累时，前面不做梯度同步的各次，把 DDP 的前向和后向一起放进 <code>no_sync()</code>；最后一小批在上下文外正常执行，同步累积的梯度后才更新。<code>no_sync</code> 不意味着关闭所有类型的通信。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>工程补充：单独验证组合路径</summary>
+  <p>不把 <code>torch.compile</code>、DDP 包装顺序或桶时序当成跨版本的固定处方。DDP 公共 API 与编译器的分布式整合不是同一个成熟度承诺；按所用 PyTorch 版本、后端与图模式核对支持范围。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>桶划分和归约顺序受注册、运行时和配置影响。实际是否重叠还要看就绪顺序、共享资源和通信后端；先分别验证即时执行、编译、DDP，再验证组合。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="code">3. 把同步范围写进更新函数</h2>
+  <p class="xm-labeled-paragraph"><strong>先从最小函数确认边界：</strong>两份等大小批的均值各除以 2，只有最后一份触发正常的 DDP 梯度同步。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">def</span><span class="nf"> train_step</span><span>(ddp_model, optimizer, loss_fn, first, last):</span>
+<span class="c1">    # first 与 last 均为 (input, target)，样本数相同。</span>
+<span>    optimizer.zero_grad(set_to_none=</span><span class="k">True</span><span>)</span>
+<span class="k">    with</span><span> ddp_model.no_sync():</span>
+<span>        x, y = first</span>
+<span>        (loss_fn(ddp_model(x), y) / </span><span class="mi">2</span><span>).backward()</span>
+<span>    x, y = last</span>
+<span>    (loss_fn(ddp_model(x), y) / </span><span class="mi">2</span><span>).backward()</span>
+<span>    optimizer.step()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是片段，不负责建立进程组；传入已初始化的 DDP 模型和按样本取均值的损失，各进程须一致地调用。除以 2 是为了让本地累积仍表示均值。仅做语法核验，未跑分布式或编译实验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="check">✅ 检查点</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="ml-quiz">
+  <div class="ml-q" data-answer role="group" aria-labelledby="mlq-1">
+  <p class="ml-q-stem" id="mlq-1"><span class="ml-q-tag">解释</span>1. 出现新的输入形状，没有发现图断裂，但看到 <code>recompiles</code>。接下来查什么，能直接断定以后每次都会编吗？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>查这次输入和旧缓存的守卫是否相符。无图断裂不排除守卫失配；缓存新产物后，同类后续输入可能复用，不能断言每次重编。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-2">
+  <p class="ml-q-stem" id="mlq-2"><span class="ml-q-tag">计算</span>2. 沿用单通信通道模型：A 桶 <code>2 ms</code> 就绪，B 桶和反向都在 <code>7 ms</code> 就绪，每次通信 <code>3 ms</code>。两种完工时间是多少？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>允许重叠时 A 在 <code>2–5 ms</code>、B 在 <code>7–10 ms</code>，完工 <code>10 ms</code>；都等结束，完工 <code>7+3+3=13 ms</code>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-3">
+  <p class="ml-q-stem" id="mlq-3"><span class="ml-q-tag">复习</span>3. CPU 用普通计时器围住 CUDA 调用，为什么未必测到设备执行耗时？</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>调用可能只完成提交就返回。用设备事件记录区间，读数前等结束事件。回看 <a href="12-CUDA异步与显存分配器.html#streams">12 · 流与计时</a>。</p>
+  </details>
+  </div><div class="ml-q" data-answer role="group" aria-labelledby="mlq-4">
+  <p class="ml-q-stem" id="mlq-4"><span class="ml-q-tag">总结</span>4. 用一两句话写下如何区分捕获、复用与分布式同步这三类问题。</p>
+  <ol class="ml-q-options">
+  
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  
+  <p>参考：捕获问题找图断裂，复用问题找守卫；通信等待看梯度就绪与进程同步，不能只靠编译日志判断。要点：三个时点、三类证据。</p>
+  </details>
+  </div>
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="review">本节回顾</h2>
+  <p>先确认诊断对象是一次编译、一次计算，还是一次梯度同步；吞吐变慢不是任何单一机制的证据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>回到 <a href="index.html">PyTorch 模块目录</a> 按症状查课；若要从多卡通信策略进一步展开，读 <a href="../AI基础设施/10-数据并行与AllReduce.html">AI 基础设施 · 数据并行与 AllReduce</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="14-Hooks与函数式变换.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">14</span>
+          <span class="chapter-card-title">Hooks 与函数式变换</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="附录A-速查.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          
+          <span class="chapter-card-title">附录A · 速查</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+<script src="../assets/quiz.js"></script>
+
+<script src="../assets/diagram-reader.js"></script>
+
+
+
+<script src="../assets/analytics.js"></script>
+</body></html>

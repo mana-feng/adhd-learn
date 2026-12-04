@@ -1,0 +1,1307 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-3 · 最小实现；主要变体；三条路线的对比 · 强化学习基础</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="强化学习基础" data-progress-key="rl-progress" data-progress-file="10-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-3 · 最小实现；主要变体；三条路线的对比</span>
+  <span class="prevnext"><a href="10-2.html" aria-label="上一页">←</a>
+  <a href="11-PPO.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">强化学习基础 · 10-3</p>
+  <h1 id="page-title">10-3 · 最小实现；主要变体；三条路线的对比</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>最小实现只用 PyTorch、全部在 CPU 上：一个固定走两步的环境，采 32 个回合共 64 条转移，用一步 TD 优势做一次更新。读代码先找三个连接：td_targets 在真正终止时只剩奖励；advantages = (targets − values).detach() 让 Actor 把优势当作权重；更新前后检查正确动作的概率和 Critic 的误差。一次更新朝对方向，不等于学会了任务。A2C、A3C、DDPG、TD3、SAC 是同一种分工的不同变体；价值方法学后果，策略方法学行动，Actor–Critic 让两者合作。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>运行最小实现，说出 TD 目标、优势和两个损失各在哪里算；说出 detach 在这里防的是什么；说出几种主要变体各改了什么；比较三条路线时不把样本效率和稳定性排成固定高低。</p>
+  <p class="prereq"><strong>先修：</strong>10-2；08 DQN。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 最小实现</a><a href="#s2">2. 主要变体</a><a href="#s3">3. 三条路线的对比（这一章的总结）</a><a href="#s4">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>算优势时忘了 detach。Actor 的损失会把梯度传进 Critic，两个角色的训练纠缠在一起（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 最小实现</h2>
+  <p>下面完整执行一批采样与一次 Actor–Critic 更新，不需要补任何未定义变量。它是教学小实验，不是完整游戏训练，也不宣称比较了算法性能。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>环境固定走两步：</strong>状态 0 → 状态 1 → 终止。每步选 0 或 1；动作等于当前状态就奖 1，否则奖 0。最开始每个动作概率都是 50%，Critic 预测为 0.5。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>我们采 32 个回合，再用一步 TD 优势做一次更新。依赖 PyTorch，全部在 CPU 上运行，无需下载环境或模型；代码采用 γ=1，与本章总奖励目标一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">运行完整小实验：采样、TD、两个损失、更新与断言</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+<span class="k">import</span><span> torch.nn.functional </span><span class="k">as</span><span> F</span>
+<span class="k">from</span><span> torch.distributions </span><span class="k">import</span><span> Categorical</span>
+
+<span>torch.manual_seed(</span><span class="mi">7</span><span>)</span>
+<span>torch.set_num_threads(</span><span class="mi">1</span><span>)</span>
+<span>gamma = </span><span class="mi">1.0</span>
+<span>observations = torch.eye(</span><span class="mi">3</span><span>)  </span><span class="c1"># 状态0、状态1、终止占位状态2</span>
+<span>actor = nn.Linear(</span><span class="mi">3</span><span>, </span><span class="mi">2</span><span>, bias=</span><span class="k">False</span><span>)</span>
+<span>critic = nn.Linear(</span><span class="mi">3</span><span>, </span><span class="mi">1</span><span>, bias=</span><span class="k">False</span><span>)</span>
+<span class="k">with</span><span> torch.no_grad():</span>
+<span>    actor.weight.zero_()</span>
+<span>    critic.weight.fill_(</span><span class="mi">0.5</span><span>)</span>
+<span>optimizer = torch.optim.SGD(</span>
+<span class="nb">    list</span><span>(actor.parameters()) + </span><span class="nb">list</span><span>(critic.parameters()), lr=</span><span class="mi">0.2</span>
+<span>)</span>
+
+<span class="k">def</span><span class="nf"> td_targets</span><span>(rewards, next_values, terminated, discount):</span>
+<span class="k">    with</span><span> torch.no_grad():</span>
+<span class="k">        return</span><span> rewards + discount * (~terminated).float() * next_values</span>
+
+<span class="c1"># 只在当前冻结参数下采样；一批中不偷偷更新策略。</span>
+<span>states, actions, rewards, next_states, terminals = [], [], [], [], []</span>
+<span class="k">with</span><span> torch.no_grad():</span>
+<span class="k">    for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">32</span><span>):</span>
+<span class="k">        for</span><span> state </span><span class="k">in</span><span> (</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>):</span>
+<span>            action = Categorical(logits=actor(observations[state])).sample()</span>
+<span>            states.append(state)</span>
+<span>            actions.append(action.item())</span>
+<span>            rewards.append(</span><span class="nb">float</span><span>(action.item() == state))</span>
+<span>            next_states.append(state + </span><span class="mi">1</span><span>)</span>
+<span>            terminals.append(state == </span><span class="mi">1</span><span>)</span>
+
+<span>states = torch.tensor(states)</span>
+<span>actions = torch.tensor(actions)</span>
+<span>rewards = torch.tensor(rewards)</span>
+<span>next_states = torch.tensor(next_states)</span>
+<span>terminated = torch.tensor(terminals, dtype=torch.bool)</span>
+<span>values = critic(observations[states]).squeeze(-</span><span class="mi">1</span><span>)</span>
+<span>next_values = critic(observations[next_states]).squeeze(-</span><span class="mi">1</span><span>)</span>
+<span>targets = td_targets(rewards, next_values, terminated, gamma)</span>
+<span>advantages = (targets - values).detach()</span>
+
+<span>dist = Categorical(logits=actor(observations[states]))</span>
+<span>actor_loss = -(dist.log_prob(actions) * advantages).mean()</span>
+<span>critic_loss = F.mse_loss(values, targets)</span>
+<span>entropy = dist.entropy().mean()  </span><span class="c1"># 当前策略分布的熵</span>
+<span>loss = actor_loss + </span><span class="mi">0.5</span><span> * critic_loss - </span><span class="mi">0.01</span><span> * entropy</span>
+<span class="k">with</span><span> torch.no_grad():</span>
+<span>    before = actor(observations[:</span><span class="mi">2</span><span>]).softmax(-</span><span class="mi">1</span><span>).diagonal().clone()</span>
+<span>    error_before = critic_loss.item()</span>
+<span>optimizer.zero_grad()</span>
+<span>loss.backward()</span>
+<span class="k">assert</span><span class="k"> not</span><span> targets.requires_grad </span><span class="k">and</span><span class="k"> not</span><span> advantages.requires_grad</span>
+<span class="k">assert</span><span> torch.isfinite(actor.weight.grad).all()</span>
+<span class="k">assert</span><span> torch.isfinite(critic.weight.grad).all()</span>
+<span>optimizer.step()</span>
+<span class="k">with</span><span> torch.no_grad():</span>
+<span>    after = actor(observations[:</span><span class="mi">2</span><span>]).softmax(-</span><span class="mi">1</span><span>).diagonal()</span>
+<span>    error_after = F.mse_loss(</span>
+<span>        critic(observations[states]).squeeze(-</span><span class="mi">1</span><span>), targets</span>
+<span>    ).item()</span>
+
+<span class="c1"># 同一个奖励1、下一状态预测3：终止不自举，外部截断仍自举。</span>
+<span>edge = td_targets(torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">1.0</span><span>]), torch.tensor([</span><span class="mi">3.0</span><span>, </span><span class="mi">3.0</span><span>]),</span>
+<span>                  torch.tensor([</span><span class="k">True</span><span>, </span><span class="k">False</span><span>]), gamma)</span>
+<span class="k">assert</span><span> torch.equal(edge, torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">4.0</span><span>]))</span>
+<span class="k">assert</span><span> (after > before).all()  </span><span class="c1"># 仅核对本例这批样本的一次更新</span>
+<span class="k">assert</span><span> error_after &#x3C; error_before</span>
+<span class="nb">print</span><span>(</span><span class="s2">"transitions:"</span><span>, </span><span class="nb">len</span><span>(states))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"correct-action probability:"</span><span>, before.tolist(), </span><span class="s2">"->"</span><span>, after.tolist())</span>
+<span class="nb">print</span><span>(</span><span class="s2">"critic MSE against frozen targets:"</span><span>, error_before, </span><span class="s2">"->"</span><span>, error_after)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"terminal / truncated target:"</span><span>, edge.tolist())</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>读代码时先找这三个连接：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. td_targets：奖励连接下一状态的预测，但真正终止时只剩奖励。函数用 no_grad() 固定目标，不沿目标端反传。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. advantages = (targets - values).detach()：Actor 把估计优势当作权重；Critic 的训练由自己的预测误差负责。这样不会为了减小策略损失而直接改写权重本身。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. optimizer.step() 前后：概率检查的是两个状态各自正确动作的概率；Critic 检查的是对同一批冻结目标的误差，不是对真价值误差的保证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本次 CPU 实跑得到 64 条状态转移。固定种子下的结果是：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">观察什么</th><th scope="col">更新前</th><th scope="col">更新后</th></tr></thead>
+  <tbody><tr><th scope="row">状态0选对的概率</th><td>0.5000</td><td>0.5164</td></tr><tr><th scope="row">状态1选对的概率</th><td>0.5000</td><td>0.5125</td></tr><tr><th scope="row">Critic 对冻结目标的 MSE</th><td>0.4531</td><td>0.4114</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>终止/外部截断的目标断言分别得到 1、4。代码按64条转移取平均；这里每回合固定两步，相比按32个回合求平均只多一个固定的1/2缩放，不会改变梯度方向。改变环境长度后不能不加说明地沿用这个解释。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一次更新朝正确方向，不等于网络已经学会任务；完整训练还要继续重新采样、更新、独立评估。不要把反复拟合同一批旧动作当成无条件成立的 on-policy 学习。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="ac-three-pitfalls">原来的三个实现提醒，应该怎样理解</h3>
+  <p><strong>第一处：</strong>梯度边界。目标和优势在这次更新里应固定。不 detach 会多出“通过 Critic 改变目标/权重”的梯度，偏离这里要实现的更新；不等于每个程序都会立刻崩溃。共享骨干时，Actor 与 Critic 仍可通过各自的合法损失训练共享特征。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>第二处：</strong>损失量级。0.5 是本例价值损失系数，不是必选常数。奖励尺度、价值误差、网络是否共享都会影响平衡；应该看实际梯度和评估回报，而不只看两个 loss 数字谁更大。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>第三处：</strong>探索。本例加了 −0.01×熵，最小化总损失时会鼓励保持随机性。但熵奖励不是所有 Actor–Critic 的必需条件；没有它不代表探索必然“死掉”，有它也不保证探索充分。若把熵作为长期优化目标的一部分，目标本身会改变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 主要变体</h2>
+  <p>Actor–Critic 是一类分工方式，不是一套固定的采样规则。下面这些名称不能只按“更稳”“更新”排成排行榜。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">方法</th><th scope="col">主要区别</th><th scope="col">读的时候保留的条件</th></tr></thead>
+  <tbody><tr><th scope="row">A2C</th><td>多个环境收集一批数据后同步更新</td><td>并行有助于分散连续轨迹的相关性，不保证得到独立样本</td></tr><tr><th scope="row">A3C</th><td>多个工作线程异步采样与更新</td><td>会涉及参数延迟；A2C 是同步替代方案，不是所有场景都已取代 A3C</td></tr><tr><th scope="row">PPO</th><td>用概率比、裁剪或 KL 机制控制代理目标更新</td><td>裁剪不是策略变化的硬限位，见第 11 章</td></tr><tr><th scope="row">DDPG / TD3</th><td>确定性策略、off-policy，典型用途是连续控制</td><td>常用回放池；TD3 用双 Q、延迟策略更新等应对函数近似误差</td></tr><tr><th scope="row">SAC</th><td>随机策略、off-policy，最大熵目标</td><td>常用于连续控制；性能依赖任务、奖励、实现与调参，不能称“总是最稳”</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>A3C 的异步设计来自原论文；A2C 的同步实现及具体实验对照见OpenAI Baselines 说明。这些来源支持设计与实验范围，不支持“所有任务同步一定更优”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>DDPG 原论文说明确定性 Actor–Critic 的连续控制方案；TD3 原论文针对 Actor–Critic 的函数近似误差提出改进。它们不是直接把随机动作的 log 概率公式照搬过去。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>SAC 值得记住的是目标不同：</strong>它同时考虑回报与策略熵。SAC 原论文报告了所测连续控制任务上的结果，不构成对所有任务的稳定性排名；探索仍需实际评估。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 三条路线的对比（这一章的总结）</h2>
+  <p>比较具体算法和条件，不把整个家族贴成“低、中、高”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">比较项</th><th scope="col">DQN 这一类价值方法</th><th scope="col">完整回报 REINFORCE</th><th scope="col">Actor–Critic 家族</th></tr></thead>
+  <tbody><tr><th scope="row">主要学什么</th><td>Q 值，再据此选动作</td><td>显式策略；也可额外学状态基线</td><td>策略 + 价值估计，可共享特征</td></tr><tr><th scope="row">连续动作</th><td>标准 DQN 的离散枚举不直接适用</td><td>可使用合适的连续动作分布</td><td>有离散/连续版本，需选匹配算法</td></tr><tr><th scope="row">偏差与方差</th><td>TD 自举和函数近似可能引入误差</td><td>完整当前策略轨迹下，回报式梯度估计可无偏；常有较大噪声</td><td>取决于优势估计与价值误差，不固定为“中等”</td></tr><tr><th scope="row">何时更新</th><td>常边采样边从回放池更新</td><td>完整回报通常等回合结束，再做批次更新</td><td>一步 TD 可及时更新，也可攒多步/多个环境</td></tr><tr><th scope="row">样本使用</th><td>off-policy，通常可回放旧经验</td><td>基本形式使用当前策略数据</td><td>A2C/PPO 常用近策略数据；DDPG/TD3/SAC 可回放</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>回放可以减少昂贵的环境交互，但增加计算或更新次数也有成本；样本效率不能从“价值/策略/Actor–Critic”三个名称直接排出高低。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>一句话概括：</strong>价值方法帮助估计后果，策略方法直接学习行动分布；Actor–Critic 让两种工作协作。自举式优势常在偏差与方差之间折中，但不是无条件用“有偏低方差”换“无偏高方差”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>目标与优势先固定，再分别训练策略和价值；用真实评估检查效果。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>Q 网络如何学习｜从哪里继续：</strong>第 8 章；本章 V-Critic 不做 DQN 的 max 目标</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>策略怎样探索｜从哪里继续：</strong>第 7 章；熵是一种手段，不是唯一手段</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>11 · PPO 介绍怎样利用一批优势估计更新策略，同时控制更新幅度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 梯度边界、损失尺度和探索这三处，实现时分别应该检查什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 怎样概括三条路线的关系，又不把样本效率与稳定性排成固定高低？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 固定 TD 目标与优势的梯度路径；结合奖励尺度和共享参数检查损失/梯度；检查探索是否充分，不把系数0.5、熵系数0.01当必选常数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 价值方法学后果，策略方法学行动，Actor–Critic 让两者合作。是否回放、是否自举以及具体任务决定样本利用与误差，不能按家族名称固定排名。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-2</span>
+          <span class="chapter-card-title">优势函数与基线；GAE；到底在哪里结束</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="11-PPO.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11</span>
+          <span class="chapter-card-title">PPO</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

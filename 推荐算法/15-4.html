@@ -1,0 +1,1207 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15-4 · 模型服务的瓶颈，训练与更新的节奏 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="15-4.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">15-4 · 模型服务的瓶颈，训练与更新的节奏</span>
+  <span class="prevnext"><a href="15-3.html" aria-label="上一页">←</a>
+  <a href="15-5.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 15-4</p>
+  <h1 id="page-title">15-4 · 模型服务的瓶颈，训练与更新的节奏</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>模型服务要先测出瓶颈，再从六种优化里比较收益和代价；Embedding 表先算存储，放不下时可以分片、哈希共享、降低精度、合并低频 ID 或改用语义短码，各有损失。训练与更新的三种节奏可以组合；样本拼接时，没有反馈可能只是还没等到，标签要按曝光归因和反馈窗口生成。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>先测瓶颈再排优化顺序；说出 25.6 GB 的权重表放不下时有哪些办法、各自损失什么；为一类反馈设定等待窗口。</p>
+  <p class="prereq"><strong>先修：</strong>15-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 组件三：模型服务，先找到真正的瓶颈</a><a href="#s2">2. 组件四：训练与更新，快不等于稳</a><a href="#s3">回顾与衔接</a><a href="#s4">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  <script type="application/json" class="lesson-glossary">{"inference":{"title":"推理（在线模型计算）","group":"在线推荐","meaning":"用已经训练好的模型，把当前输入算成预测分数或其他结果。它不同于训练时更新模型参数。","role":"本章把推理看作在线链路中的一个环节：既要检查结果质量，也要检查延迟与资源开销。特征读取、资格过滤和输出响应并不会因此消失。","example":"例如精排模型为当前候选打分；这次计算通常不更新参数，后面仍可能按资格规则和多样性要求调整列表。"},"batch":{"title":"批大小（批量读取与计算）","group":"在线请求","meaning":"这里先指一次批量特征读取包含多少个键或物品，不是训练时一次参数更新用了多少样本。后文的推理组批则是把多个输入合并计算。","role":"批量处理可以减少重复调用，但更大的批次也可能增加返回体积、内存占用或等待。需要同时限制每批规模与超时。","example":"例如把 1000 个物品分成每批 100 个，是 10 个批次；这只是拆分方式，不表示延迟必定降低 10 倍。"},"hash":{"title":"哈希槽与哈希分桶","group":"数据分布","meaning":"用确定的规则，把键或 ID 映射到有限个槽或桶。本章的 Redis 哈希槽用于组织数据位置；后文的 Embedding 分桶用于让多个 ID 共享有限的表项。","role":"这里不是用密码学摘要证明安全。不同键落到同一个 Redis 槽仍是不同的数据；不同 ID 共用一个 Embedding 桶则会共享表示，可能带来相互干扰。","example":"Redis Cluster 的多键操作通常要求相关键处于同一槽。查清槽归属和客户端能力，不能把“都经过了哈希”当成可以任意跨节点合并。"},"b-ann":{"title":"ANN（近似最近邻检索）","group":"候选召回","meaning":"寻找与查询向量接近的候选时，允许漏掉部分精确近邻，以换取一种可能更省时或省资源的搜索方式。向量检索也可以采用精确搜索，二者不是同义词。","role":"本章的“减少 ANN 搜索预算”是在延迟紧张时缩减搜索工作，但可能降低召回质量。需要与精确基准和实际延迟一起比较。","example":"降低 HNSW 的搜索范围后，应重新测同一测试集的 Recall@K 与延迟；不能只看到变快，就认定召回质量没有变化。"},"b-coarse-rank":{"title":"粗排","group":"推荐阶段","meaning":"在召回之后，用相对低成本的规则或模型筛选、排序候选，让后续更昂贵的打分处理较小的集合。候选规模与模型大小不是固定标准。","role":"本章还把已完成的粗排结果作为精排失败时的一种可用结果。只有粗排真正完成，才能使用它；召回候选不等于粗排结果。","example":"预算模拟中，精排超时后返回已完成粗排的顺序；如果粗排本身没完成，就继续检查缓存和热门来源。"},"b-fine-rank":{"title":"精排","group":"推荐阶段","meaning":"对筛选后的候选做更细致的预测与排序。输出可以是点击、转化等目标的预测分数，但“精排”不保证得到精确概率，也不要求模型一定最大。","role":"它提供后续列表选择的重要依据，需验证排序质量；若要把分数当概率使用，还要检查校准。重排、资格规则和其他业务目标仍可能改变最终顺序。","example":"本章用 ID 倒序代替精排，只为看清降级路径；它不是真实模型，也没有测得点击概率。精排完成后仍要留出重排与输出预算。"},"c-vram":{"title":"显存（GPU 内存）","group":"部署资源","meaning":"GPU 使用的内存。推理时常用它存放模型权重、输入和中间张量；是否需要其他缓存取决于具体模型。训练还可能需要梯度与优化器状态。","role":"本章要求把权重大小和额外运行开销分开计算。显存、计算、数据读取和排队都可能成为瓶颈，不能预先认定总是显存不够。","example":"1 亿个 ID、每个 64 维、每个数 4 字节，对应 25.6 GB 权重数据；这不包含训练状态、额外副本、缓存或服务开销。"},"quantization":{"title":"量化（本章以 INT8 为例）","group":"推理优化","meaning":"把部分权重或中间数值表示成较少位数的形式，例如 INT8。为了完成这种表示与计算，需要相应的数值映射和受支持的算子。","role":"可能减少存储或计算开销，但转换本身也有代价。实际速度和质量变化取决于模型、硬件、算子与数据，不能承诺固定加速或固定 AUC 下降。","example":"在同一测试集和部署硬件上，对照量化前后的质量、分组表现、吞吐与请求延迟，再决定是否采用。"},"d-auc":{"title":"ROC AUC（二分类排序指标）","group":"质量验收","meaning":"在正、负样本都存在的二分类评估中，比较正样本是否排在负样本前面；同分配对计半分。它衡量的是排序区分能力，不是预测概率是否准确。","role":"本章用它作为量化等优化后需要复测的一类质量指标。总体 AUC 不能替代分组表现、校准检查或线上业务验证。","example":"只有一正一负且两者分数相同，这个配对得到 0.5；这不表示模型已经能给出可靠的点击概率。"},"embedding":{"title":"Embedding（推荐特征向量）","group":"特征表示","meaning":"把用户、物品或类别等 ID 表示成一组可学习的数值。本章主要讨论按 ID 读取向量表，以及这张表的存储、分片、预取和更新。","role":"查到的向量会参与推荐计算。它们的关系取决于训练目标；不能把任意向量表都解释成通用的文本语义相似度。","example":"一个物品 ID 对应 64 个数，查询这个 ID 就读取相应的向量；预取时仍需核对版本、缓存有效期与本次请求上下文。"},"gradient":{"title":"梯度","group":"训练状态","meaning":"描述目标函数对各个参数的局部变化率的一组数。梯度是用于更新参数的信息，不等于“梯度下降”这个更新方法本身。","role":"本章在估算存储时，把梯度与权重分开：训练可能需要额外保存梯度和优化器状态，普通在线推理通常不需要为更新参数保存这些训练状态。","example":"先算出 Embedding 权重表本身的容量，再按实际训练或推理任务添加所需的额外内存，而不是把同一套状态一律加给所有服务。"},"gpu":{"title":"GPU（并行计算设备）","group":"部署硬件","meaning":"擅长并行数值计算的处理器；GPU 使用的内存通常称为显存。CUDA 是面向 NVIDIA GPU 的软件平台，并非所有 GPU 的通用接口。","role":"本章需要对照具体设备的可用显存与模型运行开销；计算、数据搬运和排队也都可能限制性能，不能只凭设备名判断够不够用或快不快。","example":"先把 25.6 GB 权重与额外开销一起估算，再同目标设备可用显存比较；装得下以后，还要测实际请求延迟。"}}</script>
+  
+  
+<p><strong>最容易卡在哪：</strong>把还没等到反馈的曝光当成负样本。没有反馈，可能只是窗口还没到（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 组件三：模型服务，先找到真正的瓶颈</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_7">六种优化：比较收益，也比较代价</h3>
+  <p>下面保留六类办法，不给没有测试口径的固定提速倍数。每次比较使用同一模型任务、候选数量、硬件、并发与输入分布，并同时记录质量、吞吐和请求延迟。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>先测瓶颈，再决定优化顺序</caption>
+  <thead><tr><th scope="col">办法</th><th scope="col">可能改善什么</th><th scope="col">要一起检查什么</th></tr></thead>
+  <tbody><tr><th scope="row">批量推理</th><td>例如把一个请求的 500 个候选组成张量，减少重复调用；跨请求动态组批还能改善设备利用率。</td><td>显存与排队时间。跨请求等一批会增加等待，不能只看吞吐。</td></tr><tr><th scope="row">INT8 量化</th><td>减少部分权重存储与计算成本。</td><td>硬件/算子支持、校准数据、任务质量与分组表现；不保证加速或固定 AUC 下降。</td></tr><tr><th scope="row">Embedding 预取</th><td>减少请求期间的远端读或数据搬运等待。</td><td>命中率、预取是否浪费、内存占用与版本新鲜度。</td></tr><tr><th scope="row">图优化与算子融合</th><td>ONNX Runtime、TensorRT 等可优化执行和减少中间开销；ONNX 本身是模型表示格式。</td><td>支持的算子/形状、数值差异、热身与实际部署硬件。</td></tr><tr><th scope="row">模型蒸馏</th><td>让较小的学生模型学习教师信号，可用于较低成本打分或粗排。</td><td>学生是否保住关键人群与任务表现；教师成本和重新训练成本。</td></tr><tr><th scope="row">缓存</th><td>复用仍有效的特征、向量或结果。</td><td>键是否包含必要上下文与版本；防止串用户、过期内容和资格变化。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>动态组批的配置需要在吞吐与延迟之间实测取舍；量化也可能因额外开销而变慢。Triton 动态组批；ONNX Runtime 量化与精度检查</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="embedding">Embedding：先算存储，再选缩减办法</h3>
+  <p>Embedding 是按 ID 查到的一小组数。一亿个 ID，每个 64 个 float32 数：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>100,000,000 × 64 × 4 = 25,600,000,000 字节 = 25.6 GB（十进制，约 23.84 GiB）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是权重表本身，不包括优化器状态、梯度、副本、缓存与服务开销。是否放得下，要对照可用内存或显存；不能断言任何单机/GPU 都装不下。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>参数服务器或其他分片方式</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把表分散到多台机器；代价是通信、热点、容错与版本管理，不是免费扩容。分片通信账与动态表管理见<a href="18d-稀疏Embedding工程.html">18d · 稀疏 Embedding 工程</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>哈希分桶</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>多个 ID 共享桶向量会损失区分度。一亿个不同 ID 放进一千万个桶，即使每桶都占用，也至少有九千万个额外 ID 必须与别的 ID 共享桶，不能叫“少量冲突”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>混合精度或量化</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>FP16、INT8 可以减少部分存储；缩放参数、计算支持和质量检查仍需另计。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>频次过滤</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>低频 ID 可映射到未知项或共享向量，减少独立参数；代价是长尾物品的区分能力。对应第 7 章的特征设计。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Semantic ID</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>后文<a href="14-1.html">第 14 章的语义短码</a>（选读，不是本节先修）可以改变 token 词表与表示方式，但仍有码本、物品编码、目录和映射等成本，也不是任意模型的无损替换。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 组件四：训练与更新，快不等于稳</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_9">三种节奏可以组合，不是优劣排名</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>时间只是例子，要由数据和反馈延迟决定</caption>
+  <thead><tr><th scope="col">节奏</th><th scope="col">在做什么</th><th scope="col">需要防什么</th></tr></thead>
+  <tbody><tr><th scope="row">天级全量</th><td>例如每天用过去 N 天的合格数据重新训练。</td><td>数据是否完整、训练窗口是否合适；不保证一定最稳，也可能跟不上新变化。</td></tr><tr><th scope="row">小时级增量</th><td>从已验证模型出发，吸收最近一段新数据。</td><td>重复消费、遗忘旧分布与学习率；可结合历史重放和周期性全量训练。</td></tr><tr><th scope="row">分钟级或流式学习</th><td>在特定窗口或规则满足后更新；消息到达只是输入之一。</td><td>标签成熟度、乱序/去重、脏数据、检查与发布开销；需要能停止或回滚。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先更新热门特征或召回候选，也可能更快响应热点，不必把所有时效要求都变成更频繁地训练模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_10">样本拼接：没有反馈，可能只是还没等到</h3>
+  <p>曝光发生在 10:00，用户可能在 10:10 点击。拼接日志时先定义：预测什么行为、关联哪次曝光、允许多长时间，以及怎样处理迟到记录。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 定义目标窗口。例如“曝光后 30 分钟内是否点击”。30 分钟是本例的目标定义，不是通用等待时长。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 等待足够的数据。窗口未结束的样本尚未成熟；窗口内发生的点击也可能晚到，需有单独的到达容忍或补数规则。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 按规则定标签。确认关联、去重和数据完整性后，窗口内有点击记为正；没有记为这个窗口目标的负。它不代表用户以后永远不会点击。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 更长的转化目标另处理。购买可能延迟几天。选择更长等待、延迟模型或有明确假设的重加权，并用成熟标签检验偏差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>把未知样本先当负，再补一份正样本，会改变样本分布；随意给后来正样本加权并不普遍无偏。延迟反馈方法需要说明采样方式、目标分布和权重估计误差。ES-DFM：延迟反馈与权重偏差分析</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title" id="request-evidence"><strong>一次决策应能回查哪些证据？</strong></p>
+  <ul class="xm-structured-list"><li>请求/曝光标识及事件时间，明确行为如何归因。
+      </li><li>实际使用的特征值，或足以重建当时可用信息的历史与版本。
+      </li><li>模型、特征定义、索引、候选来源与实验版本。
+      </li><li>曝光位置与采样/探索概率等相应口径；只记位置并不自动完成位置偏差纠正。
+      </li><li>直接记录线上实际用值有助于对齐；也可以用可靠历史重建。事后计算本身不一定泄漏，使用了当时未知的信息才是问题。Google ML 规则 29–32
+      </li><li>日志不是越多越好。只保留确有需要且获准记录的数据，处理敏感字段、访问权限和保留期限；核对时也要保护用户数据。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p class="xm-labeled-paragraph"><strong>AI 基础设施 20｜继续解决什么：</strong>动态组批、并发和推理服务架构，以及如何测质量、吞吐与延迟。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>15-5 讲上线以后怎样发现问题、处理事故，以及按什么顺序放量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">✅ 检查点</h2>
+  <p>1. 25.6 GB 权重表实际放不下时，有哪些办法，各自损失什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">对照答案</h3>
+  <p>1. 可分片、哈希共享、降低精度、合并低频 ID 或改变为语义短码表示；分别带来通信、区分度、数值精度或接口/存储结构的代价，先计完整预算再验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="15-3.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15-3</span>
+          <span class="chapter-card-title">小实验：用逻辑时钟走一遍降级</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="15-5.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15-5</span>
+          <span class="chapter-card-title">监控、事故手册与上线顺序</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

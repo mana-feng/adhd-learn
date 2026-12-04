@@ -1,0 +1,1430 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>14-2 · 短码的用途与质量；TIGER 与 HSTU · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="14-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">14-2 · 短码的用途与质量；TIGER 与 HSTU</span>
+  <span class="prevnext"><a href="14-1.html" aria-label="上一页">←</a>
+  <a href="14-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 14-2</p>
+  <h1 id="page-title">14-2 · 短码的用途与质量；TIGER 与 HSTU</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>Semantic ID 能缩小要预测的词表、给冷物品一个表示起点、支持逐 token 生成、提供跨任务共享接口，但新物品拿到短码不等于知道谁喜欢它；还要检查冲突、内容与行为的差异、Tokenizer 可靠性和码本坍塌。TIGER 从历史短码生成下一个短码，可以不用 ANN 索引，但仍要映射回真实目录、过滤无效组合。HSTU 把物品、行动和其他类别特征组织成序列；论文报告的各个数字来自不同实验，不能拼成一个。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>为 Semantic ID 的每个用途补一个需要检查的条件；说出 TIGER 式生成召回和 ANN 的中间动作有什么不同、最后都要做什么；说出 HSTU 把哪些工作放进序列，读论文数字时先看它在回答哪个问题。</p>
+  <p class="prereq"><strong>先修：</strong>14-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 四个用途：机会在哪里，条件在哪里</a><a href="#s2">2. 检查短码质量：四个容易漏掉的地方</a><a href="#s3">3. TIGER（2023）：从历史短码生成下一个短码</a><a href="#s4">4. HSTU：重组织序列学习与计算</a><a href="#s5">5. 论文报告的数字，各自在回答什么</a><a href="#s6">回顾与衔接</a><a href="#_12">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  <script type="application/json" class="lesson-glossary">{"token":{"title":"token（离散符号）","group":"序列表示","meaning":"模型一次读取或预测的离散符号。本页生成物品标识时，一个 token 可以是某层的码字编号，不一定是自然语言单词。","role":"把物品表示接到序列预测接口上。生成完整、合法的短码后，还要映射到真实物品。","example":"本页两层示例的短码〈42, 17〉包含两个按顺序排列的编号符号；42 和 17 属于各自层的码本，不能直接当作两个物品 ID。"},"residual":{"title":"残差（量化后还差多少）","group":"物品表示","meaning":"当前待近似向量减去本层选中的代表向量，得到的差向量。这里不是神经网络里的残差连接。","role":"把这一层尚未近似好的部分交给下一层码本，再记录下一层选中的码字编号。","example":"第一层：(3, 2) − (2, 1) = (1, 1)。第二层近似这个 (1, 1)，选中 (1, 0.5) 后，还剩 (0, 0.5)。"},"quantization":{"title":"向量量化（本页的量化）","group":"物品表示","meaning":"从有限码本中选择代表向量来近似当前连续向量，并保存所选码字编号。","role":"把物品表示转成可按顺序预测的离散短码。本页不是把模型权重从 float16 改成 int8 的低位量化。","example":"第一层的三个代表向量距目标 (3, 2) 的距离平方为 2、10、5，因此选择编号 42 对应的 (2, 1)。这是给定码本后的查找步骤，未训练 RQ-VAE。"},"tokenizer":{"title":"物品 Tokenizer（语义码生成部件）","group":"物品表示","meaning":"本页把物品内容或表示转换成离散符号序列的部件，例如通过编码器与残差量化生成 Semantic ID。","role":"它决定物品如何共享符号，需要一起检查重建误差、码字冲突、检索质量与更新稳定性，而不只对标题文字分词。","example":"输入一个物品的内容表示，输出〈42, 17, …〉形式的短码；编码器、码本与物品映射的版本要相互匹配。"},"embedding":{"title":"嵌入（对象的向量表示）","group":"物品表示","meaning":"用一组数表示物品、文字或其他对象。向量里的关系来自所用数据、编码器与训练目标。","role":"本页先得到物品的连续表示，再把它量化成离散短码；内容相近不直接等于观看偏好相同。","example":"二维示例从 (3, 2) 开始。这是人为给定的向量，用于手算量化，不是某个真实视频的编码结果。"},"b-cold-start":{"title":"冷启动（历史反馈不足）","group":"推荐","meaning":"新用户或新物品的历史反馈少，已有行为证据不足以可靠估计偏好。","role":"内容与共享模型可以提供表示起点，曝光机会和后续反馈仍要安排。拿到 Semantic ID 与得到充分行为证据是两件事。","example":"新视频可以先通过编码器和码本得到短码；TIGER 的冷物品实验还加入候选扩展与比例控制，帮助它进入推荐候选。"},"b-ann":{"title":"ANN（近似最近邻检索）","group":"候选检索","meaning":"按事先选定的向量相似度，在索引中近似寻找最近邻。它是向量检索的一类方法，不是全部向量检索。","role":"在近邻质量、计算和时延之间做取舍；也要与精确检索比较。TIGER 式召回生成短码，因而可以不走这一步。","example":"图中上路先得到查询向量，再查索引；下路逐个生成短码。两路都要映射到真实物品，并处理展示资格。"},"c-flash-attention":{"title":"FlashAttention（注意力的高效实现）","group":"计算实现","meaning":"通过分块计算与减少显存读写，高效实现注意力；这里不是把注意力换成近似最近邻。","role":"本页它出现在 HSTU 的对照编码器里。5.3–15.2 倍属于论文指定条件，不是 FlashAttention 或整个推荐服务的通用加速倍数。","example":"表中的基线是 FlashAttention-2 Transformer。PyTorch 的 scaled_dot_product_attention 会按输入与后端条件选实现，调用这个接口本身不保证选中 Flash 内核。"},"transformer":{"title":"Transformer（序列模型结构）","group":"模型结构","meaning":"用注意力等模块处理序列的一类神经网络结构。序列元素可以是文字，也可以是物品、行动或码字符号。","role":"本页这个入口位于 HSTU 速度表：Transformer 是对照编码器的结构名称，FlashAttention-2 则是其中的注意力实现。","example":"同一行的 8192 是该对照的序列长度；不能把这一编码器实验解释成所有 Transformer 系统的端到端速度比较。"},"b-multi-recall":{"title":"多路召回（合并不同候选来源）","group":"候选检索","meaning":"使用多个候选生成来源，再按约定的去重、配额等规则合并结果。","role":"它让不同来源有机会补充覆盖；还要检验新增候选的价值和成本。序列模型与多路召回、下游排序可以共存。","example":"后文的 GLIDE（播客召回）作为额外来源，把生成的播客候选送入现有候选池，再交给排序器；不是自动取消其他来源。"},"d-pretrain":{"title":"预训练（任务适配前的模型起点）","group":"模型训练","meaning":"在当前具体任务的适配之前，先用一批数据和训练目标学习模型参数。这里指 GLIDE 借用已有语言模型权重。","role":"提供可继续适配的表示与参数起点；推荐任务仍需学习自己的符号、用户条件与目标，并验证迁移是否有效。","example":"GLIDE 从 Llama 3.2 1B 骨干开始适配，再生成播客 Semantic ID；这不同于只借一个 Transformer 结构、从随机参数训练。"},"loss":{"title":"损失（当前任务的误差指标）","group":"训练与评估","meaning":"按任务定义，用数字描述预测与目标之间的差异。具体怎么算，要看当前采用的损失或评估口径。","role":"训练损失提供优化目标，评估损失用于比较指定数据上的表现；比较时先固定任务、数据与计算口径。","example":"本页图中 NE 是论文使用的归一化熵损失，按该口径越低越好；它和 HR 命中率不是同一种量，不能直接比较数值高低。"},"d-moe":{"title":"MoE（混合专家）","group":"模型结构","meaning":"设置多个专家网络，由路由器让一个 token 只使用其中一部分。早期 OneRec 把它用于解码器的前馈网络。","role":"把总参数容量与当次活跃的专家计算分开；活跃专家数、专家宽度、其他层、路由和通信仍会影响总计算量与时延。","example":"若人为设定 8 个同大小专家、每个 token 选 2 个，这只说明专家选择是 2 个；不代表整模型成本降为四分之一，也不保证计算、通信或响应时间固定。"}}</script>
+  
+  
+<p><strong>最容易卡在哪：</strong>以为生成出的短码一定对应目录里的物品。组合可能不在目录里，要扩大束宽再过滤无效 ID（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 四个用途：机会在哪里，条件在哪里</h2>
+  <p>缩小要预测的符号词表。用多个小词表组合表示物品，模型每一步只预测一个位置的码字编号。词表大小与能表示的完整短码数量不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>给冷物品一个表示起点。内容可用时，可以通过已有编码与量化过程得到新短码。还要维护码本版本、物品映射和新品召回机会，之后继续积累真实反馈。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>支持逐 token 生成。输出一个完整合法短码后，再找到它对应的物品；第 3 节会把这一接口接到用户历史上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>提供跨任务共享的接口。搜索、推荐、广告及不同内容模态可以探索共享表示，但各任务仍要单独评估。Spotify 的研究就观察到搜索调优与推荐调优的短码存在任务取舍。Spotify：Semantic ID 多任务研究</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>新物品拿到短码，不等于已经知道谁喜欢它。TIGER 的冷启动实验还专门增加了新物品候选扩展和比例控制。实际系统可接着看 第 13 章的冷启动与探索。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">可选算账：1024 个词表条目，到底省的是哪部分？</h3>
+  <p>假设每个物品用四个位置表示，每个位置各有 256 个可选码字编号，并且词表按位置区分。编号词表共 4 × 256 = 1024 个条目；完整组合空间则为 256⁴ = 4,294,967,296。后者只是组合数，绝大部分未必对应目录里的物品。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>单独计算部件；这不是完整系统内存对比</caption>
+  <thead><tr><th scope="col">部件与本例假设</th><th scope="col">需要保存什么</th></tr></thead>
+  <tbody><tr><th scope="row">一亿物品，每项 64 维 float32 嵌入</th><td>100,000,000 × 64 × 4 = 25.6 GB，按十进制字节计算，仅算这张表。</td></tr><tr><th scope="row">1024 个编号 token，各有 64 维 float32 嵌入</th><td>1024 × 64 × 4 = 262,144 字节，仅算 token 嵌入表；并非只存 1024 个数。</td></tr><tr><th scope="row">每物品四个 8 位码字编号，紧凑打包</th><td>一亿物品仍需 400,000,000 字节保存这些编号；另需物品映射、有效目录等。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>编码器、量化码本、生成模型参数、训练状态与目录服务都另计。这里的“四个位置、每项 64 维”是算账设定；TIGER 实验实际用三层量化码加一位去冲突后缀，物品 token 之外还有其他输入符号。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 检查短码质量：四个容易漏掉的地方</h2>
+  <p><strong>冲突：</strong>两个物品可能得到同一串量化码。可以增加去冲突后缀，也可以维护一码多物品的映射并明确选择规则；要与生成接口一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>内容与行为的差异：</strong>《甄嬛传》和《延禧攻略》题材相近，也可能对应不同观看偏好；这只是说明两种相似性不能直接互换，不是在报告它们的实际受众数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>Tokenizer 的可靠性：</strong>它是把物品变成符号的部件。比较重建误差、碰撞、检索质量与更新稳定性，同时固定数据划分和评估协议。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>码本坍塌：</strong>大量物品挤到少数码字，许多条目闲置。观察各码字使用量，而不只看码本标称大小。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>理解生成式召回前，先分清连续向量、逐层残差和离散短码。14-1 的手算观察过这三者的关系。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. TIGER（2023）：从历史短码生成下一个短码</h2>
+  <p>TIGER 把历史物品的 Semantic ID 依次展开，由编码器读取历史，再由解码器按已生成前缀预测下一个码字编号。这是编码器–解码器模型，不是把整个系统简化成一个普通 Decoder。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia reading-diagram wb-fig" style="--diagram-width:1120px">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 1152 732" role="img" aria-labelledby="retrieval-compare-title retrieval-compare-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:720px" data-wb-wide="1">
+<title id="retrieval-compare-title">召回方式不同，最后都要落到真实可用的物品</title><desc id="retrieval-compare-desc">上行是向量查询经过 ANN 检索得到命中物品；下行是历史语义 ID 经过编码器与解码器生成语义 ID。两行均须对应到真实目录和合法候选。本图只比较召回，不表示整个推荐系统的替代。</desc>
+<defs><marker id="rec14-02-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 Z" fill="var(--wb-sub,#586878)" /></marker></defs>
+<path aria-hidden="true" d="M2 3 Q547.2 -2 1138 3 L1137 717 Q627 722 2 717 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="28" y="62" font-size="24" fill="var(--wb-ink,#344453)" font-weight="700">召回方式不同，最后都要落到真实可用的物品</text>
+<text x="28" y="108" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">比较的是一个召回来源；不是“有没有物品目录”的区别。</text>
+<text x="28" y="164" font-size="21" fill="var(--wb-ink,#344453)" font-weight="700">向量检索式召回</text>
+<text x="28" y="388" font-size="21" fill="var(--wb-ink,#344453)" font-weight="700">TIGER 式生成召回</text>
+<rect x="28" y="192" width="218" height="142" rx="13" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="46" y="226" font-size="20" fill="var(--wb-ink,#344453)" font-weight="700">用户查询向量</text>
+<text x="46" y="260" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">与物品向量的空间匹配</text>
+<rect x="310" y="192" width="218" height="142" rx="13" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="328" y="226" font-size="20" fill="var(--wb-ink,#344453)" font-weight="700">ANN 检索</text>
+<text x="328" y="260" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">在已有向量索引中</text>
+<text x="328" y="290" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">寻找近邻</text>
+<rect x="592" y="192" width="218" height="142" rx="13" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="610" y="226" font-size="20" fill="var(--wb-ink,#344453)" font-weight="700">命中的物品 ID</text>
+<text x="610" y="260" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">得到索引中对应的标识</text>
+<rect x="874" y="192" width="218" height="142" rx="13" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="892" y="226" font-size="20" fill="var(--wb-ink,#344453)" font-weight="700">可用候选</text>
+<text x="892" y="260" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">对应真实目录</text>
+<text x="892" y="290" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">确认资格和可用性</text>
+<path d="M246 263 H310" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#rec14-02-arrow)" />
+<path d="M528 263 H592" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#rec14-02-arrow)" />
+<path d="M810 263 H874" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#rec14-02-arrow)" />
+<rect x="28" y="416" width="218" height="142" rx="13" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="46" y="450" font-size="20" fill="var(--wb-ink,#344453)" font-weight="700">历史语义 ID</text>
+<text x="46" y="484" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">用户过去交互过的物品</text>
+<rect x="310" y="416" width="218" height="142" rx="13" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="328" y="450" font-size="20" fill="var(--wb-ink,#344453)" font-weight="700">编码器 + 解码器</text>
+<text x="328" y="484" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">编码器读取历史</text>
+<text x="328" y="514" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">解码器逐个预测编号</text>
+<rect x="592" y="416" width="218" height="142" rx="13" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="610" y="450" font-size="20" fill="var(--wb-ink,#344453)" font-weight="700">生成的语义 ID</text>
+<text x="610" y="484" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">映射为实际物品标识</text>
+<rect x="874" y="416" width="218" height="142" rx="13" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-rule,#b8b3a6)" />
+<text x="892" y="450" font-size="20" fill="var(--wb-ink,#344453)" font-weight="700">可用候选</text>
+<text x="892" y="484" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">处理无效标识</text>
+<text x="892" y="514" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">确认资格和可用性</text>
+<path d="M246 487 H310" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#rec14-02-arrow)" />
+<path d="M528 487 H592" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#rec14-02-arrow)" />
+<path d="M810 487 H874" fill="none" stroke="var(--wb-sub,#586878)" stroke-width="2" marker-end="url(#rec14-02-arrow)" />
+<text x="28" y="614" font-size="19" fill="var(--wb-green-ink,#175c48)" font-weight="700">不依赖 ANN 的召回方式，仍可能需要目录映射、过滤、回退与后续排序。</text>
+<text x="28" y="653" font-size="18" fill="var(--wb-sub,#586878)" font-weight="400">图中筛选位置是教学示意；实际系统可在检索、解码之前或过程中施加约束。</text>
+</svg>
+
+<figcaption>看两行中间：ANN 从向量索引中检索；TIGER 式方法逐步生成短码，再映射到物品。生成短码不等于自动得到合法、可展示的结果。原始 TIGER 讨论扩大 beam 后过滤无效 ID；前缀树约束解码是另一个可以解释的工程做法，不能把两者写成同一个已实现方案。</figcaption></figure>
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>看两条路线的中间动作：</strong>ANN 在向量索引里找近邻，TIGER 式召回生成离散短码。两边最后都要落实到真实物品，并检查当前是否有资格展示。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>生成的组合可能不在目录里。原始 TIGER 讨论了增加束搜索宽度、再过滤无效 ID；束搜索就是暂时保留多条较有希望的生成前缀。用前缀树限制合法下一步是另一种工程选择，并非这篇原论文的必用实现。TIGER §3.2、§4.5</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这条召回路径可以不使用 ANN 索引，但仍需要目录映射。逐步解码也有时延和搜索预算，是否比 ANN 更划算要按相同候选质量与服务条件测量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. HSTU：重组织序列学习与计算</h2>
+  <p>HSTU（Hierarchical Sequential Transduction Unit）是 Meta 在 2024 年提出的推荐序列建模单元。它与 TIGER 的关注点不同：前者改造序列表示与计算，后者以生成语义短码实现召回。HSTU 并不以 Semantic ID 为必要前提。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先把“发生了什么”说清楚。下面只是行为记录的语义示例，不声称每行固定对应一个 token。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 看过物品 A，并记录发生时间。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 对 A 点赞，记录行动类型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 搜索“键盘”，保存当时可用的查询或上下文信息。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 看过 B，随后购买 B，再继续浏览 C。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>HSTU 论文把物品、行动和其他类别特征组织为序列，减少对手工聚合特征的依赖；排序可以预测对给定候选的行动，召回则预测物品。只保留物品点击列表，会丢掉行动与上下文信息。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>计算方面，专门的注意力结构、训练组织和 M-FALCON 配合使用。M-FALCON 通过微批处理与复用历史计算，提高多候选打分效率；这也说明“序列建模”仍可以服务候选排序。HSTU §2、§3</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 论文报告的数字，各自在回答什么</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>作者报告，未在本页复跑；不拼接成同一实验</caption>
+  <thead><tr><th scope="col">报告</th><th scope="col">对应口径</th></tr></thead>
+  <tbody><tr><th scope="row">最高 +65.8% NDCG</th><td>Books 数据上，HSTU-large 相对 SASRec (2023) 的 NDCG@10；是指定公开数据离线对照。</td></tr><tr><th scope="row">+12.4%</th><td>线上排序的主要互动任务（E-Task），相对传统深度学习推荐模型（DLRM）的指标改善；不是所有任务的统一增长率。</td></tr><tr><th scope="row">5.3–15.2 倍</th><td>摘要的 8192 长度序列速度范围；是编码器对照 FlashAttention-2 Transformer，详见 H100、bfloat16 等实验条件，不是整个推荐服务加速。</td></tr><tr><th scope="row">1.5 万亿参数</th><td>包含嵌入与非嵌入参数的模型规模；不等于每次都计算同规模的稠密语言模型。</td></tr><tr><th scope="row">跨三个数量级训练计算</th><td>所测配置中的经验扩展范围；层数、维度、序列长度等一起调整，不是只增加一个参数就保证改善。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>来源：</strong>HSTU 原论文，表 4、表 7、§4.2 与 §4.3.1。论文仍讨论多路召回和候选排序；不能据此宣布整个多阶段系统已经消失。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>可选实现入口：</strong>Meta generative-recommenders 官方代码。先读配置、数据与硬件要求，再决定复跑哪一个实验。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">回顾与衔接</h2>
+  <p>Semantic ID、码本与受约束生成要一起检查，标识质量会影响上层模型。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>全景导论 02：</strong>Transformer｜带着什么问题去：补注意力、因果遮罩、编码器与解码器；再区分本章各模型的结构。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>14-3 看四个工业案例的接入位置，以及 LLM 在推荐里的四种角色。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_12">✅ 检查点</h2>
+  <p>1. Semantic ID 与普通 item_id 有什么区别？说出三个用途，并各补一个需要检查的条件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. TIGER 式生成召回与 ANN 的中间动作有什么不同？它们最后都需要做什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. HSTU 强调行动序列，具体改变了什么？为什么这不等于只保留点击、删除其他特征？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 普通编号主要用于区分对象；Semantic ID 把物品表示成可共享部分符号的有序短码。三个用途可答：较小的单步词表、给新品表示起点、逐码生成物品；分别还要检查总存储、新品召回与反馈、有效目录和解码成本。跨任务共享也是用途，但需逐任务验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ANN 查向量近邻，TIGER 的编码器–解码器预测短码。两者都要落实到真实目录，并做资格筛选；生成不使用 ANN，也不代表不需要映射。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 把物品、行动与其他类别特征重组织为序列，学习它们的关系并减少手工聚合。特征组织、训练和计算方式都重要，而不是“其他信息全部无用”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="14-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">14-1</span>
+          <span class="chapter-card-title">先看输出，再看模型名字；Semantic ID 与残差量化</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="14-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">14-3</span>
+          <span class="chapter-card-title">工业案例：接入位置不同；LLM 的四种角色</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

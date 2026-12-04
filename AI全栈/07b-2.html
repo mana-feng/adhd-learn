@@ -1,0 +1,1814 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>07b-2 · 预签名直传：后端只发通行证，传完以后怎么接上队列 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="07b-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">07b-2 · 预签名直传：后端只发通行证，传完以后怎么接上队列</span>
+  <span class="prevnext"><a href="07b-1.html" aria-label="上一页">←</a>
+  <a href="07b-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 07b-2</p>
+  <h1 id="page-title">07b-2 · 预签名直传：后端只发通行证，传完以后怎么接上队列</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>预签名直传分五步：浏览器报文件信息，后端鉴权、查配额、自己生成存储键并签一张限时限权的证，浏览器把文件本体直传对象存储，回调 /complete，后端去存储核实后再入队。回调可能不来也可能是假的，存储事件通知会延迟、会重复，所以要幂等，并定期扫描超时的 pending 记录去核实。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>画出预签名直传的五步，指出文件本体只出现在哪一步；说出「后端怎么知道传完了」两条路各自不可靠在哪、兜底怎么做；说出从 ready 到 indexed 那条链上的幂等键。</p>
+  <p class="prereq"><strong>先修：</strong>07b-1；11 长任务与队列（幂等）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 预签名直传：后端只发通行证</a><a href="#s2">2. 传完之后：怎么接上队列</a><a href="#s3">回顾与衔接</a><a href="#_12">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>只在前端检查文件大小和类型。前端检查可以被绕过，大小、类型这些限制必须签进通行证里（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 预签名直传：后端只发通行证</h2>
+  <p>形状是这样的，五步，文件本体只出现在第 ③ 步：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">步</th><th scope="col">谁 → 谁</th><th scope="col">干什么</th></tr></thead>
+  <tbody><tr><th scope="row">①</th><td>浏览器 → 你的后端</td><td>POST /uploads，报上文件名、大小、类型</td></tr><tr><th scope="row">②</th><td>你的后端</td><td>鉴权、查配额、自己生成存储键、签一张通行证、在 uploads 表插一行 status='pending'</td></tr><tr><th scope="row">③</th><td>浏览器 → 对象存储</td><td>文件本体直接传过去，不经过你</td></tr><tr><th scope="row">④</th><td>浏览器 → 你的后端</td><td>POST /uploads/{id}/complete：「我传完了」</td></tr><tr><th scope="row">⑤</th><td>你的后端</td><td>去存储核实一次，然后入队（第 2 节）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么这是对的形状，三条，每条都对应 07b-1 第 2 节的一个毛病：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>后端不碰字节流 → 内存、磁盘、请求时长、worker 占用，四个问题一起消失</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>扩容不再受文件大小影响 —— 你的 API 机器数量和用户传 1 KB 还是 1 GB 完全无关了</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>但授权还在你手里：</strong>通行证是你签的，你可以先查配额、先看这个用户有没有权限、先决定这个文件能有多大</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>它换来三个新问题，正好是后面三节：后端怎么知道传完了（第 2 节）、怎么防止用户传不该传的（07b-3 第 2 节）、大小和类型怎么校验（就是下面这段）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_5">通行证长什么形状：限制必须写进签名里</h3>
+  <p>各家对象存储的签名算法不一样（而且会随版本变，动手前查你那家的文档），但它们是同一个形状：把一组约束序列化 → 用只有服务端知道的密钥签名 → 存储端验签之后照着这组约束执行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下面这段用 hmac 把这个形状当场跑出来，它不是任何一家的真实协议，但验签、过期、体积上限、类型限制这四件事的逻辑就是这样：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> base64, hashlib, hmac, json, time</span>
+
+<span>SECRET = </span><span class="k">b</span><span class="s2">"only-the-server-has-this"</span><span class="c1">      # ⭐ 只存在于服务端（第 13 章）</span>
+
+
+<span class="k">def</span><span class="nf"> _pack</span><span>(policy: </span><span class="nb">dict</span><span>) -> </span><span class="nb">str</span><span>:</span>
+<span>    raw = json.dumps(policy, sort_keys=</span><span class="k">True</span><span>, separators=(</span><span class="s2">","</span><span>, </span><span class="s2">":"</span><span>)).encode()</span>
+<span class="k">    return</span><span> base64.urlsafe_b64encode(raw).decode()</span>
+
+
+<span class="k">def</span><span class="nf"> issue</span><span>(key, max_bytes, content_type, ttl=</span><span class="mi">300</span><span>, now=</span><span class="k">None</span><span>):</span>
+<span class="s2">    """签一张通行证：⭐ 限制写【进】被签名的那段内容里，不是写在前端。"""</span>
+<span>    policy = {</span><span class="s2">"key"</span><span>: key, </span><span class="s2">"max_bytes"</span><span>: max_bytes,</span>
+<span class="s2">              "content_type"</span><span>: content_type, </span><span class="s2">"exp"</span><span>: </span><span class="nb">int</span><span>((now </span><span class="k">or</span><span> time.time()) + ttl)}</span>
+<span>    b64 = _pack(policy)</span>
+<span>    sig = hmac.new(SECRET, b64.encode(), hashlib.sha256).hexdigest()[:</span><span class="mi">32</span><span>]</span>
+<span class="k">    return</span><span> b64, sig</span>
+
+
+<span class="k">def</span><span class="nf"> verify</span><span>(b64, sig, actual_bytes, actual_type, now=</span><span class="k">None</span><span>):</span>
+<span>    expect = hmac.new(SECRET, b64.encode(), hashlib.sha256).hexdigest()[:</span><span class="mi">32</span><span>]</span>
+<span class="k">    if</span><span class="k"> not</span><span> hmac.compare_digest(expect, sig):        </span><span class="c1"># ⭐ 常数时间比较</span>
+<span class="k">        return</span><span class="s2"> "拒绝：签名对不上（策略被改过）"</span>
+<span>    p = json.loads(base64.urlsafe_b64decode(b64))</span>
+<span class="k">    if</span><span> (now </span><span class="k">or</span><span> time.time()) > p[</span><span class="s2">"exp"</span><span>]:</span>
+<span class="k">        return</span><span class="s2"> "拒绝：通行证过期"</span>
+<span class="k">    if</span><span> actual_bytes > p[</span><span class="s2">"max_bytes"</span><span>]:</span>
+<span class="k">        return</span><span class="k"> f</span><span class="s2">"拒绝：太大 </span><span>{actual_bytes}</span><span class="s2"> > </span><span>{p[</span><span class="s2">'max_bytes'</span><span>]}</span><span class="s2">"</span>
+<span class="k">    if</span><span> actual_type != p[</span><span class="s2">"content_type"</span><span>]:</span>
+<span class="k">        return</span><span class="k"> f</span><span class="s2">"拒绝：类型不符 </span><span>{actual_type}</span><span class="s2"> != </span><span>{p[</span><span class="s2">'content_type'</span><span>]}</span><span class="s2">"</span>
+<span class="k">    return</span><span class="s2"> "放行"</span>
+
+
+<span>NOW = </span><span class="mi">1_700_000_000</span>
+<span>b64, sig = issue(</span><span class="s2">"u/42/9f3c.pdf"</span><span>, </span><span class="mi">10</span><span> * </span><span class="mi">1024</span><span> * </span><span class="mi">1024</span><span>, </span><span class="s2">"application/pdf"</span><span>, now=NOW)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"① 正常上传   "</span><span>, verify(b64, sig, </span><span class="mi">3</span><span> * </span><span class="mi">1024</span><span> * </span><span class="mi">1024</span><span>, </span><span class="s2">"application/pdf"</span><span>, now=NOW + </span><span class="mi">10</span><span>))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"② 传了 99MB  "</span><span>, verify(b64, sig, </span><span class="mi">99</span><span> * </span><span class="mi">1024</span><span> * </span><span class="mi">1024</span><span>, </span><span class="s2">"application/pdf"</span><span>, now=NOW + </span><span class="mi">10</span><span>))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"③ 换成 png   "</span><span>, verify(b64, sig, </span><span class="mi">1024</span><span>, </span><span class="s2">"image/png"</span><span>, now=NOW + </span><span class="mi">10</span><span>))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"④ 一小时后   "</span><span>, verify(b64, sig, </span><span class="mi">1024</span><span>, </span><span class="s2">"application/pdf"</span><span>, now=NOW + </span><span class="mi">3600</span><span>))</span>
+
+<span class="c1"># ⭐ 关键的一问：攻击者把上限从 10MB 改成 999MB，再拿原来那个签名来用</span>
+<span>tampered = _pack({</span><span class="s2">"key"</span><span>: </span><span class="s2">"u/42/9f3c.pdf"</span><span>, </span><span class="s2">"max_bytes"</span><span>: </span><span class="mi">999</span><span> * </span><span class="mi">1024</span><span> * </span><span class="mi">1024</span><span>,</span>
+<span class="s2">                  "content_type"</span><span>: </span><span class="s2">"application/pdf"</span><span>, </span><span class="s2">"exp"</span><span>: NOW + </span><span class="mi">300</span><span>})</span>
+<span class="nb">print</span><span>(</span><span class="s2">"⑤ 篡改上限   "</span><span>, verify(tampered, sig, </span><span class="mi">99</span><span> * </span><span class="mi">1024</span><span> * </span><span class="mi">1024</span><span>, </span><span class="s2">"application/pdf"</span><span>, now=NOW + </span><span class="mi">10</span><span>))</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">① 正常上传    放行
+② 传了 99MB   拒绝：太大 103809024 &gt; 10485760
+③ 换成 png    拒绝：类型不符 image/png != application/pdf
+④ 一小时后    拒绝：通行证过期
+⑤ 篡改上限    拒绝：签名对不上（策略被改过）</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 ⑤ 行才是这段代码存在的理由：</strong>上限是被签进去的，改了它签名就对不上。反过来说：如果你只在前端 JS 里判断「超过 10 MB 就不让选」，那等于没有上限 —— 浏览器里的判断，攻击者按一次 F12 就没了。凡是要守住的约束，都必须由服务端签进那张证里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>另外三条，都是签证时就要定的：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>通行证要短命（分钟级）。它一旦被抄走，谁都能用它写你的存储。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一张证只对一个键有效，别图省事签一张「整个 bucket 可写」的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>键由你生成，不用用户给的文件名 —— 为什么，07b-3 第 2 节会讲。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 传完之后：怎么接上队列</h2>
+  <p><strong>注意：</strong>第 ③ 步是浏览器和存储之间的事，你不在场。所以「传完了」这件事，你只能通过两条路知道，而且两条都不可靠：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">路</th><th scope="col">好处</th><th scope="col">问题</th></tr></thead>
+  <tbody><tr><th scope="row">客户端回调 /complete</th><td>简单、立刻</td><td>客户端可能不调（关页面、断网、传到一半走人），也可能骗你（没传就说传了）</td></tr><tr><th scope="row">存储侧事件通知</th><td>存储真的收到对象才发，事实性强</td><td>要额外配置、有延迟、可能重复投递（所以它天然需要幂等，11-3 第 1 节）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>所以两条都不是「知道」，都要配一个兜底。兜底就是 uploads 表那一列状态：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia reading-diagram repair-diagram wb-fig" id="relationship-stackmd-07b-1" style="--diagram-width:720px"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 752 435" role="img" aria-label="从上往下读问题；满足条件走右边，不满足再往下。右侧是选择入口，具体限制与原有说明保留在图下。" class="wb-svg" data-wb-styled="1" style="--wb-max-w:648px" data-wb-wide="1"><title>从上往下读问题；满足条件走右边，不满足再往下。右侧是选择入口，具体限制与原有说明保留在图下。</title><path aria-hidden="true" d="M2 3 Q355.2 -2 738 3 L737 420 Q407 425 2 420 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="20" y="30" font-size="20" text-anchor="start" fill="var(--wb-ink,#344453)">按问题逐步判断</text><rect x="20" y="65" width="300" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="170.0" y="93" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">收到 /complete 或完成事件？</text><rect x="395" y="65" width="300" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="545.0" y="93" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">ready → processing → indexed</text><line x1="320" y1="101" x2="395" y2="101" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon fill="var(--wb-sub,#586878)" points="395.0,101.0 386.0,106.0 386.0,96.0" /><text x="356" y="87" font-size="16" text-anchor="middle" fill="var(--wb-ink,#344453)">是</text><line x1="170" y1="113" x2="170" y2="195" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon fill="var(--wb-sub,#586878)" points="170.0,195.0 165.0,186.0 175.0,186.0" /><text x="187" y="138" font-size="16" text-anchor="start" fill="var(--wb-ink,#344453)">否</text><rect x="20" y="195" width="300" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="170.0" y="223" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">超时后 HEAD 确认对象存在？</text><rect x="395" y="195" width="300" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="545.0" y="223" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">恢复为 ready</text><line x1="320" y1="231" x2="395" y2="231" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon fill="var(--wb-sub,#586878)" points="395.0,231.0 386.0,236.0 386.0,226.0" /><text x="356" y="217" font-size="16" text-anchor="middle" fill="var(--wb-ink,#344453)">是</text><line x1="170" y1="243" x2="170" y2="325" stroke="var(--wb-sub,#586878)" stroke-width="2" /><polygon fill="var(--wb-sub,#586878)" points="170.0,325.0 165.0,316.0 175.0,316.0" /><text x="187" y="289" font-size="16" text-anchor="start" fill="var(--wb-ink,#344453)">否</text><rect x="20" y="325" width="675" height="48" rx="10" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><text x="357.5" y="353" font-size="18" text-anchor="middle" fill="var(--wb-ink,#344453)">对象不存在：标记 expired</text></svg><figcaption>从上往下读问题；满足条件走右边，不满足再往下。右侧是选择入口，具体限制与原有说明保留在图下。</figcaption></figure>
+
+
+
+
+
+
+
+<p>图下说明</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>pending /complete 或事件通知 → ready 入队 → processing → indexed</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>超过 N 分钟没动静 → 后台扫一遍：</strong>去存储 HEAD 一下</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在 → ready ｜ 不在 → expired</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这个「扫一遍卡住的行」和第 11 章那条「把卡在 running 超过 N 分钟的 job 改回 queued」是同一个形状 —— 凡是状态机的一步依赖外部世界告诉你，就一定要有一个不依赖它的兜底。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>不管走哪条路，服务端都必须自己去存储核实一次（HEAD 拿真实的大小、类型、etag）：/complete 里客户端报的数字，和它一开始报的那个一样不可信。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="07">把 07 章那条链补完整</h3>
+  <p>核实通过之后，入队（第 11 章），整条链就接上了：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>信息关系</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上传（本章） → uploads.status = ready</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>入队一个 kind='ingest' 的 job（第 11 章的 jobs 表）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>worker：</strong>从对象存储拉回文件 → 切分 → 算 embedding → 写 chunks（第 7 章）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>uploads.status = indexed</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>注意文件本体从头到尾没进过你的 web 进程 —— 只有 worker 拉了一次，而 worker 慢一点、卡一下、被重启，都不影响任何一个用户的 HTTP 请求。这正是第 7 章那句「算 embedding 是几十秒的活，必须走队列」落到地上的样子。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>幂等键怎么取：</strong>第 11 章的规矩是「由输入决定」。这里的输入不是上传时间、也不是 upload id，而是 文件内容的 hash + embedding 模型名：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用内容 hash 而不是文件名 —— 同一份 PDF 改个名再传一次，不该再花一遍 embedding 的钱</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>带上模型名，因为第 7 章说过「换 embedding 模型 = 全部重算」，换了模型就该是一个新任务</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>这一条正好兑现第 17 章项目 ② 的那条验收项：同一个文档上传两次，不会存两份 embedding。（幂等的机制本身在11-3 第 1 节，那里有完整可跑的实现，本章不重复。）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p><strong>预签名直传五步：</strong>浏览器报文件信息 → 后端鉴权查配额、自己生成存储键、签一张限时限权的证 → 浏览器把文件本体直传对象存储，不经过你 → 回调 /complete → 后端去存储核实再入队。限制必须签进证里，只在前端 JS 判断「超过多少不让选」等于没有上限。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>传完之后你其实不知道：回调可能不调也可能骗你，存储事件通知有延迟且可能重复投递（天然需要幂等）。所以要配兜底——扫「pending 超时」的行去核实。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>07 · 向量检索落地｜为什么：</strong>本章补的就是 07-4 第 1 节那张流程图的第一步。切分、embedding、pgvector 选型、索引全在那里，本章到「文件落地并入队」为止</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>11 · 长任务与队列｜为什么：</strong>07b-2 第 2 节的入队、幂等键（本章只讲这个场景的键怎么取，机制和可跑实现在那一章第四节）、以及「扫一遍卡住的行」那个兜底形状</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>08 · 认证、会话与多租户｜为什么：</strong>签证之前要先鉴权；存储键的 u/{user_id}/ 前缀不是隔离手段，授权仍然是那一章的事</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>13 · 配置与密钥｜为什么：</strong>签名密钥属于「泄露一次就等于把写权限送人」的那一类，怎么存怎么轮换在那里</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>17 · 实战与挑战项目｜为什么：</strong>项目 ②「文档问答」的第一步就是本章；那里的验收项「上传后立刻返回」「同一文档传两次不存两份 embedding」在 07b-2 第 2 节兑现</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>07b-3 讲什么时候需要分片上传，以及用户上传的文件有哪三样不能信。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_12">✅ 检查点</h2>
+  <p>1. 预签名直传五步里，文件本体出现在第几步？为什么体积上限必须签进证里？那段代码第 ⑤ 行输出的是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 「后端怎么知道传完了」两条路各自不可靠在哪？兜底是什么形状、和第 11 章的哪一条同构？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 上传后那条链从 ready 到 indexed 发生了什么？幂等键由什么算出来、为什么要带模型名？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 只在第 ③ 步（浏览器 → 对象存储，不经过你）。上限必须签进证里，是因为浏览器里的判断按一次 F12 就没了，只在前端限制等于没有限制。第 ⑤ 行输出是 拒绝：签名对不上（策略被改过） —— 把上限从 10 MB 改成 999 MB 再拿原签名来用，直接被拒。凡是要守住的约束，都必须由服务端签进那张证里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 客户端回调 /complete：客户端可能不调（关页面、断网）也可能骗你；存储侧事件通知：要配置、有延迟、可能重复投递（天然需要幂等）。兜底是 uploads 的状态机 + 一个后台任务扫「pending 超过 N 分钟」的行去 HEAD 一下（在 → ready，不在 → expired），和第 11 章那条「把卡在 running 的 job 改回 queued」的清扫语句是同一个形状。另外服务端必须自己去存储核实一次，客户端报的大小和类型不可信。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. ready → 入队一个 kind='ingest' 的 job → worker 从对象存储拉回文件 → 切分 → 算 embedding → 写 chunks（第 7 章）→ indexed。文件本体全程没进过 web 进程。幂等键由内容 hash + embedding 模型名算出（第 11 章的规矩是「键必须由输入决定」）：内容 hash 让同一份 PDF 改名再传不再花一次钱；带模型名是因为第 7 章讲过 换 embedding 模型 = 全部重算。这兑现了第 17 章项目 ② 那条验收项。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="07b-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07b-1</span>
+          <span class="chapter-card-title">大文件为什么不该流过你的后端？</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="07b-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07b-3</span>
+          <span class="chapter-card-title">分片上传什么时候需要？上传的文件有哪三样不能信</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

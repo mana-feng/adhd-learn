@@ -1,0 +1,1771 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>21-2 · checkpoint 要存什么、怎样恢复；不崩溃的静默错误 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="21-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">21-2 · checkpoint 要存什么、怎样恢复；不崩溃的静默错误</span>
+  <span class="prevnext"><a href="21-1.html" aria-label="上一页">←</a>
+  <a href="21-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 21-2</p>
+  <h1 id="page-title">21-2 · checkpoint 要存什么、怎样恢复；不崩溃的静默错误</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>checkpoint 要先得到一致的快照、分片保存，所有分片校验后再原子发布清单；能加载权重不等于能恢复训练，还要恢复优化器、调度器、scaler、update 计数、数据游标和每个 rank 的随机数。崩溃是好故障，真正危险的是静默失败：训练照跑、loss 也在降，结果却是错的。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出分片 checkpoint 为什么不能靠每个文件各自 rename 宣布完成；列出只加载权重时缺少哪些状态；说出在什么条件下才能说崩溃后要重算多少样本；用便宜的探针排查静默错误。</p>
+  <p class="prereq"><strong>先修：</strong>21-1；11 章（分片保存）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 四个必须做对的点</a><a href="#s2">2. checkpoint 里必须存什么</a><a href="#s3">3. 一次完整恢复到底接上什么</a><a href="#infra-checkpoint-drill">演练：异步快照写到一半，故障后该从哪一步恢复？</a><a href="#s4">4. 最可怕的：不崩溃的错误</a><a href="#s5">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>DDP 各 rank 的梯度范数不一致，就断定网络坏了。探针只能缩小范围，要再查数据、collective 次序和数值（第 4 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 四个必须做对的点</h2>
+  <p>四个必须做对的点：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">要点</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">异步保存</th><td>先得到一致的 staging 快照，再后台写盘。它可能减少前台暂停，但会增加主机内存和并发 I/O；不能承诺固定提速</td></tr><tr><th scope="row">分片保存</th><td>每个 rank 存自己那片（第 11 章），别汇总到 rank 0</td></tr><tr><th scope="row">原子写入</th><td>所有分片写入临时版本并校验完成后，最后发布 manifest 或“current”指针。单文件同文件系统 rename 常可原子替换；对象存储和跨文件系统需要各自的提交协议</td></tr><tr><th scope="row">保留多份</th><td>保留多个已验证可恢复的代次，并把保留数写成策略；“3 份”可以是起点，不是通用安全下限</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 配置骨架：所有 rank 参与；这里只展示状态收集和等待，不是完整发布协议</span>
+<span class="k">import</span><span> torch.distributed.checkpoint </span><span class="k">as</span><span> dcp</span>
+<span class="k">import</span><span> torch.distributed </span><span class="k">as</span><span> dist</span>
+<span class="k">from</span><span> torch.distributed.checkpoint.state_dict </span><span class="k">import</span><span> get_state_dict</span>
+<span>model_state, optim_state = get_state_dict(model, opt)</span>
+<span>local_resume = {</span><span class="s2">"rank"</span><span>: dist.get_rank(),</span>
+<span class="s2">                "rng"</span><span>: get_rng_state(),</span>
+<span class="s2">                "data_cursor"</span><span>: data_cursor}</span>
+<span>all_resume = [</span><span class="k">None</span><span>] * dist.get_world_size()</span>
+<span>dist.all_gather_object(all_resume, local_resume)</span>
+<span>resume_state_by_rank = {item[</span><span class="s2">"rank"</span><span>]: item </span><span class="k">for</span><span> item </span><span class="k">in</span><span> all_resume}</span>
+<span>state = {</span><span class="s2">"model"</span><span>: model_state, </span><span class="s2">"optim"</span><span>: optim_state,</span>
+<span class="s2">         "scheduler"</span><span>: scheduler.state_dict(),</span>
+<span class="s2">         "scaler"</span><span>: scaler.state_dict(),</span>
+<span class="s2">         "optimizer_update"</span><span>: optimizer_update,</span>
+<span class="s2">         "world_size"</span><span>: dist.get_world_size(),</span>
+<span class="s2">         "resume_state_by_rank"</span><span>: resume_state_by_rank}</span>
+<span>fut = dcp.async_save(state, checkpoint_id=</span><span class="k">f</span><span class="s2">"ckpt/step-</span><span>{step}</span><span class="s2">"</span><span>)</span>
+<span class="c1"># staging 仍可能阻塞；下一次保存或退出前等待上次完成</span>
+<span>fut.result()</span>
+<span class="c1"># 生产系统还要校验所有分片，再原子发布 manifest/current 指针</span>
+<span class="c1"># load 完成后：world size 必须先匹配，再取回当前 rank 的本地状态</span>
+<span class="k">if</span><span> state[</span><span class="s2">"world_size"</span><span>] != dist.get_world_size():</span>
+<span class="k">    raise</span><span class="nb"> RuntimeError</span><span>(</span><span class="s2">"world size changed; cannot mechanically map rank state"</span><span>)</span>
+<span>mine = state[</span><span class="s2">"resume_state_by_rank"</span><span>][dist.get_rank()]</span>
+<span>set_rng_state(mine[</span><span class="s2">"rng"</span><span>])</span>
+<span>data_cursor = restore_data_cursor(mine[</span><span class="s2">"data_cursor"</span><span>])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上面用 {rank: state} 明确表达“每个 rank 各有一份 RNG 和数据游标”；恢复时先核对保存的 world_size，再让当前 rank 取回自己的条目并调用对应的 RNG/数据游标恢复函数。示例中的 all_gather_object 只适合解释小型元数据；生产系统应按框架能力把张量化状态放进分片 checkpoint。world size 改变后，旧 rank 与新 rank 没有天然一一对应关系，shuffle、数据分片和随机流都可能改变，不能机械按 rank 号映射并声称同轨迹恢复。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. checkpoint 里必须存什么</h2>
+  <p>一条可恢复训练链</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型参数 + 优化器状态（含 step、动量与二阶矩）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>学习率调度器 + AMP GradScaler + 已完成的 optimizer update 数</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>每个 rank 的 Python / NumPy / CPU / CUDA 随机数状态</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数据版本 + sampler/loader 的 epoch、分片、游标和 shuffle 状态</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>代码提交、超参数、拓扑、精度与库版本等运行配置</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>所有分片 checksum + manifest + 已完成发布标记</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>安全边界：</strong>尽量在一次 optimizer update 完成、没有未提交累计梯度时保存。若必须保存 micro-step 中间态，还要保存已累计梯度、当前 micro-step 和对应数据游标；否则“恢复”会少算或重复一部分梯度。固定种子也不保证跨硬件、驱动和非确定性算子逐位一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 一次完整恢复到底接上什么</h2>
+  <p><strong>教学设定：</strong>每个 rank 每个 micro-step 的样本数 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>B</mi><mrow><mi>m</mi><mi>i</mi><mi>c</mi><mi>r</mi><mi>o</mi></mrow></msub><mo>=</mo><mn>4</mn></mrow><annotation encoding="application/x-tex">B_{micro}=4</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05017em;">B</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:-0.0502em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">mi</span><span class="mord mathnormal mtight">cro</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">4</span></span></span></span>，world size <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>N</mi><mo>=</mo><mn>8</mn></mrow><annotation encoding="application/x-tex">N=8</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">8</span></span></span></span>，梯度累积步数 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>K</mi><mo>=</mo><mn>8</mn></mrow><annotation encoding="application/x-tex">K=8</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">8</span></span></span></span>。在每个 rank 的批次等长、没有尾批、world size 不变、每组 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>K</mi></mrow><annotation encoding="application/x-tex">K</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">K</span></span></span></span> 次累积都真正完成一次 optimizer update，并且没有 AMP overflow 导致跳步时，每次成功更新消耗的全局样本数为：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mi>B</mi><mrow><mi>g</mi><mi>l</mi><mi>o</mi><mi>b</mi><mi>a</mi><mi>l</mi></mrow></msub><mo>=</mo><msub><mi>B</mi><mrow><mi>m</mi><mi>i</mi><mi>c</mi><mi>r</mi><mi>o</mi></mrow></msub><mo>×</mo><mi>N</mi><mo>×</mo><mi>K</mi><mo>=</mo><mn>4</mn><mo>×</mo><mn>8</mn><mo>×</mo><mn>8</mn><mo>=</mo><mn>256</mn></mrow><annotation encoding="application/x-tex">B_{global}=B_{micro}\times N\times K=4\times8\times8=256</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.9694em;vertical-align:-0.2861em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05017em;">B</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-left:-0.0502em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight" style="margin-right:0.03588em;">g</span><span class="mord mathnormal mtight" style="margin-right:0.01968em;">l</span><span class="mord mathnormal mtight">o</span><span class="mord mathnormal mtight">ba</span><span class="mord mathnormal mtight" style="margin-right:0.01968em;">l</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.2861em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05017em;">B</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:-0.0502em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">mi</span><span class="mord mathnormal mtight">cro</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7667em;vertical-align:-0.0833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">4</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">8</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">8</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">256</span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在上述限定下，第 300 次成功完成的参数更新后保存，累计消费 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>300</mn><mo>×</mo><mn>256</mn><mo>=</mo><mn>76800</mn></mrow><annotation encoding="application/x-tex">300\times256=76800</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">300</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">256</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">76800</span></span></span></span> 个全局样本。训练在第 307 次成功更新后崩溃，回到第 300 次快照会重算 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>7</mn><mo>×</mo><mn>256</mn><mo>=</mo><mn>1792</mn></mrow><annotation encoding="application/x-tex">7\times256=1792</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">7</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">256</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1792</span></span></span></span> 个样本。若存在尾批、动态 batch、world size 变化、梯度溢出跳步或按 token 组批，就不能用 update 数机械反推消费量，必须持久化实际已消费的样本数/token 数以及每 rank 数据游标。要让这 7 次更新按原顺序重放，还必须同时恢复：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">状态</th><th scope="col">只恢复权重会怎样</th><th scope="col">正确核对</th></tr></thead>
+  <tbody><tr><th scope="row">优化器与 update=300</th><td>Adam 动量丢失，下一步参数变化不同</td><td>核对状态张量、步数与参数组</td></tr><tr><th scope="row">scheduler 与 scaler</th><td>学习率或跳步判断错位</td><td>恢复后第一步记录真实 lr、scale 与是否更新</td></tr><tr><th scope="row">数据游标与 sampler</th><td>样本重复、跳过或顺序改变</td><td>核对下一批样本 ID 与数据版本</td></tr><tr><th scope="row">每 rank RNG</th><td>dropout、增强或采样分支改变</td><td>在允许确定性的范围内比较恢复前后探针</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>恢复验收至少包括：</strong>manifest 完整、checksum 通过、状态字段齐全、下一批样本 ID 正确、第一轮 lr/scale/update 计数正确，以及短窗口 loss/梯度没有不合理跳变。“load_state_dict 没报错”不等于恢复验收通过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>实作：用一次不中断的训练做恢复对照</summary>
+  <p>在固定拓扑的短任务里，先连续运行两步。在第一步后保存，记下第二步的样本 ID、学习率和参数更新计数，作为对照。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>从第一步的快照重新启动，再跑一步，逐项核对记录。可以额外测一次只读权重的恢复路径，看看哪些字段对不上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="https://docs.pytorch.org/tutorials/recipes/distributed_checkpoint_recipe.html" target="_blank" rel="noopener">PyTorch DCP</a>可用于保存和读回分布式状态。数据位置要通过你的 loader 或 sampler 状态一起持久化，可参考 <a href="https://meta-pytorch.org/data/beta/stateful_dataloader_tutorial.html" target="_blank" rel="noopener">StatefulDataLoader</a>。切换卡数时，张量分片能否重新加载与数据能否按原轨迹接续需分别验收。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="infra-checkpoint-drill">演练：异步快照写到一半，故障后该从哪一步恢复？</h2>
+  <p>设第 300 次更新已保存并验证。下面用第 306 次更新做一次新的异步保存。训练与 I/O 可以并行，因此要分别记「冻结哪一步」「确认写完」「允许恢复端选它」三个时刻。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>同一份 checkpoint 的三个进度</caption>
+  <thead><tr><th scope="col">时刻</th><th scope="col">发生的事</th><th scope="col">恢复端选哪一代</th></tr></thead>
+  <tbody><tr><th scope="row">12 s</th><td>冻结 step 306 的训练与数据状态</td><td>step 300</td></tr><tr><th scope="row">13 s</th><td>完成 staging，训练继续走</td><td>step 300</td></tr><tr><th scope="row">18 s</th><td>本例各分片均已写完，尚未校验并发布</td><td>step 300</td></tr><tr><th scope="row">19 s</th><td>校验通过，清单发布</td><td>step 306</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>演练 A，写到一半中断。</strong> 17 s 中断，最新完成的训练更新为 308。恢复端忽略未发布的 306，回到 300，重放 301–308，共 8 次更新。即使能打开 306 的某些分片，也要按恢复协议选择旧的完整代次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>演练 B，发布后中断。</strong> 19.5 s 中断，最新完成训练更新为 309，恢复到 306，重放 307–309，共 3 次更新。重放范围从快照对应的数据游标开始；有不等长批、跳步或样本去重时，用实际消费记录核对要重读多少。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>故障注入至少保留两条时间。</strong> 一条从开始 staging 到训练能安全继续，另一条到新一代可用于恢复。测试中让一次保存失败或延长，再核对恢复端是否仍选完整代次。保存阶段可能推高主机内存或 I/O 占用，记录同时进行的快照数与峰值。<a href="https://docs.pytorch.org/tutorials/recipes/distributed_async_checkpoint_recipe.html" target="_blank" rel="noopener">PyTorch DCP 异步保存教程</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 最可怕的：不崩溃的错误</h2>
+  <p>对照</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>崩溃是好故障——它会告诉你出事了</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>真正危险的是静默失败：</strong>训练照跑，loss 也在降，但结果是错的</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>四种典型的静默失败：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">类型</th><th scope="col">表现</th><th scope="col">怎么发现</th></tr></thead>
+  <tbody><tr><th scope="row">rank 进度或 collective 次序分叉</th><td>可能等待、超时，也可能在错误位置继续记录指标</td><td>核对每个 rank 的 epoch、micro-step、optimizer update 与 collective 序列</td></tr><tr><th scope="row">数据管线错位</th><td>学到的东西不对</td><td>记录样本 ID、标签摘要、预处理版本和 batch checksum，定期抽样回放</td></tr><tr><th scope="row">恢复后数据重复</th><td>过拟合特定样本</td><td>checkpoint 保存数据游标、sampler 状态，并核对恢复后的下一批样本 ID</td></tr><tr><th scope="row">静默数据损坏（SDC）</th><td>计算或数据出错却没有故障信号</td><td>用已知输出的计算校验，或比较同输入、同配置的副本结果</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>区分可检测但不可纠正的 ECC 错误。GPU 可能报告 Xid 48 或 95 并导致作业中断；受影响范围依硬件与错误隔离能力而变。<code>nvidia-smi -q -d ECC</code> 可以查看 ECC 计数，但计数正常不能排除计算路径上的静默损坏。<a href="https://docs.nvidia.com/deploy/xid-errors/index.html" target="_blank" rel="noopener">依据：NVIDIA Xid 错误说明</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 可直接运行的离线探针：先比较“进度是否一致”，不自动宣布根因</span>
+<span class="k">def</span><span class="nf"> probe_rank_records</span><span>(records):</span>
+<span>    keys = (</span><span class="s2">"epoch"</span><span>, </span><span class="s2">"micro_step"</span><span>, </span><span class="s2">"optimizer_update"</span><span>, </span><span class="s2">"collective_seq"</span><span>)</span>
+<span>    mismatched = {</span>
+<span>        key: </span><span class="nb">sorted</span><span>({record[key] </span><span class="k">for</span><span> record </span><span class="k">in</span><span> records})</span>
+<span class="k">        for</span><span> key </span><span class="k">in</span><span> keys</span>
+<span class="k">        if</span><span class="nb"> len</span><span>({record[key] </span><span class="k">for</span><span> record </span><span class="k">in</span><span> records}) != </span><span class="mi">1</span>
+<span>    }</span>
+<span class="k">    return</span><span> {</span><span class="s2">"needs_investigation"</span><span>: </span><span class="nb">bool</span><span>(mismatched), </span><span class="s2">"mismatched"</span><span>: mismatched}</span>
+
+<span>records = [</span>
+<span>    {</span><span class="s2">"rank"</span><span>: </span><span class="mi">0</span><span>, </span><span class="s2">"epoch"</span><span>: </span><span class="mi">2</span><span>, </span><span class="s2">"micro_step"</span><span>: </span><span class="mi">2408</span><span>,</span>
+<span class="s2">     "optimizer_update"</span><span>: </span><span class="mi">301</span><span>, </span><span class="s2">"collective_seq"</span><span>: </span><span class="mi">781</span><span>},</span>
+<span>    {</span><span class="s2">"rank"</span><span>: </span><span class="mi">1</span><span>, </span><span class="s2">"epoch"</span><span>: </span><span class="mi">2</span><span>, </span><span class="s2">"micro_step"</span><span>: </span><span class="mi">2408</span><span>,</span>
+<span class="s2">     "optimizer_update"</span><span>: </span><span class="mi">301</span><span>, </span><span class="s2">"collective_seq"</span><span>: </span><span class="mi">780</span><span>},</span>
+<span>]</span>
+<span class="nb">print</span><span>(probe_rank_records(records))</span>
+<span class="c1"># {'needs_investigation': True, 'mismatched': {'collective_seq': [780, 781]}}</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>探针只能缩小范围，不能从一个数字直接宣布根因。纯 DDP 中，如果各 rank 在同一次同步完成后对相同的完整梯度计算范数，结果应在约定容差内一致；不一致说明测量时点、执行进度、数值状态或通信路径至少有一项需要排查，不能只凭它断言“网络坏了”。FSDP、张量并行等分片模式下，本地范数本来就可能不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p><strong>四个要点：</strong>得到一致 staging 快照、分片保存、所有分片校验后原子发布 manifest/current、保留多个已验证可恢复的代次。异步、NVMe 和热备都只是有条件的加速手段。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>能加载权重不等于恢复训练。还要恢复优化器、调度器、scaler、update 计数，以及用 {rank: state} 明确保存的每 rank RNG 和数据/sampler 游标；world size 改变时旧 rank 不能机械映射。恢复后核对下一批样本、实际消费样本/token、lr、scale、update 和短窗口训练探针。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>最可怕的不是崩溃，是静默失败——训练照跑、loss 也在降，但结果是错的。崩溃是好故障，它至少会告诉你出事了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>便宜探针包括 rank 进度、collective 序列、样本摘要、checksum 和数值有限性。纯 DDP 同步后的完整梯度范数应在容差内一致，但差异只说明需要排查，不能唯一证明网络故障；分片模式还要按全局语义聚合。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第 11 章 分片保存｜这里的位置：</strong>checkpoint 的正确做法</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《模型上线之后》17 版本回溯与可复现 端到端血缘｜这里的位置：&quot;恢复出来的是不是同一条轨迹&quot; —— 本章保存运行状态，那一章登记数据、特征、代码配置、环境、产物、评估与部署血缘</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《Kaggle竞赛方法论》04 超参数调优与工程实践 随机种子与可复现性｜这里的位置：单机版的种子清单；多卡下还要管每个 rank 的种子和数据位置</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>21-3 讲 loss 尖峰怎样先取证、再试稳定化手段。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 分片 checkpoint 为什么不能靠“每个文件各自 rename”就宣布原子完成？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 只加载模型权重，缺少哪些状态会让训练轨迹改变？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 示例在 update 300 保存、update 307 崩溃，什么条件下才可以说要重算 1792 个样本？复杂批次为什么要另存实际消费样本/token？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 怎么便宜地探测静默错误？DDP 梯度范数不一致能直接证明网络坏了吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 多个 rank 可能只写完部分分片。应先写临时版本，等待所有分片完成并核对 checksum，再最后发布 manifest 或 current 指针；对象存储和跨文件系统还要使用其提交协议。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 还需优化器、调度器、GradScaler、optimizer update、数据/sampler 游标、以 {rank: state} 保存的每 rank RNG，以及代码、数据、配置和环境信息。缺任一项都可能改变 lr、动量、样本顺序、dropout 或更新计数；world size 变化后不能机械映射旧 rank 状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 仅在 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><msub><mi>B</mi><mrow><mi>m</mi><mi>i</mi><mi>c</mi><mi>r</mi><mi>o</mi></mrow></msub><mo>=</mo><mn>4</mn></mrow><annotation encoding="application/x-tex">B_{micro}=4</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05017em;">B</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3117em;"><span style="top:-2.55em;margin-left:-0.0502em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mathnormal mtight">mi</span><span class="mord mathnormal mtight">cro</span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">4</span></span></span></span>、<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>N</mi><mo>=</mo><mn>8</mn></mrow><annotation encoding="application/x-tex">N=8</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.10903em;">N</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">8</span></span></span></span>、<span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi>K</mi><mo>=</mo><mn>8</mn></mrow><annotation encoding="application/x-tex">K=8</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07153em;">K</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">8</span></span></span></span>，等长非尾批、world size 不变且每次 optimizer update 都真实完成、没有 AMP overflow 跳步时，每次更新才固定消费 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>256</mn></mrow><annotation encoding="application/x-tex">256</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">256</span></span></span></span> 个样本，从 307 回到 300 才是 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mn>7</mn><mo>×</mo><mn>256</mn><mo>=</mo><mn>1792</mn></mrow><annotation encoding="application/x-tex">7\times256=1792</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">7</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">256</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.6444em;"></span><span class="mord">1792</span></span></span></span>。复杂批次应保存实际消费样本/token 数与每 rank 游标，不能只靠 update 反推。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 记录每个 rank 的 epoch、micro-step、update、collective 序列、样本摘要和数值探针。纯 DDP 在同一次同步后对相同完整梯度计算的范数应在容差内一致；不一致只说明测量时点、执行进度、数值或通信至少一项异常，不能唯一证明网络坏了。分片模式不能直接比本地范数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="21-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">21-1</span>
+          <span class="chapter-card-title">千卡集群多久坏一次？checkpoint 间隔怎么定</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="21-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">21-3</span>
+          <span class="chapter-card-title">loss 尖峰：先定位，再试稳定化手段</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,603 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06-5 · 并发时出了怪事：先辨异常与隔离级别，再看锁等待 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="06-5.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06-5 · 并发时出了怪事：先辨异常与隔离级别，再看锁等待</span>
+  <span class="prevnext"><a href="06-4.html" aria-label="上一页">←</a>
+  <a href="06-选读.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 06-5</p>
+  <h1 id="page-title">06-5 · 并发时出了怪事：先辨异常与隔离级别，再看锁等待</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>并发问题先分清是哪种异常（脏读、不可重复读、幻读等）、在哪个隔离级别下出现，再看锁的范围和兼容性。死锁是等待成环，统一访问顺序、缩短事务和合适的索引可以降低风险；InnoDB 发现死锁会回滚整个事务，应用要按幂等的业务操作重试。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>按现象说出对应的隔离异常和能禁止它的最低级别；区分普通一致读和锁定读；判断两段事务的等待是不是死锁。</p>
+  <p class="prereq"><strong>先修：</strong>06-3、06-4。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 2 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 并发时：先辨异常与隔离，再看锁等待</a><a href="#s2">回顾与衔接</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把「一方在等一个长事务」当成死锁。死锁是等待成环，A 等 B、B 又等 A 才算（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 并发时：先辨异常与隔离，再看锁等待</h2>
+  <p>下面是同一个 A 事务内的条件轨迹，不是两次分页请求，也不是已在所有引擎运行的结果：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">现象</th><th scope="col">最短轨迹（实现/级别允许时）</th></tr></thead>
+  <tbody><tr><th scope="row">脏读</th><td>B 写 120 尚未提交，A 读到 120，B 随后回滚</td></tr><tr><th scope="row">不可重复读</th><td>A 读同一行得 100；B 改成 120 并提交；A 再读得 120</td></tr><tr><th scope="row">幻读</th><td>A 按谓词得 2 行；B 插入匹配行并提交；A 重查同一集合变 3 行</td></tr><tr><th scope="row">业务读改写丢失更新</th><td>A 要加 10、B 要加 20，却都先读 100；A 写 110 并提交，B 仍按旧值写 120 并提交，没得到预期 130。是否允许须按级别、锁或版本校验判断</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>标准级别规定最低禁用现象，实现可以更强：RU（读未提交）未禁止脏读；RC（读已提交）禁止脏读；RR（可重复读）再禁止不可重复读，但规范仍允许幻读；Serializable 要求成功事务效果等价某一串行次序，不是必须物理排队。丢失更新另看实际读改写方式，不能列成每个级别都必然发生。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>MySQL 8.4 / InnoDB 默认 RR，其普通一致读复用事务快照，RC 则每次一致读取新快照；锁定读按访问路径和隔离条件加锁，不能混作一个幻读矩阵。PostgreSQL 18 默认 RC，RU 实际映射 RC，RR 也不允许幻读，但仍可能有序列化异常；默认与运行设置分清。依据：InnoDB 隔离、PostgreSQL 隔离。未运行这些双会话轨迹。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>把普通一致读接到 undo：</strong>MySQL 8.4 / InnoDB 用 Read View 筛选版本可见性：视图前已提交的版本可见，当时活跃或后来事务的版本不会因随后提交就自动进入旧视图，自己的写入另有可见性规则。当前版本不可见时，可沿 undo 重构可见旧版本；Read View 是可见性边界，不是复制整库数据，也不是把事务 ID 与当前时钟简单比较。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>同一行的文档型轨迹：</strong>x 已提交为 10；B 写 20 未提交时，A 首次普通一致读建视图，仍读 10。B 提交后，RR 中 A 复用旧视图再读仍为 10；若这条轨迹从开始就选 RC，A 下一次普通一致读的新视图可见 20。A 自己再写 30 后能读到 30，不意味着其他行也刷新到新快照。锁定读沿下方锁规则另看；没有 MVCC 仍可用锁等机制实现隔离，读写阻塞与并发代价不同，并非没有事务。依据：多版本与 undo、一致读。未运行双会话。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>锁粒度回答范围，S/X 回答兼容：表级冲突面大；记录级可提高不同行并发，却有锁管理成本，也不等于任意语句只锁一行。以下只看 InnoDB 同一记录、不同事务的请求：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">已持有 ↓ / 新请求 →</th><th scope="col">S 共享</th><th scope="col">X 排它</th></tr></thead>
+  <tbody><tr><th scope="row">S</th><td>可共享</td><td>等待</td></tr><tr><th scope="row">X</th><td>等待</td><td>等待</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>普通非锁定一致读可读版本，不因该 X 锁就一律阻塞；间隙锁、意向锁及其他数据库的元数据锁不能套这张表。依据：InnoDB 锁。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>模式、对象范围与层级分开分类：</strong>记录锁落在索引记录，gap 锁保护索引间隙，next-key 是记录加其前间隙。以 InnoDB 表 t(k PRIMARY KEY) 已有 10、20、30 为文档型夹具：RR 中 A 按 k 做 WHERE k&gt;10 AND k&lt;30 FOR UPDATE，扫描范围的 gap/next-key 可让 B 插入 15 等待；完整唯一键 k=20 命中现有行时，只需相应记录锁，不锁其前间隙。后者不能套给部分复合唯一键或未命中；完整锁集合还要核语句、隔离级别与实际访问路径，不能只按 WHERE 字面推断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这是锁定读对照，普通一致读不自动套 X 锁阻塞规则。RC 通常不为查询扫描加 gap 锁，外键/重复键检查仍有例外；gap 锁之间可以共存，不能套前面的记录 S/X 表。事务结束释放相应锁，与 RC 筛去不匹配记录可提前释放等语句级行为要分清；等待本身不会释放已持锁，异常回滚范围沿用下文说明。以上均未做真实锁测试。依据：锁范围、语句加锁边界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>表级 IS/IX 声明记录 S/X 需求，协调表与行的层级：IX 与 IX 可并存，整表 S 与 IX 冲突。表意向 IX 不等于 INSERT 的插入意向 gap 锁；DDL 的 MDL 元数据锁又是另一类。自增分配按官方模式边界另核，这里不展开完整内部锁名录。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>死锁是等待成环：</strong>A 持有行 1 等行 2，B 持有行 2 又等行 1；只有一方等待长事务还不是这个环。统一访问顺序、缩短事务和合适索引可降低风险。InnoDB 死锁回滚整个事务，应用按幂等业务操作、有限次数与退避重试整个事务；锁等待超时默认只回滚当前语句，是否整事务回滚另核配置。未知提交结果仍先查账；这里未执行挂死或真实锁测试。依据：错误回滚范围、死锁处理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">回顾与衔接</h2>
+  <p>标准隔离级别只规定最低要禁止哪些现象，实现可以更强；排查时先确认用的是哪个引擎、哪个级别、普通读还是锁定读。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>07-向量检索落地.md｜为什么：</strong>下一章直接建在这一章的表上——向量不是另开一个系统，是给这张库再加一列。本章的 JOIN 和事务能力在那里会变成直接红利</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06-4.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-4</span>
+          <span class="chapter-card-title">回复写入失败后，侧边栏该显示什么？</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06-选读.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-选读</span>
+          <span class="chapter-card-title">主键与金额约定、索引结构、MySQL 上的在线迁移</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

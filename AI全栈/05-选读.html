@@ -1,0 +1,1039 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>05-选读 · 流式之下：字节流、连接和三种证据 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="05-选读.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">05-选读 · 流式之下：字节流、连接和三种证据</span>
+  <span class="prevnext"><a href="05-4.html" aria-label="上一页">←</a>
+  <a href="06-关系数据库.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 05-选读</p>
+  <h1 id="page-title">05-选读 · 流式之下：字节流、连接和三种证据</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>SSE 事件、HTTP 消息和 TCP 字节流是三层，边界互不对齐；send 成功、TCP 确认和业务提交是三种不同的证据。排查「半条消息、连接没关、超时后结果未知」时，先分清问题出在哪一层。</p>
+  
+  
+  <p class="prereq"><strong>先修：</strong>05-1（三种通道；持续响应和持久连接的区别）。这一页是选读，不读不影响 05-2 到 05-4。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 三层边界不对齐</a><a href="#s2">2. 三种证据：发出去、收到了、处理完了</a><a href="#s3">3. 连接怎样建立，又怎样分两个方向关闭</a><a href="#s4">4. 丢了一段怎么办：累计确认和两个窗口</a><a href="#s5">5. WebSocket 只管传消息，不管合并编辑</a><a href="#s6">6. 扇出：输入不大，输出可能大得多</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="s1">1. 三层边界不对齐</h2>
+  <p><strong>结论：</strong>一个 SSE 事件可以跨多个 TCP 段，一次 recv 也可能装下几个事件，应用要自己按格式切出消息。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>应用层：</strong>SSE 事件和 JSON 由应用编码；HTTP 定义请求、响应的语义和消息边界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>TCP：</strong>在连接内提供可靠、有序的字节流，不保留一次 send 的边界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>UDP：</strong>保留数据报边界，但不保证到达、去重和顺序。HTTP/3 走 UDP 之上的 QUIC，不是「下面必有 TCP」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>HTTP 版本：</strong>1.0 通常一次响应后关闭连接，正文靠 Content-Length 或关闭连接定界；1.1 默认持久连接，长度未知的持续正文常用 chunked。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>RFC 9293 §2.2、RFC 768、RFC 1945 §7.2.2、RFC 9112 §9.3。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 三种证据：发出去、收到了、处理完了</h2>
+  <p><strong>结论：</strong>本地 send 成功和 TCP 确认都不能证明对方已经处理；连接断开后结果可能未知，要靠稳定的业务 ID 查询或幂等重试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">看到了什么</th><th scope="col">能说明什么</th><th scope="col">还不能说明什么</th></tr></thead>
+  <tbody><tr><th scope="row">send 返回 n &gt; 0</th><td>n 字节被本地发送路径接受，可能少于请求的长度</td><td>对端已收到或已读取</td></tr><tr><th scope="row">TCP ACK 推进</th><td>对端 TCP 收到了相应的连续字节</td><td>对端应用已消费或已提交</td></tr><tr><th scope="row">应用成功响应 / 持久结果记录</th><td>按接口约定解释处理结果</td><td>响应丢失时，本地超时推不出「对端没提交」</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>三种探活各管一件事：</strong>TCP keepalive 探传输连接；应用心跳（例如 SSE 注释帧）探应用约定的存活点；业务 deadline 决定等多久、怎样取消。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>RFC 9293、RFC 1122、Linux send(2)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 连接怎样建立，又怎样分两个方向关闭</h2>
+  <p><strong>结论：</strong>握手完成只说明双方的序号对齐了，不说明业务请求已经处理；FIN 只关闭一个方向，「三次握手」「四次挥手」也不是任何抓包里固定的包数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>握手（序号是教学手算值）：</strong>A 发 SYN seq=100，B 回 SYN,ACK seq=700 ack=101，A 再回 ACK ack=701。SYN 占一个序号，所以确认 100 要写 101。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>关闭：</strong>A 发 FIN 表示不再发送新字节。B 可以先确认，把剩余数据发完再发自己的 FIN；B 立即关闭时，ACK 和 FIN 可以合成一个包。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>TIME_WAIT：</strong>最后确认 FIN 的一端保留状态，对方重发 FIN 时还能再确认，也隔离旧连接的延迟报文。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>CLOSE_WAIT：</strong>已收到对端 FIN，等本地应用关闭。持续积累时，先查本地有没有忘了关资源。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>RST：</strong>可能来自不存在的连接、状态失配或主动中止；对端断电不一定会发 RST。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>RFC 9293 §3.5、§3.6。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 丢了一段怎么办：累计确认和两个窗口</h2>
+  <p><strong>结论：</strong>累计 ACK 只报「下一个期望的字节」，不能越过缺口；能新发多少，取接收窗口和拥塞窗口里较小的那个，再减去已发未确认的量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>例：</strong>接收方在等字节 1000。[1000,1100) 丢了，后面的 [1100,1400) 都到了。累计 ACK 一直是 1000；启用 SACK 时，另外报告已收到 [1100,1400)。重传补齐后，累计 ACK 跳到 1400。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>rwnd：</strong>接收方通告的接收余量，属于流量控制。cwnd：发送方按拥塞反馈控制的在途量，属于拥塞控制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>例：</strong>rwnd = 1200 字节，cwnd = 800 字节，已有 500 字节未确认，还能新发约 min(1200, 800) − 500 = 300 字节，不是再发 800。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>窗口数字不能换算成固定的业务 QPS。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>RFC 9293 §3.8.6、RFC 2018、RFC 5681。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. WebSocket 只管传消息，不管合并编辑</h2>
+  <p><strong>结论：</strong>协同编辑要靠服务端的版本和操作转换（OT）等机制合并意图；WebSocket 消息、TCP ACK 和 Pong 都不代表编辑已被接受。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>例：</strong>双方从版本 7 的 &quot;ab&quot; 出发，A 在位置 0 插入 X，B 在位置 2 插入 Y。按旧坐标直接先后应用，会得到 &quot;XaYb&quot; 或 &quot;XabY&quot; 两种结果；先应用 A 时把 B 的位置从 2 校正为 3，两种顺序都得到 &quot;XabY&quot;。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这个例子只演示坐标校正，不是完整的 OT，也不是一般的收敛证明。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong>RFC 6455 §5；ShareDB 的 OT 类型说明。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">6. 扇出：输入不大，输出可能大得多</h2>
+  <p><strong>结论：</strong>广播的输出要按「消息数 × 接收人数」算，不能只看输入吞吐。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>例（教学假设）：</strong>每条弹幕 100 字节，每秒 10 万条，输入约 10 MB/s；同一房间 1 万人、每人都收到每一条，就是每秒 10 亿次投递、约 100 GB/s 负载，还没算协议和复制开销。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>所以广播队列和每个客户端的缓冲都要有上限；慢客户端按明确的策略降级或断开后补拉，不能静默丢弃后仍说「不丢」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="05-4.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05-4</span>
+          <span class="chapter-card-title">开流以后怎么报错，用户断开后怎么停？</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06-关系数据库.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06</span>
+          <span class="chapter-card-title">关系数据库</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

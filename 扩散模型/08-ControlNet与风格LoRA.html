@@ -1,0 +1,1551 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>08 · ControlNet 与风格 LoRA · 扩散模型</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="扩散模型" data-progress-key="diff-progress" data-progress-file="08-ControlNet与风格LoRA.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">08 · ControlNet 与风格 LoRA</span>
+  <span class="prevnext"><a href="07-去噪主干-UNet与DiT.html" aria-label="上一页">←</a>
+  <a href="09-怎么评估.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">扩散模型 / 08</p>
+  <h1 id="page-title">08 · ControlNet 与风格 LoRA</h1>
+  <p class="question">文本、空间控制与风格适配，各补了哪条信息路径？</p>
+  
+  
+  <p class="dek">从条件分工到ControlNet支路、零卷积，再对照风格LoRA和资源成本。</p><p class="dek">提示词管「画什么」，这一章补上「画成什么形状」和「用什么风格画」</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 9 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#_1">一句话</a><a href="#_2">一、文本、空间条件与适配各补什么</a><a href="#controlnet">二、ControlNet：复制编码器与中间块，再接回主干</a><a href="#lora">三、风格 LoRA：和语言模型那个是同一个东西</a><a href="#_4">四、三者的分工（这一章最该记住的一张表）</a><a href="#_5">五、代价</a><a href="#_6">这一章连到哪里</a><a href="#_7">✅ 检查点</a><a href="#_8">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+  <hr>
+  <h2 id="_1">一句话</h2>
+  <p>提示词能描述内容、空间关系和风格，但细密控制未必稳定。ControlNet 用边缘、深度或姿态等额外空间条件加强结构控制；LoRA 用低秩权重更新适配风格、角色等需求。三者可组合，也有能力重叠，不能仅靠名字判断哪一种必需。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">一、文本、空间条件与适配各补什么</h2>
+  <p>上一章用 (x_t,t,c) 解释去噪器的概念输入，实际还要核对输出目标与方差头。本章的 ControlNet 增加条件支路，LoRA 修改部分层的权重；这是两种常见做法，不是全部控制方法的穷尽分类。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你想控制的</th><th scope="col">文字够不够</th></tr></thead>
+  <tbody><tr><th scope="row">画什么（一只猫、雪地、黄昏）</th><td>常可用文本表达，但是否遵从仍需检查</td></tr><tr><th scope="row">画成什么形状（构图、姿势、线稿）</th><td>可以描述，细密布局或姿态却可能不稳定；可用空间条件和输出检查增强控制</td></tr><tr><th scope="row">用什么风格画（某种笔触、你的角色）</th><td>已有风格可能通过文本触发；新概念或稳定身份可考虑适配与参考图方法，不能先断定底座未见过</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="controlnet">二、ControlNet：复制编码器与中间块，再接回主干</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 732 358" role="img" aria-label="左侧是冻结的原主干，右侧是可训练的编码器与中间块副本；图中简画一条零卷积连接，实际残差经跳连和中间块接回主干" class="wb-svg" data-wb-styled="1" style="--wb-max-w:700px" data-wb-wide="1"><path aria-hidden="true" d="M2 3 Q345.6 -2 718 3 L717 343 Q396 348 2 343 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text class="dia-t" x="350" y="24" font-size="14" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">复制一份可训练的副本，用零初始化卷积接回冻结的主干</text><rect x="30" y="54" width="180" height="216" rx="10" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" stroke-dasharray="6 4" /><text class="dia-t" x="120" y="76" font-size="12.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="700">🔒 冻结的原主干</text><rect x="50" y="90" width="140" height="40" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" /><text class="dia-t" x="120" y="115" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">编码器</text><rect x="50" y="152" width="140" height="40" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" /><text class="dia-t" x="120" y="177" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">瓶颈</text><rect x="50" y="200" width="140" height="40" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" /><text class="dia-t" x="120" y="225" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">解码器</text><rect x="290" y="54" width="180" height="164" rx="10" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" /><text class="dia-t" x="380" y="76" font-size="12.5" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">🔥 可训练副本</text><rect x="310" y="90" width="140" height="40" rx="8" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.6" /><text class="dia-t" x="380" y="115" font-size="13" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">编码器／中间块</text><rect x="310" y="152" width="140" height="40" rx="8" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.6" /><text class="dia-t" x="380" y="177" font-size="13" text-anchor="middle" fill="var(--wb-orange-ink,#944618)" font-weight="700">条件图编码</text><rect x="520" y="152" width="150" height="40" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" /><text class="dia-t" x="595" y="177" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">线稿 / 深度 / 姿态</text><line x1="520" y1="172" x2="463" y2="172" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" /><polygon points="454,172 463,167 463,177" fill="var(--wb-orange-ink,#944618)" /><circle cx="250" cy="220" r="16" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-green-ink,#175c48)" stroke-width="2.2" /><text class="dia-t" x="250" y="225" font-size="14" text-anchor="middle" fill="var(--wb-green-ink,#175c48)" font-weight="700">0</text><line x1="310" y1="110" x2="266" y2="210" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" stroke-dasharray="5 4" /><line x1="234" y1="220" x2="203" y2="220" stroke="var(--wb-green-ink,#175c48)" stroke-width="2" /><polygon points="194,220 203,215 203,225" fill="var(--wb-green-ink,#175c48)" /><text class="dia-t" x="250" y="254" font-size="11.5" text-anchor="middle" fill="var(--wb-green-ink,#175c48)" font-weight="700">零初始化卷积</text><text class="dia-t" x="350" y="292" font-size="12.5" text-anchor="middle" fill="var(--wb-green-ink,#175c48)" font-weight="700">⭐ 第 0 步这条支路输出恒为 0 —— 本例零卷积不改变主干输出（最大差 0.0）</text><text class="dia-t" x="350" y="314" font-size="12" text-anchor="middle" fill="var(--wb-sub,#586878)">本例零卷积权重梯度为 2501.0；不代表所有上游参数第一步都有梯度</text></svg><figcaption>看中间那个标着 0 的圆：训练开始时它让整条支路输出为零，于是本例零卷积暂不扰动主干输出 —— 不破坏已训好的东西，却照样有梯度可学。原始 SD 方案的副本包括编码器与中间块，残差经多尺度跳连和中间块接回冻结主干；图中仅简画一条连接。数值沿用本章历史示例，本轮未复跑 PyTorch。</figcaption></figure>
+
+
+
+
+
+
+
+<p>1. 冻结原来的去噪主干（上一章那个 U-Net），一个权重都不动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 在原始 SD U-Net 方案中，复制编码器与中间块作可训练支路，保留其预训练权重起点；新增条件编码与连接模块另行初始化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 条件图（Canny 边缘图 / 深度图 / 姿态骨架）经一个小编码器，加到副本输入上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 支路输出经零初始化的 1×1 卷积，送入主干的跳连路径与中间块，再由解码器使用。它不是另训一整个解码器。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第 4 步那个「零初始化」是整个设计的支点：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># 零初始化卷积：训练前输出恒为 0，梯度却不为 0 —— 所以它接得进去，也学得起来</span>
+<span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+
+<span>torch.manual_seed(</span><span class="mi">0</span><span>)</span>
+<span>frozen = torch.randn(</span><span class="mi">1</span><span>, </span><span class="mi">320</span><span>, </span><span class="mi">8</span><span>, </span><span class="mi">8</span><span>)      </span><span class="c1"># 冻结主干这一级的输出</span>
+<span>branch = torch.randn(</span><span class="mi">1</span><span>, </span><span class="mi">320</span><span>, </span><span class="mi">8</span><span>, </span><span class="mi">8</span><span>)      </span><span class="c1"># 可训练副本这一级的输出</span>
+<span>zc = nn.Conv2d(</span><span class="mi">320</span><span>, </span><span class="mi">320</span><span>, </span><span class="mi">1</span><span>)             </span><span class="c1"># ⭐ ControlNet 接回主干用的 1×1 卷积</span>
+<span>nn.init.zeros_(zc.weight); nn.init.zeros_(zc.bias)</span>
+
+<span>out = frozen + zc(branch)               </span><span class="c1"># ControlNet 就是这么接回去的</span>
+<span class="nb">print</span><span>(</span><span class="s2">"接回后的最大差"</span><span>, out.sub(frozen).abs().max().item())</span>
+<span>out.sum().backward()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"权重梯度范数  "</span><span>, </span><span class="nb">round</span><span>(zc.weight.grad.norm().item(), </span><span class="mi">1</span><span>))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"默认初始化的话"</span><span>, </span><span class="nb">round</span><span>(nn.Conv2d(</span><span class="mi">320</span><span>, </span><span class="mi">320</span><span>, </span><span class="mi">1</span><span>)(branch).abs().max().item(), </span><span class="mi">3</span><span>))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_3">零初始化：先不扰动，再学习</h3>
+  <p>这个小实验只检查一层 1×1 卷积接回主干的效果，不是完整 ControlNet 的质量测试。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">检查项</th><th scope="col">结果</th></tr></thead>
+  <tbody><tr><th scope="row">零初始化支路接回后的最大差</th><td>0.0</td></tr><tr><th scope="row">这层卷积的权重梯度范数</th><td>2501.0</td></tr><tr><th scope="row">默认随机初始化带来的最大改动</th><td>2.217</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>0.0 说明这段示例中的加法支路初始输出为零，因此不改变 frozen。零卷积的权重梯度范数 2501.0 不为零，说明该层可开始更新；默认随机初始化在本例带来最大 2.217 的扰动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>要区分零卷积和它上游的支路：</strong>第一次反传时，通过零权重传给上游的梯度可能为零。不能把“这一层有梯度”写成“整个支路所有参数第一步都能更新”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先不扰动已有输出，再逐步学入新控制信号。这是零初始化的用途；冻结预训练主干、支路设计和训练数据共同起作用，不能把“几万张就能训练”全部归因于零初始化。依据：ControlNet 原论文。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上一章 DiT 的 adaLN-Zero 门控也是零初始化，同一个想法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="lora">三、风格 LoRA：和语言模型那个是同一个东西</h2>
+  <p>不是「像」，是同一个低秩适配：底座 W 冻结，旁边挂一对窄矩阵，前向变成 W·x + B(A·x)，中间那个窄维度叫 rank（记作 r）。常见初始化将 B 置零、A 随机初始化，因此初始 W + BA = W；这里省略偏置、缩放系数取 1 —— 和上一节的零卷积同一个动机。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>拿交叉注意力里 768 → 320 那层算笔账：原层 768×320 = 245760 个参数，LoRA 只有 r×(768+320) = 1088r 个。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">r</th><th scope="col">可训练参数</th><th scope="col">占原层</th></tr></thead>
+  <tbody><tr><th scope="row">4</th><td>4352</td><td>1.77%</td></tr><tr><th scope="row">64</th><td>69632</td><td>28.33%</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>rank 决定这条低秩旁路的容量与参数量。本层 r=64 的新增参数是原层的 28.33%，不能据此说整个模型已接近全量微调。适合的 r、目标层与训练长度需用留出数据比较；LoRA 可挂在注意力或其他线性／卷积层，范围取决于实现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>LoRA 是风格适配的一条路。若底座已有相应能力，提示词可能足够；参考图条件、其他适配器或微调方法也是选项。需要训练时，数据量取决于目标、底座与样本覆盖度，没有通用的“20–100 张即可”门槛。依据：LoRA 原论文的低秩更新形式；这里的风格用法还需具体训练验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">四、三者的分工（这一章最该记住的一张表）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">管什么</th><th scope="col">怎么进模型</th><th scope="col">代价</th></tr></thead>
+  <tbody><tr><th scope="row">提示词</th><td>画什么 —— 内容、语义</td><td>文本编码器 → 条件 c</td><td>不额外训练权重；仍需文本编码和生成计算</td></tr><tr><th scope="row">ControlNet</th><td>画成什么形状 —— 构图、姿势</td><td>一条并行支路，逐级加进主干</td><td>多跑一份编码器副本</td></tr><tr><th scope="row">风格 LoRA</th><td>用什么风格画 —— 笔触、角色</td><td>直接改主干若干层的权重</td><td>需要适配训练；推理开销取决于是否合并权重、目标层与实现</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>没有文本时，ControlNet 仍可能从条件图与底座先验生成内容；语义与结构是否满足要求都需检查。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>LoRA 可能同时影响风格、角色与构图；没有显式空间条件时，不能据此保证布局稳定。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ControlNet 接受空间对齐的条件图并学习控制；它是软条件，不保证逐像素或逐关节严格服从。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">五、代价</h2>
+  
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li>① ControlNet 增加支路计算。原始方案复制编码器和中间块，参数与中间激活都会增加。标准双分支 CFG 通常还处理正、负两份条件；但并非所有模式都让 ControlNet 跑两份：Diffusers 的 guess_mode 可仅计算有条件分支，再给无条件分支补零残差。因此不能用“固定翻倍”替代实际调用与显存测量。依据：官方管线中的 guess mode 分支（核对日期 2026-10-20）。
+      </li><li>② 多个空间条件可能冲突。例如线稿和深度给出不一致的手部位置，生成器未必同时满足；需逐项加入条件，比较控制强度、使用时段与具体失败区域，不能断言冲突必在原位置造成崩坏。
+      </li><li>③ 多个 LoRA 的权重更新会叠加，也可能相互干扰。简单相加不包含协调这些适配器的训练。先单独检查每个适配器，再调各自系数，并保留组合的留出评估；不能保证两个单独有效的适配器合起来仍有效。
+      </li><li>④ 风格适配也可能学入背景和构图。若输出反复接近训练图布局，先检查训练数据的相关性与过拟合，再比较学习率、训练长度、rank 与推理强度。扩大构图覆盖或减少更新是可测的方案，不保证只改一个参数就能解决。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">这一章连到哪里</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">去哪</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">大模型全景导论 主线 5 · 怎样把模型变成你的助手</th><td>同一个低秩适配：那页讲原权重 W、全量微调要学的 ΔW、以及用两个更窄的矩阵 BA 去近似它，还多讲一件本章没讲的 —— 什么时候根本不该微调</td></tr><tr><th scope="row">机器学习与深度学习基础 12 · CNN 处理图像</th><td>「零卷积」就是它「三个变体」那节的 1×1 卷积：不看空间、只在通道间做线性组合。接回主干那个 +，也是它残差连接那节的同一个 +</td></tr><tr><th scope="row">AI基础设施 09 · 显存优化全家桶</th><td>区分冻结主干与可训练支路：可训练部分才需要相应梯度和优化器状态，激活还取决于反传路径。batch=1 仍 OOM 只能帮助排查，不能唯一判定是参数或优化器问题；应分项测量峰值显存。</td></tr><tr><th scope="row">大模型全景导论 10b · 图像生成</th><td>回到图像生成组件总览，再按本章的空间条件与权重适配区分两种机制；导论已有本站扩散模块入口。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 提示词说不清「形状」和说不清「风格」，失败方式有什么不同？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. ControlNet 冻结哪一份、训练哪一份？副本复制主干的哪一半，又加回哪一半？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 零初始化的卷积第 0 步输出是多少？那它靠什么学起来？换成默认初始化会怎样？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. r=64 时 LoRA 的可训练参数占原层多少？为什么它不是越大越好？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. ControlNet 与 CFG 合用时为什么要核对实际分支？guess mode 有何例外？多个 LoRA 的组合应怎样验证？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 文本可以描述结构与风格，但复杂约束未必稳定。空间条件可增强结构控制，权重适配可学习新需求；不能仅凭失败就断定文字无法表达或底座完全未见过。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 原始方案冻结预训练主干，复制编码器和中间块作为可训练支路；零卷积连接跳连路径与中间块，由冻结主干解码器继续处理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 本例零卷积初始输出为 0，主干输出最大差 0.0；该层权重梯度范数 2501.0，因此可更新。它上游的参数首次收到的梯度可能为零。默认初始化在本例引入最大 2.217 的改动。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 这一层为 28.33%（r=4 为 1.77%），不含偏置。它是单层新增参数比，不代表整模型微调占比；rank 增加容量与开销，是否改善泛化要用留出样本验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 标准 CFG 需要两份去噪预测，可合批；ControlNet 是否为两份都计算取决于管线，guess mode 可只处理条件支路。多个 LoRA 需检查各自强度与组合后的留出表现，不能从单独有效推断组合有效。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">本节回顾</h2>
+  <p class="xm-labeled-paragraph"><strong>读到这里你已经能看懂一份出图工作流：</strong>哪部分是提示词、哪部分是 ControlNet 的条件图、挂了几个 LoRA、那几个 0.x 在调什么。更重要的是出了问题知道该动哪一个。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>什么时候回来：</strong>加了 LoRA 之后构图被锁死时回看第五节 ④；显存或耗时突然翻倍时回看第五节 ①。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先记住这几件事</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ControlNet 用额外空间条件控制结构，LoRA 用低秩更新适配风格等需求。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>零初始化连接让 ControlNet 起步时保持底座输出，同时仍能学习。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>多个控制或适配器会叠加计算与相互影响，逐项加入并分别调整强度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="07-去噪主干-UNet与DiT.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">07</span>
+          <span class="chapter-card-title">去噪主干：U-Net 与 DiT</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-怎么评估.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09</span>
+          <span class="chapter-card-title">怎么评估：FID 与 CLIP Score</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

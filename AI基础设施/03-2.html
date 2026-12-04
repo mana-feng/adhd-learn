@@ -1,0 +1,1647 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03-2 · 常见操作的算术强度：一百万次加法，时间花在哪 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="03-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03-2 · 常见操作的算术强度：一百万次加法，时间花在哪</span>
+  <span class="prevnext"><a href="03-1.html" aria-label="上一页">←</a>
+  <a href="03-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 03-2</p>
+  <h1 id="page-title">03-2 · 常见操作的算术强度：一百万次加法，时间花在哪</h1>
+  <p class="question">发现一个 GPU 算子很慢，该先查计算，还是查显存搬运？</p>
+  <div class="course-overview-route" role="group" aria-label="读图路线"><ol><li><a href="#s1">1 · 看强度</a></li><li><a href="#add-example">2 · 比时间下界</a></li><li><a href="#effective-bandwidth">3 · 核对带宽</a></li><li><a href="#decode-bandwidth">4 · 看解码</a></li></ol></div>
+  <p class="one-line"><strong>一句话：</strong>分别算搬运和计算至少要多久，取较长的一个作为时间下界，再用实测确认真实瓶颈。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>手算算术强度、时间下界和有效带宽，并解释为什么逐 token 解码常先查显存带宽。</p>
+  <p class="prereq"><strong>先修：</strong><a href="03-1.html#s2">03-1 · 内存层次与算术强度</a>。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 常见操作的算术强度：哪些容易卡搬运？</a><a href="#add-example">2. 一百万次 FP16 加法，时间花在哪？</a><a href="#effective-bandwidth">3. 测完时间，有效带宽能说明什么？</a><a href="#decode-bandwidth">4. 为什么单个 token 解码常先查带宽？</a><a href="#s2">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra-lesson-diagram dia wb-fig" data-course-overview="1">
+<svg xmlns="http://www.w3.org/2000/svg" class="wb-svg" data-wb-styled="1" data-wb-wide="1" style="--wb-max-w:780px" viewBox="0 0 820 440" role="img" aria-label="算术强度、时间下界、有效带宽与推理解码总览" aria-describedby="bw-ov-desc">
+<desc id="bw-ov-desc">同样是浮点运算，每读写一个字节能做的工作差别很大。百万次半精度加法的演示里，搬运时间下界 60 微秒、计算下界 1 微秒。若假设用时 100 微秒，按程序需求得出有效带宽 60 GB 每秒。单个 token 经过示例线性层时，若权重流量占主导，算术强度约为每字节一次浮点运算。</desc>
+<path data-wb-frame="1" d="M10 12 Q410 5 810 12 L810 428 Q410 435 10 428 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.4"/>
+<path d="M410 26q2 180 0 355M27 206q381 3 766 0M27 390q383 2 766 0" fill="none" stroke="var(--wb-rule,#b8b3a6)" stroke-dasharray="5 6"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif" font-size="13" fill="var(--wb-ink,#344453)">
+  <path d="M28 51q59 3 132 0" stroke="var(--wb-blue,#dbeafe)" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <text x="28" y="47" font-size="16" font-weight="700">1 · 算术强度档位</text>
+  <text x="28" y="71" fill="var(--wb-sub,#586878)">固定形状、理想读写下的粗估</text>
+  <rect x="28" y="86" width="355" height="26" rx="5" fill="var(--wb-blue,#dbeafe)"/>
+  <rect x="28" y="121" width="355" height="26" rx="5" fill="var(--wb-green,#d1fae5)"/>
+  <rect x="28" y="156" width="355" height="26" rx="5" fill="var(--wb-orange,#ffedd5)"/>
+  <text x="40" y="103">方阵乘 4096³</text><text x="188" y="103" font-weight="700">≈ 1,365 FLOP/B</text><text x="368" y="103" text-anchor="end">理想复用</text>
+  <text x="40" y="138">单 token 线性层</text><text x="188" y="138" font-weight="700">≈ 1 FLOP/B</text><text x="368" y="138" text-anchor="end">权重主导</text>
+  <text x="40" y="173">FP16 逐元素加法</text><text x="188" y="173" font-weight="700">1/6 FLOP/B</text><text x="368" y="173" text-anchor="end">无复用</text>
+  <path d="M429 51q66 3 149 0" stroke="var(--wb-green,#d1fae5)" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <text x="428" y="47" font-size="16" font-weight="700">2 · 百万次加法拆账</text>
+  <text x="428" y="71" fill="var(--wb-sub,#586878)">读写 6 MB、计算 100 万次（演示设定）</text>
+  <text x="428" y="106">搬运下界 Q/B</text><text x="428" y="144">计算下界 F/P</text>
+  <rect x="541" y="94" width="180" height="13" rx="2" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)"/>
+  <rect x="541" y="132" width="3" height="13" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width=".8"/>
+  <text x="779" y="106" text-anchor="end" font-weight="700">60 μs</text><text x="779" y="144" text-anchor="end" font-weight="700">1 μs</text>
+  <text x="428" y="180" fill="var(--wb-sub,#586878)">取较长的 60 μs：搬运给出的下界更紧</text>
+  <path d="M28 244q65 2 149 0" stroke="var(--wb-yellow,#fef3c7)" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <text x="28" y="240" font-size="16" font-weight="700">3 · 怎么读有效带宽</text>
+  <text x="28" y="265" fill="var(--wb-sub,#586878)">程序每秒完成了多少读写需求？</text>
+  <rect x="28" y="287" width="94" height="43" rx="6" fill="var(--wb-blue,#dbeafe)"/>
+  <rect x="148" y="287" width="118" height="43" rx="6" fill="var(--wb-yellow,#fef3c7)"/>
+  <rect x="292" y="287" width="91" height="43" rx="6" fill="var(--wb-green,#d1fae5)"/>
+  <g text-anchor="middle"><text x="75" y="313">需求 6 MB</text><text x="135" y="313" font-size="16">÷</text><text x="207" y="313">假设 100 μs</text><text x="279" y="313" font-size="16">=</text><text x="337.5" y="313" font-weight="700">60 GB/s</text></g>
+  <text x="28" y="364" fill="var(--wb-sub,#586878)">判断显存是否跑满，还要量真实显存字节。</text>
+  <path d="M429 244q64 2 151 0" stroke="var(--wb-pink,#fce7f3)" stroke-width="8" stroke-linecap="round" fill="none"/>
+  <text x="428" y="240" font-size="16" font-weight="700">4 · 为什么解码常查搬运</text>
+  <text x="428" y="265" fill="var(--wb-sub,#586878)">单个 token 经过一层，10 亿 BF16 权重</text>
+  <rect x="428" y="278" width="353" height="26" rx="5" fill="var(--wb-pink,#fce7f3)"/>
+  <rect x="428" y="314" width="353" height="26" rx="5" fill="var(--wb-green,#d1fae5)"/>
+  <text x="440" y="295">读一遍权重</text><text x="766" y="295" text-anchor="end" font-weight="700">约 2 GB</text>
+  <text x="440" y="331">约 2 GFLOP ÷ 2 GB</text><text x="766" y="331" text-anchor="end" font-weight="700">约 1 FLOP/B</text>
+  <text x="428" y="364" fill="var(--wb-sub,#586878)">权重主导时，先查能否少读或重复利用。</text>
+  <text x="28" y="415" font-size="14" font-weight="650">先数运算和字节，再比两个时间下界；用实测确认真实瓶颈。</text>
+</g>
+</svg>
+<figcaption>先看每读写一字节能做多少运算，再看右上的两条时间条。依据：<a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-gpu-background/index.html" target="_blank" rel="noopener">NVIDIA GPU 性能指南</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+<p><strong>最容易卡在哪：</strong>把「理论至少要多久」当成「这次实际跑了多久」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 常见操作的算术强度：哪些容易卡搬运？</h2>
+  <p><strong>结论：</strong>每搬一字节能做的运算越少，越值得先查搬运；真正的分界还取决于这条计算路径的峰值和所看显存层级的带宽。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>什么时候用：</strong>性能分析工具找到了慢算子，先用这张表提出排查方向，不按算子名字下结论。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上一页用浮点运算总次数 <code>F</code> 除以在所选存储层级读写的字节数 <code>Q</code>，得到算术强度（arithmetic intensity），单位是 FLOP/字节。这里先看显存（HBM）这层。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>固定条件下的估计，不是实测排名</caption>
+  <thead><tr><th scope="col">操作</th><th scope="col">算术强度</th><th scope="col">先查什么</th></tr></thead>
+  <tbody><tr><th scope="row">大方阵乘（BF16 / FP16）</th><td>约 1,365 FLOP/字节（理想）</td><td>能否充分复用数据</td></tr><tr><th scope="row">大通道卷积</th><td>可能较高，依形状而定</td><td>核大小、通道与实现</td></tr><tr><th scope="row">单 token 的 BF16 线性层</th><td>权重主导时约 1 FLOP/字节</td><td>权重是否从显存反复读</td></tr><tr><th scope="row">逐元素加法 / ReLU</th><td>FP16 加法为 1/6 FLOP/字节</td><td>大数据查搬运，小任务也查启动</td></tr><tr><th scope="row">LayerNorm / Softmax</th><td>常较低，依实现而定</td><td>数据读写了几遍</td></tr><tr><th scope="row">长序列的朴素 Attention</th><td>取决于中间矩阵流量</td><td>是否把中间矩阵反复写回和读出</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>方阵条目采用边长 4,096、乘与加各算一次。两份输入各读一次，输出只写一次，三份数组每元素 2 字节：<code>2 × 4096³ ÷ (6 × 4096²) = 4096 ÷ 3 ≈ 1,365</code>。真实分块不保证这个流量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据：</strong><a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-gpu-background/index.html" target="_blank" rel="noopener">NVIDIA GPU 性能指南</a>、<a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-matrix-multiplication/index.html#math-and-memory-bounds" target="_blank" rel="noopener">矩阵乘法指南</a>、<a href="https://arxiv.org/abs/2205.14135" target="_blank" rel="noopener">FlashAttention 论文</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="add-example">2. 一百万次 FP16 加法，时间花在哪？</h2>
+  <p><strong>结论：</strong>本例搬运下界是 60 μs，计算下界是 1 μs；只比较这两项时，先查搬运。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>计算 <code>c = a + b</code>，每个数组有 100 万个元素。FP16 是 16 位浮点格式，每元素 2 字节。两个输入从显存读，输出写回显存，不计缓存和额外事务。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>演示速率：</strong><code>B</code> 是显存带宽上限，取 100 GB/s；<code>P</code> 是对应加法路径的计算峰值，取 1 TFLOP/s。两者都不是某块卡的实测值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mi>I</mi><mo>=</mo><mfrac><mi>F</mi><mi>Q</mi></mfrac><mo separator="true">,</mo><mspace width="2em"/><msub><mi>t</mi><mi>min</mi><mo>⁡</mo></msub><mo>=</mo><mi>max</mi><mo>⁡</mo><mtext> ⁣</mtext><mrow><mo fence="true">(</mo><mfrac><mi>Q</mi><mi>B</mi></mfrac><mo separator="true">,</mo><mtext>  </mtext><mfrac><mi>F</mi><mi>P</mi></mfrac><mo fence="true">)</mo></mrow></mrow><annotation encoding="application/x-tex">I = \frac{F}{Q},\qquad t_{\min} = \max\!\left(\frac{Q}{B},\;\frac{F}{P}\right)</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord mathnormal" style="margin-right:0.07847em;">I</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.2408em;vertical-align:-0.8804em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3603em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal">Q</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">F</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.8804em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:2em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mord mathnormal">t</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3175em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mop mtight"><span class="mtight">m</span><span class="mtight">i</span><span class="mtight">n</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.4em;vertical-align:-0.95em;"></span><span class="mop">max</span><span class="mspace" style="margin-right:-0.1667em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="minner"><span class="mopen delimcenter" style="top:0em;"><span class="delimsizing size3">(</span></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3603em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.05017em;">B</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal">Q</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mpunct">,</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mspace" style="margin-right:0.1667em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3603em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">P</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal" style="margin-right:0.13889em;">F</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span><span class="mclose delimcenter" style="top:0em;"><span class="delimsizing size3">)</span></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><code>I</code> 是每字节做几次浮点运算。字节数除以每秒字节数、运算次数除以每秒运算次数，都得到秒。实际用时至少满足两个下界，故取较大的作为理想下界 <code>t_min</code>，不是把两项相加。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 数两笔工作 → </strong>每个元素加 1 次，<code>F = 1,000,000 FLOP</code>。读 <code>2 + 2</code> 字节、写 <code>2</code> 字节，<code>Q = 6 × 1,000,000 = 6,000,000 字节</code>，即 6 MB。
+      </li><li class="xm-list-lead"><strong>② 算每字节运算量 → </strong><code>1,000,000 ÷ 6,000,000 = 1/6 ≈ 0.17 FLOP/字节</code>。
+      </li><li class="xm-list-lead"><strong>③ 分别换成时间 → 搬运：</strong><code>6,000,000 ÷ (100 × 10⁹) = 0.000060 秒</code>，即 60 μs；计算：<code>1,000,000 ÷ 10¹² = 0.000001 秒</code>，即 1 μs。
+      </li><li class="xm-list-lead"><strong>④ 取较长的下界 → </strong>取 60 μs。由此得到理想性能上限：<code>1,000,000 ÷ 0.000060 ≈ 16.7 GFLOP/s</code>。启动或等待都可能让实际更久。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra032-anim" data-infra032-anim="bound" id="add-time-breakdown" aria-labelledby="infra032-bound-heading">
+  <div class="infra032-head">
+    <p class="infra032-title" id="infra032-bound-heading"><span class="infra032-badge" aria-hidden="true">01</span> 运算量增加，时间下界在哪转弯？</p>
+    <output class="infra032-readout" data-role="readout" aria-live="polite">F = 1 MFLOP；I ≈ 0.17 FLOP/B；tₘᵢₙ = 60 μs（搬运下界更紧）</output>
+    <ul class="infra032-legend" aria-label="图例">
+      <li><span class="infra032-key line blue" aria-hidden="true"></span>搬运下界 Q/B</li>
+      <li><span class="infra032-key line green" aria-hidden="true"></span>计算下界 F/P</li>
+      <li><span class="infra032-key line red" aria-hidden="true"></span>较大的下界 tₘᵢₙ</li>
+    </ul>
+  </div>
+  <p class="infra032-guide">拖动运算量 F，观察红点：到 60 MFLOP 前，高度一直不变；过了交点，它就沿计算线升高。</p>
+  <div class="infra032-stage" role="region" aria-label="时间下界折线图，可横向滚动阅读" tabindex="0">
+    <svg viewBox="0 0 680 286" role="img" aria-label="算术强度与时间下界折线图" aria-describedby="infra032-bound-desc" xmlns="http://www.w3.org/2000/svg">
+      <desc id="infra032-bound-desc">横轴为运算量，纵轴为时间。固定 Q 为 6 MB，演示速率 B 为 100 GB/s、P 为 1 TFLOP/s。搬运下界恒为 60 微秒，计算下界随运算量上升，两线在 60 MFLOP 处相交。较大的下界先不变，再上升；默认运算量为 1 MFLOP，下界为 60 微秒。</desc>
+      <rect x="60" y="44" width="180" height="180" class="zone blue"/>
+      <rect x="240" y="44" width="180" height="180" class="zone green"/>
+      <path d="M60 44H420 M60 89H420 M60 134H420 M60 179H420 M150 44V224 M330 44V224 M420 44V224" class="grid"/>
+      <path d="M240 44V224" class="cursor"/>
+      <path d="M60 40V224H424" class="axis"/>
+      <text x="16" y="28" class="axis-label">时间（μs）</text>
+      <g class="axis-label" text-anchor="end">
+        <text x="52" y="228">0</text><text x="52" y="183">30</text><text x="52" y="138">60</text><text x="52" y="93">90</text><text x="52" y="48">120</text>
+      </g>
+      <g class="axis-label" text-anchor="middle">
+        <text x="60" y="244">0</text><text x="150" y="244">30</text><text x="240" y="244">60</text><text x="330" y="244">90</text><text x="420" y="244">120</text>
+        <text x="240" y="268">运算量 F（MFLOP） · 固定 Q = 6 MB</text>
+      </g>
+      <text x="150" y="63" text-anchor="middle" class="tiny blue-fill">搬运下界较大</text>
+      <text x="315" y="63" text-anchor="middle" class="tiny green-fill">计算下界较大</text>
+      <path d="M60 134H420" class="curve blue"/>
+      <path d="M60 224L420 44" class="curve green"/>
+      <polyline points="60,134 240,134 420,44" class="envelope-guide red"/>
+      <line x1="63" y1="224" x2="63" y2="134" class="cursor" data-role="cursor-x"/>
+      <line x1="60" y1="134" x2="63" y2="134" class="cursor" data-role="cursor-y"/>
+      <line x1="63" y1="134" x2="63" y2="222.5" class="gap-bar" data-role="gap-line"/>
+      <polyline points="60,134 63,134" class="envelope-active red" data-role="active-trace"/>
+      <circle cx="240" cy="134" r="5" class="hollow amber"/>
+      <circle cx="63" cy="134" r="4" class="hollow blue" data-role="dot-mem"/>
+      <circle cx="63" cy="222.5" r="4" class="hollow green" data-role="dot-comp"/>
+      <circle cx="60" cy="134" r="3" class="red-fill" data-role="y-marker"/>
+      <circle cx="63" cy="134" r="5.5" class="red-fill plot-dot" data-role="dot-max"/>
+      <text x="230" y="119" text-anchor="end" class="tiny amber-fill">交点 (60, 60)</text>
+      <text x="414" y="154" text-anchor="end" class="tiny blue-fill">搬运 Q/B = 60 μs</text>
+      <text x="148" y="208" class="tiny green-fill">计算 F/P</text>
+      <rect x="446" y="18" width="216" height="250" rx="10" class="panel"/>
+      <text x="460" y="42" class="label">实时代入</text>
+      <text x="460" y="68" class="small" data-role="f-val">F = 1 MFLOP</text>
+      <text x="648" y="68" text-anchor="end" class="small neutral-fill">Q = 6 MB</text>
+      <text x="460" y="94" class="small" data-role="i-val">I ≈ 0.17 FLOP/B</text>
+      <line x1="460" y1="108" x2="648" y2="108" class="grid"/>
+      <text x="460" y="132" class="small blue-fill">搬运 Q/B = 60 μs</text>
+      <text x="460" y="156" class="small green-fill" data-role="tcomp-label">计算 F/P = 1 μs</text>
+      <text x="460" y="188" class="read-num red-fill" data-role="tmin-num">tₘᵢₙ = 60 μs</text>
+      <rect x="460" y="202" width="188" height="28" rx="6" class="box blue" data-role="regime-box"/>
+      <text x="554" y="221" text-anchor="middle" class="small label blue-fill" data-role="regime-text">搬运下界更紧（带宽受限）</text>
+      <text x="460" y="252" class="tiny neutral-fill" data-role="perf-cap">理想上限 ≈ 16.7 GFLOP/s</text>
+    </svg>
+  </div>
+  <div class="infra032-controls" hidden>
+    <button type="button" class="infra032-btn infra032-play">播放</button>
+    <label class="infra032-slider-wrap"><span>运算量 F（MFLOP）</span><input type="range" data-role="slider" min="1" max="120" step="1" value="1"></label>
+    <button type="button" class="infra032-btn" data-preset="120">选读 120</button>
+    <button type="button" class="infra032-btn infra032-reset">回到算例</button>
+  </div>
+  <figcaption>固定读写量与演示速率；超过 1 MFLOP 就不再是原来的一百万次加法。红线逐点取两项中较大的一个，是理想下界，不是实际运行时间。依据：<a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-gpu-background/index.html" target="_blank" rel="noopener">NVIDIA GPU 性能指南</a>。</figcaption>
+</figure>
+
+
+
+<p class="xm-key-point"><strong>要点</strong> 普通逐元素加法不用矩阵乘加指令，不能拿 <a href="03-1.html#s2">03-1 的 312 TFLOP/s</a> 当加法峰值，再用比率猜有多少硬件闲置。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="effective-bandwidth">3. 测完时间，有效带宽能说明什么？</h2>
+  <p><strong>结论：</strong>用程序要求读写的字节数除以用时，得到有效带宽。它能比较同一工作的不同实现，不等于显存链路每秒实际传输了多少。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>什么时候用：</strong>改布局或融合前后，用同样的输入、输出与计时范围比较。若要查显存带宽是否用满，再量这段时间的实际显存流量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-math"><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><msub><mrow><mi mathvariant="normal">B</mi><mi mathvariant="normal">W</mi></mrow><mrow><mi mathvariant="normal">e</mi><mi mathvariant="normal">f</mi><mi mathvariant="normal">f</mi></mrow></msub><mo>=</mo><mfrac><mi>Q</mi><mi>t</mi></mfrac></mrow><annotation encoding="application/x-tex">\mathrm{BW}_{\mathrm{eff}} = \frac{Q}{t}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:0.8333em;vertical-align:-0.15em;"></span><span class="mord"><span class="mord"><span class="mord mathrm" style="margin-right:0.01389em;">BW</span></span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.3361em;"><span style="top:-2.55em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mtight"><span class="mord mtight"><span class="mord mathrm mtight" style="margin-right:0.07778em;">eff</span></span></span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">=</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:2.0463em;vertical-align:-0.686em;"></span><span class="mord"><span class="mopen nulldelimiter"></span><span class="mfrac"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:1.3603em;"><span style="top:-2.314em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal">t</span></span></span><span style="top:-3.23em;"><span class="pstrut" style="height:3em;"></span><span class="frac-line" style="border-bottom-width:0.04em;"></span></span><span style="top:-3.677em;"><span class="pstrut" style="height:3em;"></span><span class="mord"><span class="mord mathnormal">Q</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.686em;"><span></span></span></span></span></span><span class="mclose nulldelimiter"></span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里 <code>Q</code> 数程序规定的读写，<code>t</code> 是整个算子的用时（秒），结果是字节/秒。沿用 6 MB，假设计时 100 μs：<code>6,000,000 ÷ 0.000100 = 60 × 10⁹ 字节/秒</code>，即 60 GB/s。依据：<a href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#effective-bandwidth-calculations" target="_blank" rel="noopener">CUDA 有效带宽计算</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="infra032-anim" data-infra032-anim="bandwidth" aria-labelledby="infra032-bw-heading">
+  <div class="infra032-head">
+    <p class="infra032-title" id="infra032-bw-heading"><span class="infra032-badge" aria-hidden="true">02</span> 同样 6 MB，用时越长，带宽降多少？</p>
+    <output class="infra032-readout" data-role="readout" aria-live="polite">Q = 6 MB；t = 100 μs → 有效带宽 60.0 GB/s（演示上限的 60.0%）</output>
+    <ul class="infra032-legend" aria-label="图例">
+      <li><span class="infra032-key line green" aria-hidden="true"></span>有效带宽 Q/t</li>
+      <li><span class="infra032-key green" aria-hidden="true"></span>矩形面积：固定 6 MB</li>
+      <li><span class="infra032-key line dashed blue" aria-hidden="true"></span>演示上限</li>
+      <li><span class="infra032-key line dashed amber" aria-hidden="true"></span>与上限的差</li>
+    </ul>
+  </div>
+  <p class="infra032-guide">拖动假设用时 t，观察绿点沿曲线下降：矩形变宽、变矮，但代表的读写量始终是 6 MB。</p>
+  <div class="infra032-stage" role="region" aria-label="有效带宽曲线图，可横向滚动阅读" tabindex="0">
+    <svg viewBox="0 0 680 286" role="img" aria-label="有效带宽反比例曲线图" aria-describedby="infra032-bw-desc" xmlns="http://www.w3.org/2000/svg">
+      <desc id="infra032-bw-desc">横轴为假设用时，纵轴为有效带宽。固定程序需求 6 MB，曲线从 60 微秒、100 GB/s 降到 150 微秒、40 GB/s。默认 100 微秒对应 60 GB/s；矩形的宽乘高表示 6 MB。</desc>
+      <rect x="60" y="44" width="144" height="180" class="zone neutral"/>
+      <path d="M60 89H420 M60 134H420 M60 179H420 M300 44V224 M348 44V224 M420 44V224" class="grid"/>
+      <rect x="60" y="116" width="240" height="108" class="area-box green" data-role="area-rect"/>
+      <path d="M204 44V224" class="cursor"/>
+      <path d="M60 44H420" class="limit blue"/>
+      <path d="M60 40V224H424" class="axis"/>
+      <text x="16" y="28" class="axis-label">有效带宽（GB/s）</text>
+      <text x="418" y="33" text-anchor="end" class="tiny blue-fill">演示上限 B = 100 GB/s</text>
+      <g class="axis-label" text-anchor="end">
+        <text x="52" y="228">0</text><text x="52" y="183">25</text><text x="52" y="138">50</text><text x="52" y="93">75</text><text x="52" y="48">100</text>
+      </g>
+      <g class="axis-label" text-anchor="middle">
+        <text x="60" y="244">0</text><text x="204" y="244">60</text><text x="300" y="244">100</text><text x="348" y="244">120</text><text x="420" y="244">150</text>
+        <text x="240" y="268">假设用时 t（μs） · 固定 Q = 6 MB</text>
+      </g>
+      <path d="M204,44.000 L208.8,49.806 L213.6,55.250 L218.4,60.364 L223.2,65.176 L228,69.714 L232.8,74.000 L237.6,78.054 L242.4,81.895 L247.2,85.538 L252,89.000 L256.8,92.293 L261.6,95.429 L266.4,98.419 L271.2,101.273 L276,104.000 L280.8,106.609 L285.6,109.106 L290.4,111.500 L295.2,113.796 L300,116.000 L304.8,118.118 L309.6,120.154 L314.4,122.113 L319.2,124.000 L324,125.818 L328.8,127.571 L333.6,129.263 L338.4,130.897 L343.2,132.475 L348,134.000 L352.8,135.475 L357.6,136.903 L362.4,138.286 L367.2,139.625 L372,140.923 L376.8,142.182 L381.6,143.403 L386.4,144.588 L391.2,145.739 L396,146.857 L400.8,147.944 L405.6,149.000 L410.4,150.027 L415.2,151.027 L420,152.000" class="curve green" data-role="bw-curve"/>
+      <path d="M204,44.000 L208.8,49.806 L213.6,55.250 L218.4,60.364 L223.2,65.176 L228,69.714 L232.8,74.000 L237.6,78.054 L242.4,81.895 L247.2,85.538 L252,89.000 L256.8,92.293 L261.6,95.429 L266.4,98.419 L271.2,101.273 L276,104.000 L280.8,106.609 L285.6,109.106 L290.4,111.500 L295.2,113.796 L300,116.000" class="envelope-active green" data-role="bw-trace"/>
+      <line x1="300" y1="44" x2="300" y2="116" class="limit amber" data-role="gap-bw"/>
+      <line x1="300" y1="116" x2="300" y2="224" class="cursor" data-role="bw-cursor-x"/>
+      <line x1="60" y1="116" x2="300" y2="116" class="cursor" data-role="bw-cursor-y"/>
+      <circle cx="204" cy="44" r="4" class="hollow green"/>
+      <circle cx="300" cy="116" r="4" class="hollow green"/>
+      <circle cx="348" cy="134" r="4" class="hollow green"/>
+      <circle cx="60" cy="116" r="3" class="green-fill" data-role="bw-y-marker"/>
+      <circle cx="300" cy="116" r="5.5" class="green-fill plot-dot" data-role="dot-bw"/>
+      <text x="360" y="78" text-anchor="middle" class="small label green-fill">有效带宽 = Q / t</text>
+      <text x="180" y="175" text-anchor="middle" class="small label green-fill" data-role="area-label">面积表示 6 MB</text>
+      <rect x="446" y="18" width="216" height="250" rx="10" class="panel"/>
+      <text x="460" y="42" class="label">实时代入</text>
+      <text x="460" y="68" class="small">Q = 6,000,000 B</text>
+      <text x="460" y="92" class="small" data-role="t-sec">t = 0.000100 s</text>
+      <line x1="460" y1="108" x2="648" y2="108" class="grid"/>
+      <text x="460" y="132" class="small" data-role="bw-expr">6 MB ÷ 100 μs</text>
+      <text x="460" y="164" class="read-num green-fill" data-role="bw-num">= 60.0 GB/s</text>
+      <rect x="460" y="178" width="188" height="28" rx="6" class="box green"/>
+      <text x="554" y="197" text-anchor="middle" class="small label green-fill" data-role="ratio-text">演示上限的 60.0%</text>
+      <text x="460" y="230" class="small amber-fill" data-role="overhead-text">比下界多 40 μs</text>
+      <text x="460" y="252" class="tiny neutral-fill">用时 × 有效带宽 = 6 MB</text>
+    </svg>
+  </div>
+  <div class="infra032-controls" hidden>
+    <button type="button" class="infra032-btn infra032-play">播放</button>
+    <label class="infra032-slider-wrap"><span>假设用时 t（μs）</span><input type="range" data-role="slider" min="60" max="150" step="1" value="100"></label>
+    <button type="button" class="infra032-btn" data-preset="120">检查点 120</button>
+    <button type="button" class="infra032-btn infra032-reset">回到算例</button>
+  </div>
+  <figcaption>所有用时都是假设值；曲线从本例的理想搬运下界 60 μs 画起。矩形面积表示程序规定的读写量，不是实际显存流量；图中的带宽占比也不是硬件利用率。依据：<a href="https://docs.nvidia.com/cuda/cuda-c-best-practices-guide/index.html#effective-bandwidth-calculations" target="_blank" rel="noopener">CUDA 有效带宽计算</a>。</figcaption>
+</figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>选读：算得更多时，瓶颈会变吗？融合能省什么？</summary>
+  <p>只把 <code>F</code> 换成 1.2 亿 FLOP，保持读写量和峰值不变。搬运下界仍是 60 μs；计算下界是 <code>120,000,000 ÷ 10¹² = 0.000120 秒</code>，即 120 μs（可在上节动画中点「选读 120」对照）。计算的约束变紧，<a href="04-Roofline与MFU.html">Roofline 一章</a>会画出这个分界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>融合把连续操作交给同一个 GPU 内核，有机会让中间值留在片上，少往返显存，也可能少启动内核。要不要落存储、寄存器占用、并行度及数值结果都要核对，不能保证少搬几倍就快几倍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>选读：缓存命中 80%，片外流量就剩 20% 吗？</summary>
+  <p><strong>演示：</strong>100 次各读 32 字节，程序共需要 <code>100 × 32 = 3,200 字节</code>。80 次被缓存满足；另 20 次各触发独立的 128 字节读，不合并、无预取或写回。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>片外实际读了 <code>20 × 128 = 2,560 字节</code>，而不是 <code>20% × 3,200 = 640 字节</code>。32 和 128 字节只是设定；真实值还受对齐、缓存状态和事务大小影响，不把缓存有效带宽加到显存标称带宽上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="decode-bandwidth">4. 为什么单个 token 解码常先查带宽？</h2>
+  <p><strong>结论：</strong>当一轮解码只处理一个 token、权重又从显存读一遍时，每个权重只用于一次乘加，搬运成本可能主导。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>什么时候用：</strong>模型能装进显存，但逐步生成慢。先核对权重与前文缓存的实际流量，再决定是否试合批或量化。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>解码（decode）是已有输入之后生成后续 token 的阶段。只看一个有 10 亿个 BF16 权重的教学线性层，忽略其他读写。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li class="xm-list-lead"><strong>① 算乘加 → </strong>每个权重做一次乘和一次加，<code>F ≈ 2 × 10⁹ FLOP</code>。
+      </li><li class="xm-list-lead"><strong>② 数权重字节 → </strong>每个 BF16 权重 2 字节；若整层读一遍，<code>Q ≈ 2 × 10⁹ 字节</code>，即 2 GB。
+      </li><li class="xm-list-lead"><strong>③ 做除法 → </strong><code>2 × 10⁹ ÷ (2 × 10⁹) ≈ 1 FLOP/字节</code>。这是只计权重的估计，不是整模型测量。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>合批把多条请求放在同一轮，可让多个 token 复用权重；量化可减小权重字节数，但要看实现和质量。保存前文中间结果的 KV 缓存也要读，预填充一整段输入则需另算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>依据与去向：</strong><a href="https://docs.nvidia.com/deeplearning/performance/dl-performance-gpu-background/index.html" target="_blank" rel="noopener">NVIDIA GPU 性能指南</a>、<a href="15-推理和训练是两回事.html">推理的两个阶段</a>、<a href="18-量化.html">量化</a>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">回顾与衔接</h2>
+  <p>遇到慢算子，先数运算和流量，给两边各算一个下界；对照真实用时与流量后，再决定该减搬运还是改计算路径。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong><a href="03-3.html">03-3 · 训练与推理显存</a>换回容量问题，看同一时刻有哪些数据必须放得下。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 把加法改为 200 万个元素，仍用原精度与峰值。读写量、运算量、算术强度和时间下界各是多少？融合可能改哪笔账？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 回到 6 MB 的原算例，若假设计时改为 120 μs，有效带宽是多少？它能直接代表显存链路的用量吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 单个 token 的线性层换成 5 亿个 BF16 权重，仍从显存读一遍。只数权重时，少了一半权重，算术强度也减半吗？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 间隔复习：显存芯片密度翻倍，位宽和每引脚数据率不变，容量和标称带宽各怎么变？回看<a href="03-1.html#s1">容量与带宽</a>。再用一两句话总结：怎样找出一个慢算子该先查哪一边？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 读写 <code>6 × 2,000,000 = 12,000,000 字节</code>，做 2,000,000 次加法，比值仍是 <code>1/6</code>。搬运 <code>12,000,000 ÷ (100 × 10⁹) = 120 μs</code>，计算 <code>2,000,000 ÷ 10¹² = 2 μs</code>，取 120 μs。融合可能减少中间值读写，也可能少启动内核。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. <code>6,000,000 ÷ 0.000120 = 50 × 10⁹ 字节/秒</code>，即 50 GB/s。分子是程序需求，判断显存链路忙不忙要另看实际传输字节数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 不减半。<code>5 亿 × 2 = 10 亿</code> FLOP，权重也正好是 10 亿字节，比值仍约为 1 FLOP/字节。若实际流量由权重主导，仍优先查带宽。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 容量翻倍，标称带宽不变。总结要点：用同层级的字节数与带宽算搬运，用匹配执行路径的峰值算计算，比较两个下界，再用实测验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-1</span>
+          <span class="chapter-card-title">内存层次与算术强度：容量和带宽是两笔账</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-3</span>
+          <span class="chapter-card-title">训练显存花在哪？推理为什么也可能不够；动手估算</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+<script src="../assets/widgets/AI基础设施/03-2-formulas.js"></script>
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

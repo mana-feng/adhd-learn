@@ -1,0 +1,1447 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-3 · 读出是拷贝，不等于不能写回；K-means 初始中心事故 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="04-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-3 · 读出是拷贝，不等于不能写回；K-means 初始中心事故</span>
+  <span class="prevnext"><a href="04-2.html" aria-label="上一页">←</a>
+  <a href="04-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 04-3</p>
+  <h1 id="page-title">04-3 · 读出是拷贝，不等于不能写回；K-means 初始中心事故</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>「读出的是拷贝」不等于「不能写回原数组」，判据是那个下标在不在等号左边：c = b[[0, 2]] 是读取，抄一份给你；b[[0, 2]] += 1 是赋值，直接写回，b 变成 [1 1 3 3 4 5]；a[[0, 1]][0] = 99 既不报错也不生效，只写进了临时拷贝。真代码里的事故：K-means 用切片 X[:3] 当初始中心，X 被悄悄改掉 3 行，180 个样本里 178 个标签照样一样，看起来只像收敛得不太好。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>用「下标在不在等号左边」判断一次操作会不会改原数组；说出链式下标为什么可能只改到临时拷贝，写出正确的合并写法；说出 K-means 初始中心该怎样取，为什么这种事故很难发现。</p>
+  <p class="prereq"><strong>先修：</strong>04-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 最容易记反的一条：b[[0,2]] += 1 会改原数组</a><a href="#s2">2. 事故：拿切片当 K-means 的初始中心</a><a href="#s3">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>写 a[[0, 1]][0] = 99 想改原数组。前一步已经造出临时拷贝，正确写法是合并成一次下标 a[[0, 1], 0] = 99（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 最容易记反的一条：b[[0,2]] += 1 会改原数组</h2>
+  <p>高级索引读取返回副本；但直接对原数组的下标赋值，会把结果写回原数组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 270" role="img" aria-label="读进临时数组，还是写回原数组？" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 262 Q330 266 7 262 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q130.05 -4 255 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">读进临时数组，还是写回原数组？</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">b = arange(6)，索引选第 0 和第 2 格</text>
+<path d="M33 92 Q52 89 71 92 Q76 91 75 97 L75 115 Q76 121 70 120 Q52 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="52" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">0</text>
+<path d="M85 92 Q104 89 123 92 Q128 91 127 97 L127 115 Q128 121 122 120 Q104 123 86 120 Q80 121 81 115 L81 97 Q80 91 85 92 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="104" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">1</text>
+<path d="M137 92 Q156 89 175 92 Q180 91 179 97 L179 115 Q180 121 174 120 Q156 123 138 120 Q132 121 133 115 L133 97 Q132 91 137 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="156" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">2</text>
+<path d="M189 92 Q208 89 227 92 Q232 91 231 97 L231 115 Q232 121 226 120 Q208 123 190 120 Q184 121 185 115 L185 97 Q184 91 189 92 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="208" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">3</text>
+<path d="M241 92 Q260 89 279 92 Q284 91 283 97 L283 115 Q284 121 278 120 Q260 123 242 120 Q236 121 237 115 L237 97 Q236 91 241 92 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="260" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">4</text>
+<path d="M293 92 Q312 89 331 92 Q336 91 335 97 L335 115 Q336 121 330 120 Q312 123 294 120 Q288 121 289 115 L289 97 Q288 91 293 92 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="312" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">5</text>
+<path d="M32 139 Q159.5 136 287 139 Q292 138 291 144 L291 234 Q292 240 286 239 Q159.5 242 33 239 Q27 240 28 234 L28 144 Q27 138 32 139 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">先取出，再改副本</text>
+<text x="38" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">c = b[[0,2]]</text>
+<text x="38" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">c += 1 只改 c</text>
+<text x="38" y="221" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">b 仍是 [0,1,2,3,4,5]</text>
+<path d="M313 139 Q440.5 136 568 139 Q573 138 572 144 L572 234 Q573 240 567 239 Q440.5 242 314 239 Q308 240 309 234 L309 144 Q308 138 313 139 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">通过索引赋值</text>
+<text x="319" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">b[[0,2]] += 1</text>
+<text x="319" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">取出、更新，再写回</text>
+<text x="319" y="221" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">b 变成 [1,1,3,3,4,5]</text>
+</g>
+</svg>
+<figcaption>跟踪两个初始相同的数组；只有右侧直接对原数组下标赋值才有回写箭头。依据：<a href="https://numpy.org/doc/stable/user/basics.indexing.html" target="_blank" rel="noopener">NumPy 索引</a>。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span class="c1"># ① 先取出来，再改那个取出来的东西 —— 花式索引给的是拷贝，原数组不动</span>
+<span>b = np.arange(</span><span class="mi">6</span><span>)</span>
+<span>c = b[[</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>]]</span>
+<span>c += </span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"① c = b[[0,2]]; c += 1     ->  b ="</span><span>, b, </span><span class="s2">" c ="</span><span>, c)</span>
+
+<span class="c1"># ② 直接对下标做增量赋值 —— 走的是 __setitem__，写回去了</span>
+<span>b = np.arange(</span><span class="mi">6</span><span>)</span>
+<span>b[[</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>]] += </span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"② b[[0,2]] += 1            ->  b ="</span><span>, b)</span>
+
+<span class="c1"># ③ 显式赋值，当然也写回去</span>
+<span>b = np.arange(</span><span class="mi">6</span><span>)</span>
+<span>b[[</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>]] = </span><span class="mi">99</span>
+<span class="nb">print</span><span>(</span><span class="s2">"③ b[[0,2]] = 99            ->  b ="</span><span>, b)</span>
+
+<span class="c1"># ④ 布尔索引一模一样</span>
+<span>b = np.arange(</span><span class="mi">6</span><span>)</span>
+<span>d = b[b % </span><span class="mi">2</span><span> == </span><span class="mi">0</span><span>]</span>
+<span>d += </span><span class="mi">100</span>
+<span class="nb">print</span><span>(</span><span class="s2">"\n④ d = b[b%2==0]; d += 100  ->  b ="</span><span>, b, </span><span class="s2">" d ="</span><span>, d)</span>
+
+<span>b = np.arange(</span><span class="mi">6</span><span>)</span>
+<span>b[b % </span><span class="mi">2</span><span> == </span><span class="mi">0</span><span>] += </span><span class="mi">100</span>
+<span class="nb">print</span><span>(</span><span class="s2">"⑤ b[b%2==0] += 100         ->  b ="</span><span>, b)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">① c = b[[0,2]]; c += 1     -&gt;  b = [0 1 2 3 4 5]  c = [1 3]
+② b[[0,2]] += 1            -&gt;  b = [1 1 3 3 4 5]
+③ b[[0,2]] = 99            -&gt;  b = [99  1 99  3  4  5]
+
+④ d = b[b%2==0]; d += 100  -&gt;  b = [0 1 2 3 4 5]  d = [100 102 104]
+⑤ b[b%2==0] += 100         -&gt;  b = [100   1 102   3 104   5]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>实验结果：逐项核对，不是执行步骤</caption>
+  <thead><tr><th scope="col">观察项</th><th scope="col">原样结果与说明</th></tr></thead>
+  <tbody><tr><th scope="row">先读拷贝再改</th><td>① c = b[[0,2]]; c += 1 -&gt; b = [0 1 2 3 4 5] c = [1 3]</td></tr><tr><th scope="row">直接增量写回</th><td>② b[[0,2]] += 1 -&gt; b = [1 1 3 3 4 5]</td></tr><tr><th scope="row">直接赋值</th><td>③ b[[0,2]] = 99 -&gt; b = [99 1 99 3 4 5]</td></tr><tr><th scope="row">先读布尔结果再改</th><td>④ d = b[b%2==0]; d += 100 -&gt; b = [0 1 2 3 4 5] d = [100 102 104]</td></tr><tr><th scope="row">直接布尔下标写回</th><td>⑤ b[b%2==0] += 100 -&gt; b = [100 1 102 3 104 5]</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>判据是「那个下标在不在等号左边」，和视图还是拷贝是两件独立的事：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你写的</th><th scope="col">Python 实际调用的</th><th scope="col">会不会改 b</th></tr></thead>
+  <tbody><tr><th scope="row">c = b[[0,2]]，之后改 c</th><td>b.__getitem__([0,2]) —— 抄一份给你</td><td>❌ 不会</td></tr><tr><th scope="row">b[[0,2]] += 1</th><td>b.__setitem__(...) —— 按下标直接往 b 里写</td><td>会</td></tr><tr><th scope="row">b[[0,2]] = 99</th><td>同上</td><td>会</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>还有第三种，最阴：下标不在等号左边、但看起来像在：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span class="c1"># ① 链式下标 + 基础切片：中间那步是视图，写得进去</span>
+<span>a = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>a[</span><span class="mi">0</span><span>][</span><span class="mi">1</span><span>] = </span><span class="mi">99</span>
+<span class="nb">print</span><span>(</span><span class="s2">"① a[0][1] = 99        -> a[0] ="</span><span>, a[</span><span class="mi">0</span><span>], </span><span class="s2">" ✅ 写进去了"</span><span>)</span>
+
+<span class="c1"># ② 链式下标 + 花式索引：中间那步是【拷贝】，写完就被丢掉</span>
+<span>a = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>a[[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>]][</span><span class="mi">0</span><span>] = </span><span class="mi">99</span>
+<span class="nb">print</span><span>(</span><span class="s2">"② a[[0,1]][0] = 99    -> a[0] ="</span><span>, a[</span><span class="mi">0</span><span>], </span><span class="s2">" ❌ 一声不吭，什么也没发生"</span><span>)</span>
+
+<span class="c1"># ③ 布尔索引同理</span>
+<span>a = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>a[a > </span><span class="mi">5</span><span>][</span><span class="mi">0</span><span>] = </span><span class="mi">99</span>
+<span class="nb">print</span><span>(</span><span class="s2">"③ a[a>5][0] = 99      -> a.ravel()[6] ="</span><span>, a.ravel()[</span><span class="mi">6</span><span>], </span><span class="s2">" ❌ 同样没发生"</span><span>)</span>
+
+<span class="c1"># ④ 正确写法：一次写完，别分两步</span>
+<span>a = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>a[[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>], </span><span class="mi">0</span><span>] = </span><span class="mi">99</span>
+<span class="nb">print</span><span>(</span><span class="s2">"④ a[[0,1], 0] = 99    -> a[:, 0] ="</span><span>, a[:, </span><span class="mi">0</span><span>], </span><span class="s2">" ✅"</span><span>)</span>
+
+<span>a = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>a[a > </span><span class="mi">5</span><span>] = </span><span class="mi">99</span>
+<span class="nb">print</span><span>(</span><span class="s2">"⑤ a[a>5] = 99         -> a.ravel()[6] ="</span><span>, a.ravel()[</span><span class="mi">6</span><span>], </span><span class="s2">" ✅"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">① a[0][1] = 99        -&gt; a[0] = [ 0 99  2  3]  ✅ 写进去了
+② a[[0,1]][0] = 99    -&gt; a[0] = [0 1 2 3]  ❌ 一声不吭，什么也没发生
+③ a[a&gt;5][0] = 99      -&gt; a.ravel()[6] = 6  ❌ 同样没发生
+④ a[[0,1], 0] = 99    -&gt; a[:, 0] = [99 99  8]  ✅
+⑤ a[a&gt;5] = 99         -&gt; a.ravel()[6] = 99  ✅</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>实验结果：逐项核对，不是执行步骤</caption>
+  <thead><tr><th scope="col">观察项</th><th scope="col">原样结果与说明</th></tr></thead>
+  <tbody><tr><th scope="row">链式基础切片</th><td>① a[0][1] = 99 -&gt; a[0] = [ 0 99 2 3] ✅ 写进去了</td></tr><tr><th scope="row">链式花式索引</th><td>② a[[0,1]][0] = 99 -&gt; a[0] = [0 1 2 3] ❌ 一声不吭，什么也没发生</td></tr><tr><th scope="row">链式布尔索引</th><td>③ a[a&gt;5][0] = 99 -&gt; a.ravel()[6] = 6 ❌ 同样没发生</td></tr><tr><th scope="row">合并整数下标</th><td>④ a[[0,1], 0] = 99 -&gt; a[:, 0] = [99 99 8] ✅</td></tr><tr><th scope="row">合并布尔下标</th><td>⑤ a[a&gt;5] = 99 -&gt; a.ravel()[6] = 99 ✅</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>a[[0,1]][0] = 99 是本章最坏的一种失败：它既不报错、也不生效。a[[0,1]] 先当作 __getitem__ 跑完，造出一份临时拷贝，[0] = 99 写进那份拷贝，然后临时拷贝当场被回收。你写的那一行，效果等于什么都没写。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>一句话记法：</strong>只有紧挨着等号左边的那个下标才是写；它左边的每一步都是读。a[0][1] = 99 先读到首行视图 [0,1,2,3]，再把视图的第 1 格写成 99，落点是 a[0,1]。如果第一步改用 a[[0]]，同样选中首行，却先复制出一张独立的小表。此时给 a[[0]][0,1] 赋值，写入落在小表里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>同一个机制还有一个后果：b[[0,0,0]] += 1 只加一次，不是三次。那一条以及 np.add.at 的用法在 06-3 第 1 节。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s1">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s2">2. 事故：拿切片当 K-means 的初始中心</h2>
+  <p>K-means 看原数据变化；梯度检查先看两个扰动是否独立。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>判据讲完了，看它在真代码里长什么样。下面这段 K-means 除了初始中心的取法之外，两版一个字符都不差：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>先看这个关系：</strong>X[:3] 与原数组共享内存，X[[0, 1, 2]] 得到独立拷贝。展开实验后，重点找初始化与 C[j] = … 的就地更新；结果与事故解释保留在代码下方。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group">查看 K-means 完整实验 · 数据生成、两种初始化与结果比较</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>np.set_printoptions(precision=</span><span class="mi">3</span><span>, suppress=</span><span class="k">True</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> kmeans</span><span>(X, C, iters=</span><span class="mi">10</span><span>):</span>
+<span class="s2">    """标准 K-means。C 是调用者传进来的初始中心，函数会就地更新它"""</span>
+<span class="k">    for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(iters):</span>
+<span>        d = ((X[:, </span><span class="k">None</span><span>, :] - C[</span><span class="k">None</span><span>, :, :]) ** </span><span class="mi">2</span><span>).sum(-</span><span class="mi">1</span><span>)   </span><span class="c1"># (n, k)，第 03 章那个模式</span>
+<span>        lab = d.argmin(</span><span class="mi">1</span><span>)</span>
+<span class="k">        for</span><span> j </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="nb">len</span><span>(C)):</span>
+<span class="k">            if</span><span> (lab == j).any():</span>
+<span>                C[j] = X[lab == j].mean(</span><span class="mi">0</span><span>)                   </span><span class="c1"># ⭐ 就地写进 C</span>
+<span class="k">    return</span><span> C, lab</span>
+
+
+<span>rng = np.random.default_rng(</span><span class="mi">0</span><span>)</span>
+<span>X0 = np.vstack([rng.normal([</span><span class="mi">0</span><span>, </span><span class="mi">0</span><span>], </span><span class="mi">.5</span><span>, (</span><span class="mi">60</span><span>, </span><span class="mi">2</span><span>)),</span>
+<span>                rng.normal([</span><span class="mi">5</span><span>, </span><span class="mi">0</span><span>], </span><span class="mi">.5</span><span>, (</span><span class="mi">60</span><span>, </span><span class="mi">2</span><span>)),</span>
+<span>                rng.normal([</span><span class="mi">0</span><span>, </span><span class="mi">5</span><span>], </span><span class="mi">.5</span><span>, (</span><span class="mi">60</span><span>, </span><span class="mi">2</span><span>))])          </span><span class="c1"># 三坨，各 60 个点</span>
+
+<span class="c1"># ❌ 用基础切片挑初始中心 —— C 是 X 的视图</span>
+<span>X = X0.copy()</span>
+<span>init = X[:</span><span class="mi">3</span><span>]</span>
+<span class="nb">print</span><span>(</span><span class="s2">"X[:3]     和 X 共享内存吗:"</span><span>, np.shares_memory(X, init))</span>
+<span>C_bad, lab_bad = kmeans(X, init)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"跑完之后 X 被改掉了"</span><span>, (X != X0).any(axis=</span><span class="mi">1</span><span>).sum(), </span><span class="s2">"行 / 共"</span><span>, </span><span class="nb">len</span><span>(X), </span><span class="s2">"行"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  第 1 行  原本"</span><span>, X0[</span><span class="mi">1</span><span>], </span><span class="s2">" 现在"</span><span>, X[</span><span class="mi">1</span><span>], </span><span class="s2">" &#x3C;- 从第一簇被搬到第二簇的位置上了"</span><span>)</span>
+
+<span class="c1"># ✅ 用花式索引挑 —— 天然就是拷贝</span>
+<span>X = X0.copy()</span>
+<span>init = X[[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>]]</span>
+<span class="nb">print</span><span>(</span><span class="s2">"\nX[[0,1,2]] 和 X 共享内存吗:"</span><span>, np.shares_memory(X, init))</span>
+<span>C_ok, lab_ok = kmeans(X, init)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"跑完之后 X 被改掉了"</span><span>, (X != X0).any(axis=</span><span class="mi">1</span><span>).sum(), </span><span class="s2">"行"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> inertia</span><span>(X, C, lab):</span>
+<span class="k">    return</span><span> ((X - C[lab]) ** </span><span class="mi">2</span><span>).sum()</span>
+
+
+<span class="nb">print</span><span>(</span><span class="s2">"\n拿【原始数据】评两版的簇内平方和:"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  错版 inertia = %.3f"</span><span> % inertia(X0, C_bad, lab_bad))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  对版 inertia = %.3f"</span><span> % inertia(X0, C_ok, lab_ok))</span>
+<span class="nb">print</span><span>(</span><span class="s2">"  两版标签一致的样本 ="</span><span>, (lab_bad == lab_ok).sum(), </span><span class="s2">"/"</span><span>, </span><span class="nb">len</span><span>(X0))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑输出：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>实验结果：逐项核对，不是执行步骤</caption>
+  <thead><tr><th scope="col">观察项</th><th scope="col">原样结果与说明</th></tr></thead>
+  <tbody><tr><th scope="row">错误初始化的共享</th><td>X[:3] 和 X 共享内存吗: True</td></tr><tr><th scope="row">原数据被改的行数</th><td>跑完之后 X 被改掉了 3 行 / 共 180 行</td></tr><tr><th scope="row">第 1 行前后对比</th><td>第 1 行 原本 [0.32 0.052] 现在 [4.86 0.014] &lt;- 从第一簇被搬到第二簇的位置上了</td></tr><tr><th scope="row">正确初始化的共享</th><td>X[[0,1,2]] 和 X 共享内存吗: False</td></tr><tr><th scope="row">正确版改动行数</th><td>跑完之后 X 被改掉了 0 行</td></tr><tr><th scope="row">评估使用哪份数据</th><td>拿原始数据评两版的簇内平方和:</td></tr><tr><th scope="row">错误版误差</th><td>错版 inertia = 133.080</td></tr><tr><th scope="row">正确版误差</th><td>对版 inertia = 89.828</td></tr><tr><th scope="row">相同标签的数量</th><td>两版标签一致的样本 = 178 / 180</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>事故报告：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col"></th></tr></thead>
+  <tbody><tr><th scope="row">发生了什么</th><td>：X[:3] 是视图，C[j] = ... 写进 C 就是写进 X 的前三行。跑完 10 轮，3 行原始数据被覆盖成了聚类中心 —— 第 1 行从 [0.32, 0.052]（第一簇）被搬到 [4.86, 0.014]（第二簇的位置）</td></tr><tr><th scope="row">为什么没被发现</th><td>：180 个样本里有 178 个标签和正确版一样；inertia 从 89.828 涨到 133.080，读起来只像「这次初始化不太走运、收敛得一般」。没有报错、没有 nan、没有形状异常</td></tr><tr><th scope="row">代价</th><td>：被改的是 X 本身。如果 X 是从上游传进来的特征矩阵，后面每一个用到它的模型都在用被污染过的数据，而污染只有 3 行、藏在 180 行里</td></tr><tr><th scope="row">该补什么</th><td>：函数入口一行 C = np.array(C, dtype=float)（np.array 默认拷贝，见 04-5 第 1 节），或者调用处写 X[:3].copy()</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>站内 ML 基础 · 附录 C 第 396 行的 K-means 写的是 C = X[rng.choice(len(X), k, replace=False)].copy() —— 花式索引本来就给拷贝，那个 .copy() 其实是多余的。但多余的 .copy() 只花钱，漏掉的 .copy() 出上面这种事。在这个位置上，多写一个是划算的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s2">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>花式索引读出的结果是拷贝；直接向原数组下标赋值仍会写回。链式索引可能只改到临时拷贝。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>06 · 索引的四种形态｜为什么：</strong>本章说「哪些操作会串」，那一章说索引这一族里哪种语法会串、以及 b[[0,0,0]] += 1 为什么只加一次</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 · 附录 C 手撕代码速查｜为什么：第 396 行 K-means 的初始中心用花式索引 + .copy()，第 71–72 行梯度校验也是 z.copy()。第 2 节演示了把那一行换成基础切片会发生什么</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>PyTorch 03 · 三种就地操作报错｜为什么：同一件事在 autograd 底下的后果：x[0] = 1.0 底层是「先取视图、再往视图里写」，所以报的是视图那句错</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>04-4 讲 a += b 和 a = a + b，以及数值梯度检查的事故。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s3">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 「花式索引给的是拷贝」，那为什么 b[[0,2]] += 1 还是把 b 改了？判据是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. a[[0,1]][0] = 99 会发生什么？为什么它比报错还糟？正确写法是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. K-means 那场事故里，X 被改掉了几行？两版的 inertia 分别是多少？180 个样本里有多少个标签是一样的 —— 这个数字为什么才是重点？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+  <h4 class="xm-group">1. 因为判据是「那个下标在不在等号左边」，和视图/拷贝是两件独立的事。</h4>
+  <p>c = b[[0,2]] 走 __getitem__，抄一份给你；b[[0,2]] += 1 走 __setitem__，按下标直接往 b 里写：先读取、计算，再写回；读取过程中仍可能产生临时数组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑 b[[0,2]] += 1 之后 b = [1 1 3 3 4 5]。一句话：只有紧挨着等号左边的那个下标才是写，它左边的每一步都是读。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title"><strong>2. 既不报错、也不生效：a[[0,1]] 先当 __getitem__ 跑完造出一份临时拷贝，[0] = 99 写进那份拷贝，然后拷贝被回收 —— 实跑 a[0] 还是 [0 1 2 3]。比报错糟，是因为它连一行错误信息都不给你。</strong></p>
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>正确写法是合并成一次下标：</strong>a[[0,1], 0] = 99（实跑 a[:, 0] = [99 99 8]）。
+      </li><li class="xm-list-lead"><strong>注意：</strong>a[0][1] = 99 反而生效，因为 a[0] 恰好是视图 —— 语法一样，结果取决于读那一步给的是什么。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h4 class="xm-group">3. X 被改掉 3 行（180 行里的前 3 行，被覆盖成了聚类中心；第 1 行从 [0.32, 0.052] 被搬到 [4.86, 0.014]，跨了一个簇）。错版 inertia 133.080，对版 89.828。</h4>
+  <p><strong>注意：</strong>重点是「178/180 个标签一样」：结果看起来只像「这次收敛得不太好」，没有报错、没有 nan、没有形状异常，所以没人会去怀疑那一行 X[:3] —— 而被污染的是数据本身，后面每个用到 X 的模型都在用它。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="_8">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-2</span>
+          <span class="chapter-card-title">判据：np.shares_memory，不是 .base；一张判据表</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-4</span>
+          <span class="chapter-card-title">a += b 和 a = a + b：数值梯度检查的事故</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1315 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-3 · 怎样判断增加步数有没有用；步数、时间表和求解器怎样一起选 · 扩散模型</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="扩散模型" data-progress-key="diff-progress" data-progress-file="04-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-3 · 怎样判断增加步数有没有用；步数、时间表和求解器怎样一起选</span>
+  <span class="prevnext"><a href="04-2.html" aria-label="上一页">←</a>
+  <a href="05-Latent-Diffusion.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">扩散模型 · 04-3</p>
+  <h1 id="page-title">04-3 · 怎样判断增加步数有没有用；步数、时间表和求解器怎样一起选</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>步数值不值得加，要在固定条件下实测质量与成本。一个能在 CPU 上复算的一维双峰实验里，S = 50、100、200 时生成样本对真实样本的 W1 分别是 0.027475、0.014568、0.011184，100→200 仍在改善；真实样本之间的一次距离也会随抽样变化，不能当成误差地板。选择时要一起考虑时间表（均匀、二次、Karras 式）和求解器（DDIM、DPM-Solver、UniPC），并记录实际 NFE。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>复算这个一维小实验，读懂 W1 结果表；说出为什么真实样本之间的距离不是硬下限；按时间表和求解器设计一次步数对比实验。</p>
+  <p class="prereq"><strong>先修：</strong>04-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 怎样判断增加步数有没有用</a><a href="#s2">2. 步数、时间表和求解器怎样一起选择</a><a href="#s3">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>背一个「50 步够用」的数字。这张表只是一个玩具模型在这些设置下的观测，图像模型要在自己的任务上测（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 怎样判断增加步数有没有用</h2>
+  <p>固定条件比较质量与成本，不预先规定 50 步够用。下面采用很小的一维分布，能在 CPU 上复算，不需要训练网络。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title" id="ddim-experiment-setup"><strong>先明确这次实验在测什么</strong></p>
+  <ul class="xm-structured-list"><li class="xm-list-lead"><strong>目标分布有两个峰：</strong>一半样本来自均值 −2、标准差 0.5 的高斯，另一半来自均值 2、标准差 0.5 的高斯。
+      </li><li>每组 20,000 个样本，1000 个线性 β 从 0.0001 到 0.02。
+      </li><li>数学时间 0 是干净端点，abar[0]=1。每种 S 用 rint(linspace(1000, 0, S+1)) 选点，包含两端并执行 S 次更新；本页所列 S 都无重复点。
+      </li><li>η=0；比较不同 S 时，复用同一初始噪声和同一真实参照样本 A。
+      </li><li>使用可解析计算的条件均值 <span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML"><semantics><mrow><mi mathvariant="double-struck">E</mi><mo stretchy="false">[</mo><mi>ϵ</mi><mo>∣</mo><msub><mi>x</mi><mi>t</mi></msub><mo stretchy="false">]</mo></mrow><annotation encoding="application/x-tex">\mathbb E[\epsilon\mid x_t]</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord mathbb">E</span><span class="mopen">[</span><span class="mord mathnormal">ϵ</span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">∣</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord"><span class="mord mathnormal">x</span><span class="msupsub"><span class="vlist-t vlist-t2"><span class="vlist-r"><span class="vlist" style="height:0.2806em;"><span style="top:-2.55em;margin-left:0em;margin-right:0.05em;"><span class="pstrut" style="height:2.7em;"></span><span class="sizing reset-size6 size3 mtight"><span class="mord mathnormal mtight">t</span></span></span></span><span class="vlist-s">​</span></span><span class="vlist-r"><span class="vlist" style="height:0.15em;"><span></span></span></span></span></span></span><span class="mclose">]</span></span></span></span>。它只看 xₜ 和 t，不知道当前样本隐藏的真实 x₀ 或 ε。
+      </li><li>误差用一维 W1 距离。对于本页相等样本数的两组经验分布，将各自样本排序、逐位相减取绝对值，最后取平均即可；这是这个特殊情形的计算方法。Wasserstein 距离的定义可进一步对照。
+      </li><li>它排除了神经网络训练误差，但仍有有限样本评估和有限终端噪声近似的影响，不是纯数值积分误差。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="ddim-experiment-results">一个固定种子的结果</h3>
+  <p>种子为 20260911，float64、CPU；本次在 Python 3.12.14、NumPy 2.3.5 上独立执行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">更新次数 S</th><th scope="col">生成样本对真实 A 的 W1</th></tr></thead>
+  <tbody><tr><th scope="row">2</th><td>1.176438</td></tr><tr><th scope="row">5</th><td>0.276636</td></tr><tr><th scope="row">10</th><td>0.134077</td></tr><tr><th scope="row">20</th><td>0.068328</td></tr><tr><th scope="row">50</th><td>0.027475</td></tr><tr><th scope="row">100</th><td>0.014568</td></tr><tr><th scope="row">200</th><td>0.011184</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>看最后两行：</strong>100→200 在这次实验中仍有改善。该表只支持这个玩具模型在这些设置下的观测，不能给图像模型划出“可用”“灾难”或通用饱和点。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>还固定运行了另外两个种子 20260912、20260913。三个种子的平均 W1，在 S=50、100、200 时分别为 0.029870、0.018169、0.014903；这三次观测也没有建立某个普遍收敛阈值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="ddim-not-a-floor">真实样本之间的距离，不是硬下限</h3>
+  <p>同一次实验还独立抽了真实样本 B、C。得到 W1(A,B)=0.056764，而 W1(A,C)=0.027507。C 也是独立真实样本，却比 B 更接近 A。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>因此不能把某一对真实样本的距离叫作“谁也低不过的地板”，也不能从生成误差中减去它，就把剩下的数命名为纯模型误差或纯离散误差。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>不同种子会改变这些距离；例如种子 20260912 的 A/B 距离为 0.014690，A/C 为 0.041334，大小顺序反了。应报告抽样条件和多次结果，而不是挑一组有利数字。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h4 class="xm-group">运行完整小实验：只需 NumPy，复制到一个空文件即可</h4>
+  <p class="xm-labeled-paragraph"><strong>先看 sample：</strong>每轮估计 x₀，再按目标累计系数组合；epsilon_mean 提供本例的解析预测器。最后的三个真实样本来自独立随机流，没有重复用 A 与自己比较。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># New reproducible experiment; not a reproduction of the old table.</span>
+<span class="c1"># CPU + NumPy only. W1 includes finite-sample and terminal-prior effects.</span>
+<span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>T, N, SEED = </span><span class="mi">1000</span><span>, </span><span class="mi">20000</span><span>, </span><span class="mi">20260911</span>
+<span>STEPS = (</span><span class="mi">2</span><span>, </span><span class="mi">5</span><span>, </span><span class="mi">10</span><span>, </span><span class="mi">20</span><span>, </span><span class="mi">50</span><span>, </span><span class="mi">100</span><span>, </span><span class="mi">200</span><span>)</span>
+<span>betas = np.linspace(</span><span class="mi">1e-4</span><span>, </span><span class="mi">0.02</span><span>, T, dtype=np.float64)</span>
+<span>abar = np.r_[</span><span class="mi">1.0</span><span>, np.cumprod(</span><span class="mi">1.0</span><span> - betas)]  </span><span class="c1"># clean t=0: abar[0]=1</span>
+
+<span class="k">def</span><span class="nf"> draw_true</span><span>(rng):</span>
+<span>    means = np.where(rng.integers(</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>, size=N), </span><span class="mi">2.0</span><span>, -</span><span class="mi">2.0</span><span>)</span>
+<span class="k">    return</span><span> means + </span><span class="mi">0.5</span><span> * rng.standard_normal(N)</span>
+
+<span class="k">def</span><span class="nf"> epsilon_mean</span><span>(x, t):</span>
+<span class="c1">    # Conditional mean E[epsilon | x_t], not a sample's hidden true noise.</span>
+<span>    a = abar[t]</span>
+<span>    v = a * </span><span class="mi">0.25</span><span> + </span><span class="mi">1.0</span><span> - a</span>
+<span>    mean_component = </span><span class="mi">2.0</span><span> * np.tanh(np.sqrt(a) * </span><span class="mi">2.0</span><span> * x / v)</span>
+<span class="k">    return</span><span> np.sqrt(</span><span class="mi">1.0</span><span> - a) / v * (x - np.sqrt(a) * mean_component)</span>
+
+<span class="k">def</span><span class="nf"> sample</span><span>(initial, steps):</span>
+<span>    x = initial.copy()</span>
+<span>    grid = np.rint(np.linspace(T, </span><span class="mi">0</span><span>, steps + </span><span class="mi">1</span><span>)).astype(</span><span class="nb">int</span><span>)</span>
+<span class="k">    for</span><span> t, previous </span><span class="k">in</span><span class="nb"> zip</span><span>(grid[:-</span><span class="mi">1</span><span>], grid[</span><span class="mi">1</span><span>:]):</span>
+<span>        a, b = abar[t], abar[previous]</span>
+<span>        eps = epsilon_mean(x, t)</span>
+<span>        x0_hat = (x - np.sqrt(</span><span class="mi">1.0</span><span> - a) * eps) / np.sqrt(a)</span>
+<span>        x = np.sqrt(b) * x0_hat + np.sqrt(</span><span class="mi">1.0</span><span> - b) * eps  </span><span class="c1"># eta=0</span>
+<span class="k">    return</span><span> x</span>
+
+<span class="k">def</span><span class="nf"> w1</span><span>(x, y):</span>
+<span class="k">    return</span><span> np.mean(np.abs(np.sort(x) - np.sort(y)))  </span><span class="c1"># equal sample sizes</span>
+
+<span>streams = np.random.SeedSequence(SEED).spawn(</span><span class="mi">4</span><span>)</span>
+<span>rng_noise, rng_a, rng_b, rng_c = [np.random.default_rng(s) </span><span class="k">for</span><span> s </span><span class="k">in</span><span> streams]</span>
+<span>initial = rng_noise.standard_normal(N)</span>
+<span>true_a, true_b, true_c = [draw_true(r) </span><span class="k">for</span><span> r </span><span class="k">in</span><span> (rng_a, rng_b, rng_c)]</span>
+<span class="nb">print</span><span>(</span><span class="s2">"steps  W1(generated, true_A)"</span><span>)</span>
+<span class="k">for</span><span> steps </span><span class="k">in</span><span> STEPS:</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{steps</span><span class="k">:5d</span><span>}</span><span>  {w1(sample(initial, steps), true_a)</span><span class="k">:.6f</span><span>}</span><span class="s2">"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"W1(A,B)=</span><span>{w1(true_a, true_b)</span><span class="k">:.6f</span><span>}</span><span class="s2">"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"W1(A,C)=</span><span>{w1(true_a, true_c)</span><span class="k">:.6f</span><span>}</span><span class="s2">"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"W1(B,C)=</span><span>{w1(true_b, true_c)</span><span class="k">:.6f</span><span>}</span><span class="s2">"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里的 sample 只用于上面列出的有效 S；把任意步数或别的模型放进来，需要额外检查网格和接口。W1 公式也限本页等样本数的一维比较。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h4 class="xm-group">旧结果记录为何不再作为饱和结论的依据</h4>
+  <p>此前本页列过 S=2、5、10、20、50、100、200，对应 W1 为 1.1473、0.2759、0.1326、0.0682、0.0298、0.0225、0.0228，并把另一组真实样本距离 0.0199 叫作地板。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这些旧数字缺少足以还原的完整参数与脚本，本次没有声称复现它们。即使数字来自某次有效运行，100→200 的单次上升也不能独自证明饱和，更不能证明有网络误差时只会更早饱和。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上面的新实验补齐了分布、网格、随机流和完整代码。保留要研究的问题——步数怎样影响质量——同时撤去不成立的“硬地板”和通用阈值推断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 步数、时间表和求解器怎样一起选择</h2>
+  <p>先定比较条件，再改一个设置。时间表决定在哪里评估，求解器决定怎样利用预测更新；两者都可能影响少步数表现。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="ddim-schedule-options">三种选点思路</h3>
+  <p>均匀选点。在某个时间参数上等间隔取点，简单且便于比较。要说明是哪一个参数，并检查取整、重复点和端点；不能只写一个 range 就认为任意 S 都正确。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>二次选点。点的位置按索引的平方排布，可以使较低 t 的一端更密；是位置呈平方关系，不是相邻步距本身按平方增长。DDIM 原论文对 CIFAR-10 用过这种选择，对其他数据用了线性选择，不能改写为二次在所有少步数任务上都更好。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Karras 式噪声网格。直接在噪声尺度上用幂律控制点位。EDM 官方采样实现提供了具体构造。它是一种可选设计，不是所有框架默认、所有 10–20 步设置都必胜的规则。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="ddim-solvers">求解器：不只是换一张时间表</h3>
+  <p>确定性 DDIM 在适当重参数化后，与常微分方程（ODE）的一阶 Euler 离散有关；这个表述有 η=0 和变量约定，不能把所有带随机量的更新都说成普通 ODE 的 Euler 法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>DPM-Solver、DPM-Solver++ 和 UniPC 等方法使用更高阶或多步的信息来改善有限评估预算下的近似。兼容模型的预测参数化后，通常不必为了更换这些求解器重训权重。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>但某方法“十几步等于另一方法五十步”需要指定模型、引导、任务和质量指标。比较时同时记录实际 NFE；不能仅凭界面上的 step 数判断成本或精度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>可以先测试 20、50、100 等预算，再用多组固定种子与同一任务比较质量、耗时和显存。这是实验起点，不是合格步数清单。若后两档仍有值得付费的改善，就继续测，而不是被“50 步足够”拦住。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p><strong>你现在能分清：</strong>采样器怎样更新、时间表选哪些点、随机性从哪里来。选择步数时，用当前任务的质量与成本结果，而不是背一个固定数字。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>步数是否值得增加要实测；真实样本间的一次距离不是误差地板。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>大模型全景导论 10b · 图像生成｜为什么：回到组件总览，再区分采样器与去噪主干。导论已有本站扩散模块入口，本章就是站内深读部分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 05 · Latent Diffusion</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 新实验的 50、100、200 步结果说明什么？真实对真实的 W1 为什么不能作为硬地板或直接减掉的误差分量？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 单种子结果依次为 0.027475、0.014568、0.011184；100→200 仍改善，但不支持通用图像阈值。真实样本之间的经验距离会随抽样变化，另一组真实样本就可能更近；它既非下界，也不与生成误差构成可直接相减的分解。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-2</span>
+          <span class="chapter-card-title">η 控制新噪声；从 1000 个噪声水平中选点；复现、图生图与插值</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="05-Latent-Diffusion.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">05</span>
+          <span class="chapter-card-title">Latent Diffusion：在压缩过的空间里扩散</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

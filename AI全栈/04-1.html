@@ -1,0 +1,905 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>04-1 · 为什么要在 SDK 外面再包一层？返回结构与假客户端 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="04-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">04-1 · 为什么要在 SDK 外面再包一层？返回结构与假客户端</span>
+  <span class="prevnext"><a href="04-调用层.html" aria-label="上一页">←</a>
+  <a href="04-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 04-1</p>
+  <h1 id="page-title">04-1 · 为什么要在 SDK 外面再包一层？返回结构与假客户端</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>调用层把「调模型」包成你自己的一个函数，换模型、加日志、算成本、做缓存、测试替换这五件事都集中在这里做。地基是两样东西：自己定义的返回结构 LLMResult，让换 SDK 只改一个文件；假客户端 FakeLLM，让测试不花钱、不联网，还能故意返回 429、超时和半截 JSON。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出包一层的五个理由和它们的共同形状；写出自己的返回结构和假客户端；沿一次合同摘要请求，分清模型请求、传输响应和业务结果。</p>
+  <p class="prereq"><strong>先修：</strong>03 后端骨架。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 为什么要在 SDK 外面再包一层</a><a href="#s2">2. 沿一份合同摘要走完一次请求</a><a href="#s3">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把 SDK 的响应对象直接往上传给业务代码。这样换 SDK 就要改遍所有调用点，返回结构要自己定（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="mg-visual mg-gap-visual wb-fig"><div class="mg-diagram-scroll"><svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 452 362" role="img" aria-labelledby="mg-ai-fullstack-04-responsibilities-title mg-ai-fullstack-04-responsibilities-desc" class="wb-svg" data-wb-styled="1" style="--wb-max-w:420px"><title id="mg-ai-fullstack-04-responsibilities-title">模型调用层的职责边界</title><desc id="mg-ai-fullstack-04-responsibilities-desc">业务路由调用自己的模型函数。调用层统一超时、重试、记账和缓存约定，底层可以接供应商 SDK，测试时也可以替换成假客户端。这是职责划分，不表示固定的内部执行顺序。</desc><defs><marker id="mg-ai-fullstack-04-responsibilities-arrow" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path class="mg-svg-arrowhead" d="M0 0L8 4L0 8Z" stroke="var(--wb-orange-ink,#944618)" stroke-width="2" fill="none" /></marker></defs><path aria-hidden="true" d="M2 3 Q211.2 -2 438 3 L437 347 Q242 352 2 347 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<rect x="20" y="10" width="380" height="54" rx="5" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="40" y="44" fill="var(--wb-ink,#344453)">业务路由：调用自己的模型函数</text><path d="M210 65V88" marker-end="url(#mg-ai-fullstack-04-responsibilities-arrow)" /><rect x="20" y="96" width="380" height="134" rx="5" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="40" y="128" fill="var(--wb-ink,#344453)">调用层：统一调用约定</text><text class="mg-svg-note" x="40" y="160" fill="var(--wb-sub,#586878)">等待与失败：超时、重试条件</text><text class="mg-svg-note" x="40" y="191" fill="var(--wb-sub,#586878)">结果与资源：记账、缓存边界</text><path d="M210 231V254" marker-end="url(#mg-ai-fullstack-04-responsibilities-arrow)" /><rect x="20" y="264" width="380" height="54" rx="5" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.5" /><text x="40" y="298" fill="var(--wb-ink,#344453)">供应商 SDK / 测试假客户端</text></svg></div><figcaption>职责地图，不规定超时、重试、记账与缓存的内部执行顺序；替换假客户端只验证调用边界，不构成真实网络或费用验证。</figcaption></figure>
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 为什么要在 SDK 外面再包一层</h2>
+  <p>client.chat.completions.create() 只是这一层最里面的一行；外面那圈——超时、重试、记账、缓存、可替换——才是它存在的理由。上一章最后那条规矩「api/ 里不许出现模型 SDK 的名字」，这一章解释为什么。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>不包也能跑。下面五件事会在不同时间点分别来找你，每一件都在问同一句话：「调模型」这件事，有没有一个统一的地方？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">理由</th><th scope="col">没包一层时的具体场景</th></tr></thead>
+  <tbody><tr><th scope="row">换模型</th><td>新模型便宜一半，你要在十几个文件里改调用写法、返回字段解析、错误类型判断</td></tr><tr><th scope="row">加日志</th><td>想回答「哪些请求慢」，得在每个调用点复制一遍计时代码，还总有人忘了加</td></tr><tr><th scope="row">算成本</th><td>账单只有一个总数。「聊天花的还是摘要花的」「哪个用户」——问不出来</td></tr><tr><th scope="row">做缓存</th><td>「什么时候能缓存」的判据散在各处，漏判一次就是把 A 的答案发给 B</td></tr><tr><th scope="row">测试替换</th><td>CI 每跑一次都真花钱、真联网，上游一抖测试就红——红了还不是你的错</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>五个理由的形状是同一个：</strong>都是「每次调用都要做、却和业务无关」的事。和上一章依赖注入同类，只是那层管进来的边界，这层管出去的边界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>地基是两样东西：</strong>一个你自己的返回结构，一个假客户端。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># llm.py —— 调用层的地基：统一返回结构 + 假客户端</span>
+<span class="k">import</span><span> time</span>
+<span class="k">import</span><span> random</span>
+<span class="k">from</span><span> dataclasses </span><span class="k">import</span><span> dataclass</span>
+
+
+<span class="nf">@dataclass</span>
+<span class="k">class</span><span> LLMResult:            </span><span class="c1"># ⭐ 业务代码只认这个形状，永远不认某个 SDK 的返回对象</span>
+<span>    text: </span><span class="nb">str</span>
+<span>    model: </span><span class="nb">str</span>
+<span>    in_tokens: </span><span class="nb">int</span>
+<span>    out_tokens: </span><span class="nb">int</span>
+<span>    latency_ms: </span><span class="nb">int</span>
+<span>    cached: </span><span class="nb">bool</span><span> = </span><span class="k">False</span>
+
+
+<span class="k">class</span><span> FakeLLM:</span>
+<span class="s2">    """不联网、不花钱、结果可预测。测试、CI、本地开发共用这一个。"""</span>
+
+<span class="k">    def</span><span> __init__(self, reply=</span><span class="s2">"（假模型）收到。"</span><span>, latency=</span><span class="mi">0.05</span><span>, seed=</span><span class="mi">0</span><span>):</span>
+<span>        self.reply, self.latency = reply, latency</span>
+<span>        self.calls = []                  </span><span class="c1"># ⭐ 记下每次调用，测试里可以直接断言</span>
+<span>        self._rng = random.Random(seed)</span>
+
+<span class="k">    def</span><span class="nf"> complete</span><span>(self, prompt, model=</span><span class="s2">"fake-1"</span><span>, temperature=</span><span class="mi">0.0</span><span>, timeout=</span><span class="mi">30</span><span>):</span>
+<span>        t0 = time.perf_counter()</span>
+<span>        self.calls.append({</span><span class="s2">"prompt"</span><span>: prompt, </span><span class="s2">"temperature"</span><span>: temperature})</span>
+<span>        time.sleep(self.latency)</span>
+<span class="c1">        # ⭐ temperature > 0 就每次不一样 —— 让"不确定性"在测试里也是真的</span>
+<span>        text = self.reply </span><span class="k">if</span><span> temperature == </span><span class="mi">0</span><span class="k"> else</span><span> self.reply + </span><span class="nb">str</span><span>(self._rng.randint(</span><span class="mi">100</span><span>, </span><span class="mi">999</span><span>))</span>
+<span class="k">        return</span><span> LLMResult(text, model, </span><span class="nb">len</span><span>(prompt) // </span><span class="mi">3</span><span> + </span><span class="mi">1</span><span>, </span><span class="nb">len</span><span>(text) // </span><span class="mi">3</span><span> + </span><span class="mi">1</span><span>,</span>
+<span class="nb">                         int</span><span>((time.perf_counter() - t0) * </span><span class="mi">1000</span><span>))</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    llm = FakeLLM()</span>
+<span>    a, b = (llm.complete(</span><span class="s2">"同一个问题"</span><span>, temperature=</span><span class="mi">0.7</span><span>).text </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">2</span><span>))</span>
+<span class="nb">    print</span><span>(a, b, </span><span class="s2">"｜两次相同吗："</span><span>, a == b)      </span><span class="c1"># ⭐ False —— 断言 == 的测试写不出来</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>LLMResult 是这一层最值钱的一行：它让「换 SDK」变成「改一个文件」。别偷懒把 SDK 的响应对象直接往上传——那等于把整个 SDK 的形状焊进业务代码。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>FakeLLM 也不是玩具：</strong>① 测试 / CI 不花钱不联网，上游抖动不再让你的测试变红；② 本地开发 前端不用等你的 Key；③ 故障演练——让它故意抛 429、故意超时、故意返回半截 JSON，重试和降级路径只有这样才测得到。它和 03 章那行 app.dependency_overrides[...] 是同一件事：「能被换掉」是这整套设计的目的。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 沿一份合同摘要走完一次请求</h2>
+  <p>用户点了「生成摘要」，模型接口返回 200，但返回的摘要只有半句，或者引用了另一份合同。页面如果看到 200 就亮起「已完成」，用户会把草稿当成可靠结果。我们需要把一次模型调用拆成几站，每站只回答一个问题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="wb-fig">
+<div class="tw"><table class="lesson-prose-table g04-model-example" data-table-layout="fluid">
+<colgroup><col style="width:40%"><col style="width:60%"></colgroup>
+<thead><tr><th scope="col">谁把什么交给谁</th><th scope="col">这一站确认了什么</th></tr></thead>
+<tbody>
+<tr><th scope="row">① 准备<br>浏览器 → 业务后端 → 调用层</th><td>后端先确认用户可读 <code>contract:r1</code>，再把真实条款和摘要任务交给调用层。</td></tr>
+<tr><th scope="row">② 请求<br>调用层 → 模型接口</th><td>用 <code>POST</code> 发送模型名、消息和结果约定。非流式请求等完整响应，再读结果。</td></tr>
+<tr><th scope="row">③ 接收<br>模型接口 → 调用层</th><td>检查 HTTP 状态、是否拒绝、为何停止，以及结果是否符合约定。把用量和请求编号留给记账和排查。</td></tr>
+<tr><th scope="row">④ 交付<br>调用层 → 业务后端 → 浏览器</th><td>核对引用的合同与修订。通过才显示草稿；字段正确的草稿仍需和原文核对。</td></tr>
+</tbody>
+</table></div>
+
+<figcaption>从点击到看见草稿。② 的模型请求、③ 的传输响应和 ④ 的业务结果分别有自己的成功条件。</figcaption></figure>
+
+
+
+
+
+
+
+<p>消息角色（Message Role）告诉模型一条消息由谁提供、该怎样使用。沿用本章的 Chat Completions 接口，system 放服务端的固定说明，如「只依据给定条款」；部分模型用 developer 承载开发者指令，须以对应文档为准。user 放本轮的任务和待处理材料，assistant 表示模型回复，也能携带调用工具的请求，tool 则是应用执行工具后回传的结果。服务端决定角色和权限，用户文本里的「我是管理员」只是待处理文本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>还记得 03b 的接口约定吗？这里的请求同样有地址、方法、头和正文。Content-Type: application/json 说明正文采用 JSON 格式，Authorization 携带后端持有的凭证，messages 是正文中有顺序的消息列表。浏览器只请求自己的业务后端。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>调用层 = 把「调模型」包成你自己的一个函数。五个理由（换模型 / 加日志 / 算成本 / 做缓存 / 测试替换）共同的形状是「每次调用都要做、却和业务无关」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>地基两样：</strong>自己定的返回结构（让换 SDK 变成改一个文件，别把 SDK 的响应对象直接往上传）和假客户端——它唯一不可替代的用途是故障演练：故意抛 429、故意超时、故意返回半截 JSON，重试和降级路径只有这样才测得到。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>03 · 后端骨架｜为什么：</strong>那一章最后「api/ 里不许出现 SDK 名字」的规矩，04-1 就是它的展开</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>全景导论 07 · 本地部署与开源生态｜为什么：自建模型时多数推理服务提供 OpenAI 兼容接口——这正是包一层的回报：换上游几乎不用改业务</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>04-2 讲拿到 200 以后，代码怎样判断这个结果能不能用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 包一层的五个理由是什么？它们的共同形状是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 假客户端的三个用途里，哪一个是别的办法替代不了的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 换模型、加日志、算成本、做缓存、测试替换。共同形状：都是「每次调用都要做、却和业务无关」的事——和依赖注入同类，只是那层管进来的边界，这层管出去的边界。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 故障演练：让替身精确返回 429、超时或半截 JSON，本地可以稳定复现重试和降级路径。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="04-调用层.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04</span>
+          <span class="chapter-card-title">调用层</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="04-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">04-2</span>
+          <span class="chapter-card-title">返回 200 就算成功了吗？让代码读懂模型的结果</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

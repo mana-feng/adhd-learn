@@ -1,0 +1,3797 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02 · autograd：图是什么时候建的，又是什么时候没的 · PyTorch这个框架本身</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="PyTorch这个框架本身" data-progress-key="torch-progress" data-progress-file="02-autograd怎么建图.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02 · autograd：图是什么时候建的，又是什么时候没的</span>
+  <span class="prevnext"><a href="01-张量到底是什么.html" aria-label="上一页">←</a>
+  <a href="03-三种就地操作报错.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">PyTorch这个框架本身 · 02</p>
+  <h1 id="page-title">02 · autograd：图是什么时候建的，又是什么时候没的</h1>
+  <p class="question">同一段前向代码，图什么时候建立、什么时候释放？</p>
+  
+  
+  <p class="dek">沿动态前向、反向释放和梯度累加的原例子，判断是否真的需要保留图。</p>
+  
+  
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 13 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#_1">一句话</a><a href="#_2">一、图不是你画的，是算出来的</a><a href="#_3">二、图是动态的：每次前向都是一张新图</a><a href="#_4">三、反向用完后，中间张量通常会释放</a><a href="#_5">四、梯度是累加的，不是覆盖的</a><a href="#grad">五、只有叶子会拿到 .grad</a><a href="#backward">六、backward() 的隐式起点与向量输出</a><a href="#_6">七、图到底占多少地方（实测）</a><a href="#retain_graph">八、什么时候真的需要 retain_graph</a><a href="#autogradgrad-grad">九、autograd.grad：要梯度但不写进 .grad</a><a href="#_8">这一章连到哪里</a><a href="#_9">✅ 检查点</a><a href="#_10">本节回顾</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>实测：</strong>第二次 backward() 直接报 &quot;Trying to backward through the graph a second time&quot; —— 通常释放的是反向所需的中间张量</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="_1">一句话</h2>
+  <p>默认梯度模式下，autograd 在前向计算时记录可微运算；反向传播通常释放所保存的中间张量，而不是让所有图结构立刻消失。本章要讲清四件事：图是什么时候建的（每次前向、每次都是新的）、图上存了什么（实测一次前向为反向存下 44.0 MB）、中间张量何时释放（通常在反向用完后释放）、以及为什么梯度是累加而不是覆盖。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>本章不讲 detach / no_grad 怎么用，那是第 04 章。这里只讲图本身。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_2">一、图不是你画的，是算出来的</h2>
+  <p>第 01 章说过，说明书上第六个字段 requires_grad 一开，「接下来对它做的每一步都要被记账」。在默认梯度模式下，涉及需要梯度的输入的可微运算，通常会让输出带有 grad_fn；叶子、不可微运算与禁用梯度的区域需要分别看待。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.tensor([</span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)   </span><span class="c1"># 叶子：你自己造的</span>
+<span>y = x * </span><span class="mi">3</span><span class="c1">                                     # 中间结果</span>
+<span>z = y.sum()                                   </span><span class="c1"># 标量</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"x  is_leaf"</span><span>, x.is_leaf, </span><span class="s2">" requires_grad"</span><span>, x.requires_grad, </span><span class="s2">" grad_fn"</span><span>, x.grad_fn)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"y  is_leaf"</span><span>, y.is_leaf, </span><span class="s2">" requires_grad"</span><span>, y.requires_grad, </span><span class="s2">" grad_fn"</span><span>, y.grad_fn)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"z  grad_fn"</span><span>, z.grad_fn)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"y 的上游:"</span><span>, y.grad_fn.next_functions)   </span><span class="c1"># ⭐ AccumulateGrad 就是「把梯度攒到 x.grad 上」</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">x  is_leaf True  requires_grad True  grad_fn None
+y  is_leaf False  requires_grad True  grad_fn &lt;MulBackward0 object at 0x000001F3C9081510&gt;
+z  grad_fn &lt;SumBackward0 object at 0x000001F38EC202B0&gt;
+y 的上游: ((&lt;AccumulateGrad object at 0x000001F38EC20340&gt;, 0), (None, 0))</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>实际打印出的节点属性</caption>
+  <thead><tr><th scope="col">变量</th><th scope="col">is_leaf</th><th scope="col">requires_grad</th><th scope="col">grad_fn</th></tr></thead>
+  <tbody><tr><th scope="row">x</th><td>True</td><td>True</td><td>None</td></tr><tr><th scope="row">y</th><td>False</td><td>True</td><td>&lt;MulBackward0 object at 0x000001C128091AE0&gt;</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>其余节点与上游连接（保留地址原文）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>z grad_fn &lt;SumBackward0 object at 0x000001C1296599C0&gt;</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>y 的上游: ((&lt;AccumulateGrad object at 0x000001C1296C9480&gt;, 0), (None, 0))</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>（内存地址每次跑都不一样，别对着地址找不同。）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三个角色，一次分清：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">角色</th><th scope="col">怎么认</th><th scope="col">它是什么</th></tr></thead>
+  <tbody><tr><th scope="row">叶子（leaf）</th><td>is_leaf == True、grad_fn is None</td><td>你自己造的张量：模型参数、输入数据。默认通常只给需要梯度的叶子累积 .grad；非叶子可用 retain_grad 保留</td></tr><tr><th scope="row">中间结果</th><td>is_leaf == False、有 grad_fn</td><td>运算的产物。requires_grad 是继承来的，不是你设的</td></tr><tr><th scope="row">grad_fn 节点</th><td>MulBackward0 / SumBackward0 / AccumulateGrad</td><td>真正的「图」。每个节点知道两件事：怎么反着算，和上游是谁（next_functions）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>AccumulateGrad 这个名字本身就是答案 —— 它不叫 SetGrad，叫「累加梯度」。第四节会看到这个命名有多要命。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>图是从输出往回连的：</strong>z.grad_fn 是 SumBackward0，它的上游是 MulBackward0，再往上是 AccumulateGrad（终点，把梯度写进 x.grad）。x 自己不在图上 —— 图上是那个 AccumulateGrad 节点，它持有对 x 的引用。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>requires_grad 是「或」传播的：只要输入里有一个要梯度，结果就要梯度。所以在一个网络里，从第一个带参数的层往后，每一个中间结果都在图上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_3">二、图是动态的：每次前向都是一张新图</h2>
+  <p>这是 PyTorch 和早期静态图框架最大的区别，也是它调试起来舒服的原因：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+
+<span class="k">def</span><span class="nf"> f</span><span>(t, flag):</span>
+<span class="k">    return</span><span> t * </span><span class="mi">2</span><span class="k"> if</span><span> flag </span><span class="k">else</span><span> t ** </span><span class="mi">3</span><span class="c1">     # ⭐ 同一段代码，两条不同的路</span>
+
+
+<span class="k">for</span><span> flag </span><span class="k">in</span><span> (</span><span class="k">True</span><span>, </span><span class="k">False</span><span>):</span>
+<span>    t = torch.tensor([</span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>    out = f(t, flag)</span>
+<span>    out.backward()</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"flag ="</span><span>, flag, </span><span class="s2">" grad_fn ="</span><span>, </span><span class="nb">type</span><span>(out.grad_fn).__name__,</span>
+<span class="s2">          " grad ="</span><span>, t.grad.item())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">flag = True  grad_fn = MulBackward0  grad = 2.0
+flag = False  grad_fn = PowBackward0  grad = 12.0</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一个函数，两次跑出了两张不同的图。你可以在 forward 里写 if、写 while、写「循环次数取决于输入内容」，autograd 只是跟着你实际走过的那条路记账。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三个直接后果：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">后果</th><th scope="col">说明</th></tr></thead>
+  <tbody><tr><th scope="row">可以用 print 和断点调试</th><td>图就是 Python 执行流本身，pdb 停在哪你就看到哪</td></tr><tr><th scope="row">动态结构是免费的</th><td>变长序列、按内容决定的分支、递归结构，都不需要特殊 API</td></tr><tr><th scope="row">代价：每次前向都要重建一遍</th><td>建图有开销，而且图不能提前优化。torch.compile 想解决的正是这一条（第 10 章）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>一个容易记反的点：</strong>动态不等于「便宜」。图是每一步真的建出来的对象，第七节会量给你看它有多大。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_4">三、反向用完后，中间张量通常会释放</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>a = torch.tensor([</span><span class="mi">3.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>loss = a * a</span>
+<span>loss.backward()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"第一次 backward，a.grad ="</span><span>, a.grad.tolist())    </span><span class="c1"># 2a = 6</span>
+
+<span class="k">try</span><span>:</span>
+<span>    loss.backward()                                    </span><span class="c1"># ⚠️ 同一张图第二次</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"第二次 backward ->"</span><span>, e)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果（报错是真实原文）</figcaption><pre class="xm-output-body">第一次 backward，a.grad = [6.0]
+第二次 backward -&gt; Trying to backward through the graph a second time (or directly access saved tensors after they have already been freed). Saved intermediate values of the graph are freed when you call .backward() or autograd.grad(). Specify retain_graph=True if you need to backward through the graph a second time or if you need to access saved tensors after calling backward.</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本例的平方运算需要保存输入，释放后再沿同一图反向会报错。某些不需要保存中间值的简单运算可能可以重复反向，因此不能把“第二次必报错”当作普遍规则。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 284" role="img" aria-label="反向之后，释放的是保存值，不一定是图节点" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 276 Q330 280 7 276 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q173.4 -4 340 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">反向之后，释放的是保存值，不一定是图节点</text>
+<path d="M32 67 Q110.667 64 189.333 67 Q194.333 66 193.333 72 L193.333 95 Q194.333 101 188.333 100 Q110.667 103 33 100 Q27 101 28 95 L28 72 Q27 66 32 67 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">a = 3</text>
+<path d="M197.333 84 Q206.333 82 213.333 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 67 Q300 64 378.667 67 Q383.667 66 382.667 72 L382.667 95 Q383.667 101 377.667 100 Q300 103 222.333 100 Q216.333 101 217.333 95 L217.333 72 Q216.333 66 221.333 67 Z" fill="var(--wb-yellow,#fef3c7)" stroke="var(--wb-yellow-ink,#7a520c)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">loss = a × a</text>
+<path d="M386.667 84 Q395.667 82 402.667 84 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 67 Q489.333 64 568 67 Q573 66 572 72 L572 95 Q573 101 567 100 Q489.333 103 411.667 100 Q405.667 101 406.667 95 L406.667 72 Q405.667 66 410.667 67 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="88" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">保存反向所需的 a</text>
+<path d="M32 120 Q110.667 117 189.333 120 Q194.333 119 193.333 125 L193.333 148 Q194.333 154 188.333 153 Q110.667 156 33 153 Q27 154 28 148 L28 125 Q27 119 32 120 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="110.667" y="141" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">第一次反向</text>
+<path d="M197.333 137 Q206.333 135 213.333 137 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M221.333 120 Q300 117 378.667 120 Q383.667 119 382.667 125 L382.667 148 Q383.667 154 377.667 153 Q300 156 222.333 153 Q216.333 154 217.333 148 L217.333 125 Q216.333 119 221.333 120 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="300" y="141" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">a.grad 加 6</text>
+<path d="M386.667 137 Q395.667 135 402.667 137 m-6 -4 l6 4 -6 4" fill="none" stroke="var(--wb-ink,#344453)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M410.667 120 Q489.333 117 568 120 Q573 119 572 125 L572 148 Q573 154 567 153 Q489.333 156 411.667 153 Q405.667 154 406.667 148 L406.667 125 Q405.667 119 410.667 120 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="489.333" y="141" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">默认释放保存值</text>
+<path d="M32 173 Q159.5 170 287 173 Q292 172 291 178 L291 248 Q292 254 286 253 Q159.5 256 33 253 Q27 254 28 248 L28 178 Q27 172 32 173 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="194" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">还拿着 loss</text>
+<text x="38" y="215" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">仍可看到 grad_fn</text>
+<text x="38" y="235" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">不代表还能第二次反向</text>
+<path d="M313 173 Q440.5 170 568 173 Q573 172 572 178 L572 248 Q573 254 567 253 Q440.5 256 314 253 Q308 254 309 248 L309 178 Q308 172 313 173 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="194" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">有意保留</text>
+<text x="319" y="215" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">第一次 retain_graph=True</text>
+<text x="319" y="235" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">再次反向可再累加 6</text>
+</g>
+</svg>
+<figcaption>同一张图第一次反向后，<code>grad_fn</code> 还在不等于平方反向所需的张量还在。依据：<a href="https://docs.pytorch.org/docs/stable/generated/torch.Tensor.backward.html" target="_blank" rel="noopener">Tensor.backward</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p><strong>为什么默认要扔：</strong>因为那些中间张量很占地方（第七节实测 44.0 MB）。一次训练迭代里，前向存下来的东西反向用完就再也用不到了，留着就是白占显存。默认释放是对的设计，不是缺陷。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>retain_graph=True 是让它留着：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>b = torch.tensor([</span><span class="mi">3.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>loss = b * b</span>
+<span>loss.backward(retain_graph=</span><span class="k">True</span><span>)      </span><span class="c1"># ⭐ 留着图</span>
+<span class="nb">print</span><span>(</span><span class="s2">"第一次后 b.grad ="</span><span>, b.grad.tolist())</span>
+<span>loss.backward()                       </span><span class="c1"># 最后一次不用留</span>
+<span class="nb">print</span><span>(</span><span class="s2">"第二次后 b.grad ="</span><span>, b.grad.tolist())   </span><span class="c1"># ⚠️ 12 不是 6 —— 梯度是累加的</span>
+
+<span>b.grad = </span><span class="k">None</span><span class="c1">                         # 或者 b.grad.zero_()</span>
+<span>loss2 = b * b</span>
+<span>loss2.backward()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"清零后重算  ="</span><span>, b.grad.tolist())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">第一次后 b.grad = [6.0]
+第二次后 b.grad = [12.0]
+清零后重算  = [6.0]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>注意第二行的 12.0。 两次 backward() 求的是同一个导数，答案当然都是 6 —— 但 b.grad 变成了 12。这直接引出下一节。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_5">四、梯度是累加的，不是覆盖的</h2>
+  <p>这是 optimizer.zero_grad() 存在的唯一原因，也是那个节点叫 AccumulateGrad 的原因。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>backward() 做的事是 x.grad += 算出来的梯度，不是 x.grad = 算出来的梯度。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你以为</th><th scope="col">实际</th></tr></thead>
+  <tbody><tr><th scope="row">backward() 把 .grad 写成这次的梯度</th><td>backward() 把这次的梯度加到 .grad 上</td></tr><tr><th scope="row">不清零只是「不干净」</th><td>不清零 = 这一步的梯度是历史所有步的和，训练直接废</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础 15 章 的六个高频 Bug 里第一条就是「忘了 optimizer.zero_grad() → 训练完全不收敛」。机制就是这一行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>那为什么要设计成累加？因为累加让两件事变得不需要额外 API：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">场景</th><th scope="col">累加带来的好处</th></tr></thead>
+  <tbody><tr><th scope="row">梯度累积（小显存模拟大 batch）</th><td>只要连着 backward() 几次再 step() 一次就行，不需要任何特殊支持</td></tr><tr><th scope="row">一个参数被多条路径用到</th><td>比如共享 embedding、多任务多个 loss —— 各条路的梯度自动加起来，这正是链式法则要的</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>optimizer.zero_grad() 和 model.zero_grad() 不完全等价：前者只清这个优化器管着的参数。如果你有两个优化器管不同部分，只清一个会漏。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>清零的写法：</strong>现在的 zero_grad() 默认是 set_to_none=True，也就是把 .grad 直接设成 None 而不是填 0。所以训练循环里读 p.grad 之前要先判空，不然会撞上 NoneType 而不是一个全 0 张量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="grad">五、只有叶子会拿到 .grad</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.tensor([</span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>y = x * </span><span class="mi">3</span>
+<span>z = y.sum()</span>
+<span>z.backward()</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"x.grad ="</span><span>, x.grad)          </span><span class="c1"># 叶子，有值</span>
+<span class="nb">print</span><span>(</span><span class="s2">"y.grad ="</span><span>, y.grad)          </span><span class="c1"># ⚠️ 中间结果，是 None（还会打一条警告）</span>
+
+<span>x2 = torch.tensor([</span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>y2 = x2 * </span><span class="mi">3</span>
+<span>y2.retain_grad()                   </span><span class="c1"># ⭐ 显式要求留下来</span>
+<span>y2.sum().backward()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"retain_grad 之后 y2.grad ="</span><span>, y2.grad)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测输出（警告是真实原文，为省地方只留了关键的前半句）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>要点</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>UserWarning: The .grad attribute of a Tensor that is not a leaf Tensor is being accessed. Its .grad</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>attribute won't be populated during autograd.backward(). If you indeed want the .grad field to be</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>populated for a non-leaf Tensor, use .retain_grad() on the non-leaf Tensor.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>x.grad = tensor([3.])</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>y.grad = None</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>retain_grad 之后 y2.grad = tensor([1.])</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>注意这是 UserWarning 不是报错 —— 程序照跑，y.grad 就是 None。如果你写了个「梯度监控」在打印中间层的 .grad，它会一路打印 None 而不报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么中间结果的 .grad 默认不留：一次前向有成千上万个中间张量，把它们的梯度全存下来，显存会直接翻倍，而 99% 的场景根本不看。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你想做的事</th><th scope="col">正确写法</th></tr></thead>
+  <tbody><tr><th scope="row">看某个中间张量的梯度</th><td>t.retain_grad()（在前向之后、反向之前调用）</td></tr><tr><th scope="row">看某一层的输入/输出梯度</th><td>module.register_full_backward_hook(...)</td></tr><tr><th scope="row">看参数的梯度</th><td>参数是叶子，直接 p.grad 就有，不需要任何额外操作</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>别把 retain_grad（留中间结果的 .grad）和 retain_graph（留图不释放）搞混。名字差一个字母，做的事完全不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">全名</th><th scope="col">干什么</th><th scope="col">代价</th></tr></thead>
+  <tbody><tr><th scope="row">retain_grad()</th><td>retain gradient</td><td>让一个中间张量保留它的 .grad</td><td>多存一个和它同样大的张量</td></tr><tr><th scope="row">retain_graph=True</th><td>retain graph</td><td>让整张图的中间存量不被释放</td><td>整张图的存量都不释放（实测量级见下一节）</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="backward">六、backward() 的隐式起点与向量输出</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>c = torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">2.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>out = c * </span><span class="mi">2</span><span class="c1">                      # 输出是长度 2 的向量，不是标量</span>
+
+<span class="k">try</span><span>:</span>
+<span>    out.backward()</span>
+<span class="k">except</span><span class="nb"> RuntimeError</span><span class="k"> as</span><span> e:</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"非标量 backward ->"</span><span>, e)</span>
+
+<span>out2 = c * </span><span class="mi">2</span>
+<span>out2.backward(torch.tensor([</span><span class="mi">1.0</span><span>, </span><span class="mi">1.0</span><span>]))   </span><span class="c1"># ⭐ 手动给「上游传下来的梯度」</span>
+<span class="nb">print</span><span>(</span><span class="s2">"给了 gradient 之后 c.grad ="</span><span>, c.grad.tolist())</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">非标量 backward -&gt; grad can be implicitly created only for scalar outputs
+给了 gradient 之后 c.grad = [2.0, 2.0]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>backward() 不限于标量输出：</strong>只有省略 gradient 参数时，输出才必须只有一个元素。向量输出可调用 out.backward(v)，其中 v 与 out 形状匹配；这计算向量与雅可比的乘积，并不会自动返回完整雅可比矩阵。参见 Tensor.backward。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>实践中撞到这条，99% 是你忘了求 loss 的均值或和：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你写的</th><th scope="col">结果</th></tr></thead>
+  <tbody><tr><th scope="row">loss = (pred - y) ** 2</th><td>是一个 batch 长度的向量 → 报这个错</td></tr><tr><th scope="row">loss = ((pred - y) ** 2).mean()</th><td>标量，正常</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>别用 backward(torch.ones_like(out)) 去「绕过」这个报错 —— 那等价于 out.sum().backward()，也就是把 batch 内的损失求和而不是求平均。后果是有效学习率跟着 batch size 变，换个 batch size 训练行为就变了，而且不报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">七、图到底占多少地方（实测）</h2>
+  <p>反向传播需要「前向时的一些中间值」。到底存了多少？可以用 saved_tensors_hooks 数出来：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+
+
+<span class="k">def</span><span class="nf"> measure</span><span>(x_needs_grad):</span>
+<span>    tot = {</span><span class="s2">"n"</span><span>: </span><span class="mi">0</span><span>, </span><span class="s2">"b"</span><span>: </span><span class="mi">0</span><span>}</span>
+
+<span class="k">    def</span><span class="nf"> pack</span><span>(t):            </span><span class="c1"># ⭐ 每有一个张量被「存给反向用」，这里就被调一次</span>
+<span>        tot[</span><span class="s2">"n"</span><span>] += </span><span class="mi">1</span>
+<span>        tot[</span><span class="s2">"b"</span><span>] += t.numel() * t.element_size()</span>
+<span class="k">        return</span><span> t</span>
+
+<span>    torch.manual_seed(</span><span class="mi">0</span><span>)</span>
+<span>    net = nn.Sequential(*[nn.Linear(</span><span class="mi">1024</span><span>, </span><span class="mi">1024</span><span>) </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">8</span><span>)])</span>
+<span>    x = torch.randn(</span><span class="mi">512</span><span>, </span><span class="mi">1024</span><span>, requires_grad=x_needs_grad)</span>
+<span class="k">    with</span><span> torch.autograd.graph.saved_tensors_hooks(pack, </span><span class="k">lambda</span><span> t: t):</span>
+<span>        net(x)</span>
+<span class="k">    return</span><span> tot[</span><span class="s2">"n"</span><span>], tot[</span><span class="s2">"b"</span><span>] / </span><span class="mi">1024</span><span> / </span><span class="mi">1024</span>
+
+
+<span>n1, m1 = measure(</span><span class="k">False</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"输入不要梯度：存了 </span><span>{n1}</span><span class="s2"> 个张量、</span><span>{m1</span><span class="k">:.1f</span><span>}</span><span class="s2"> MB"</span><span>)</span>
+<span>n2, m2 = measure(</span><span class="k">True</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="k">f</span><span class="s2">"输入要梯度  ：存了 </span><span>{n2}</span><span class="s2"> 个张量、</span><span>{m2</span><span class="k">:.1f</span><span>}</span><span class="s2"> MB"</span><span>)   </span><span class="c1"># ⭐ 多出来的正是第一层的权重</span>
+
+<span>net = nn.Sequential(*[nn.Linear(</span><span class="mi">1024</span><span>, </span><span class="mi">1024</span><span>) </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">8</span><span>)])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"对比：模型参数本身"</span><span>,</span>
+<span class="nb">      round</span><span>(</span><span class="nb">sum</span><span>(p.numel() </span><span class="k">for</span><span> p </span><span class="k">in</span><span> net.parameters()) * </span><span class="mi">4</span><span> / </span><span class="mi">1024</span><span> / </span><span class="mi">1024</span><span>, </span><span class="mi">1</span><span>), </span><span class="s2">"MB"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">输入不要梯度：存了 15 个张量、44.0 MB
+输入要梯度  ：存了 16 个张量、48.0 MB
+对比：模型参数本身 32.0 MB</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>对着账算一遍（8 层 Linear(1024, 1024)，batch 512，全是 float32）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">存了什么</th><th scope="col">一个多大</th><th scope="col">几个</th><th scope="col">小计</th></tr></thead>
+  <tbody><tr><th scope="row">每层的输入（算权重梯度要用）</th><td>512×1024×4 = 2 MB</td><td>8</td><td>16 MB</td></tr><tr><th scope="row">每层的权重（算输入梯度要用）</th><td>1024×1024×4 = 4 MB</td><td>7</td><td>28 MB</td></tr><tr><th scope="row">合计</th><td>15</td><td>44 MB</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>为什么权重只存了 7 个而不是 8 个：第一层的权重不用存 —— 因为输入 x 不要梯度，反向不需要再往 x 回传，那一步的乘法就不必做，权重也就不必留。把 x 改成 requires_grad=True，立刻变成 16 个 / 48.0 MB，多出来的正好是 4 MB（一个权重）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三条能直接用上的结论：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. 「图」不是抽象概念，它有明确的字节数。这个例子里图存的 44 MB 比模型参数本身的 32 MB 还多。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 图的大小和 batch size 成正比，参数不是。表里 16 MB 那一行跟着 512 走，28 MB 那一行不跟。这就是「OOM 了先把 batch 调小」为什么有效。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 少一段需要梯度的路，就少存一批东西。上面 15 vs 16 是最小的例子；把第一层参数冻住（requires_grad_(False)）省得更多 —— 这是第 04 章「冻结 backbone」的机制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>这三条在站内的下一步：</strong>「怎么用更少的显存换更多的 batch」是 AI 基础设施 09 的正题 （梯度检查点、offload、累加，各省多少各花多少）。这里只负责说清「存的是什么」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="retain_graph">八、什么时候真的需要 retain_graph</h2>
+  <p><strong>注意：</strong>报错原文建议你 Specify retain_graph=True，但多数情况下那是错的修法。先看两个假需求：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="1-loss-backward">假需求 ①：在循环里累加 loss，最后一起 backward</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>w = torch.tensor([</span><span class="mi">1.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+
+<span>total = torch.zeros(</span><span class="mi">1</span><span>)</span>
+<span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">5</span><span>):</span>
+<span>    total = total + w * i          </span><span class="c1"># ⚠️ total 一直挂在图上</span>
+<span>depth = </span><span class="mi">0</span>
+<span>node = total.grad_fn</span>
+<span class="k">while</span><span> node </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span class="k"> and</span><span> node.next_functions:</span>
+<span>    depth += </span><span class="mi">1</span>
+<span>    node = node.next_functions[</span><span class="mi">0</span><span>][</span><span class="mi">0</span><span>]</span>
+<span class="nb">print</span><span>(</span><span class="s2">"累加 5 步之后，从 total 往回数的节点层数 ="</span><span>, depth)   </span><span class="c1"># ⚠️ 跟步数一起长</span>
+
+<span>run = </span><span class="mi">0.0</span>
+<span class="k">for</span><span> i </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">5</span><span>):</span>
+<span>    run += (w * i).item()          </span><span class="c1"># ⭐ .item() 把值取出来，图当场断掉</span>
+<span class="nb">print</span><span>(</span><span class="s2">"用 .item() 累加，run 的类型是"</span><span>, </span><span class="nb">type</span><span>(run).__name__, </span><span class="s2">"值 ="</span><span>, run)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">累加 5 步之后，从 total 往回数的节点层数 = 5
+用 .item() 累加，run 的类型是 float 值 = 10.0</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>上面只累加 5 项。换成下面训练循环的批次损失，检查同一种引用怎样串起多批前向。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+<span class="k">import</span><span> torch.nn </span><span class="k">as</span><span> nn</span>
+
+
+<span class="k">def</span><span class="nf"> depth_of</span><span>(t):                       </span><span class="c1"># 从 t 往回数图有多少层</span>
+<span>    d, node = </span><span class="mi">0</span><span>, t.grad_fn</span>
+<span class="k">    while</span><span> node </span><span class="k">is</span><span class="k"> not</span><span class="k"> None</span><span class="k"> and</span><span> node.next_functions:</span>
+<span>        d += </span><span class="mi">1</span>
+<span>        node = node.next_functions[</span><span class="mi">0</span><span>][</span><span class="mi">0</span><span>]</span>
+<span class="k">    return</span><span> d</span>
+
+
+<span>torch.manual_seed(</span><span class="mi">0</span><span>)</span>
+<span>model = nn.Linear(</span><span class="mi">4</span><span>, </span><span class="mi">1</span><span>)</span>
+<span>batches = [(torch.randn(</span><span class="mi">8</span><span>, </span><span class="mi">4</span><span>), torch.randn(</span><span class="mi">8</span><span>, </span><span class="mi">1</span><span>)) </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">4</span><span>)]</span>
+
+<span>total_loss = </span><span class="mi">0.0</span>
+<span class="k">for</span><span> xb, yb </span><span class="k">in</span><span> batches:</span>
+<span>    loss = nn.functional.mse_loss(model(xb), yb)</span>
+<span>    total_loss += loss                 </span><span class="c1"># 💀 就是这一行：loss 是张量</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  这一步之后 total_loss 的图深度 ="</span><span>, depth_of(total_loss))</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"total_loss 现在是"</span><span>, </span><span class="nb">type</span><span>(total_loss).__name__, </span><span class="s2">"requires_grad ="</span><span>, total_loss.requires_grad)</span>
+
+<span>total_ok = </span><span class="mi">0.0</span>
+<span class="k">for</span><span> xb, yb </span><span class="k">in</span><span> batches:</span>
+<span>    loss = nn.functional.mse_loss(model(xb), yb)</span>
+<span>    total_ok += loss.item()            </span><span class="c1"># ⭐ 修法：把值取出来</span>
+<span class="nb">print</span><span>(</span><span class="s2">"正确写法下 total_ok 是"</span><span>, </span><span class="nb">type</span><span>(total_ok).__name__)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">这一步之后 total_loss 的图深度 = 3
+  这一步之后 total_loss 的图深度 = 4
+  这一步之后 total_loss 的图深度 = 5
+  这一步之后 total_loss 的图深度 = 6
+total_loss 现在是 Tensor requires_grad = True
+正确写法下 total_ok 是 float</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 600 250" role="img" aria-label="累计张量损失和累计指标，保存的东西不同" class="wb-svg" data-wb-styled="1" style="--wb-max-w:600px" data-wb-wide="1">
+<path data-wb-frame="1" d="M7 8 Q288 4 593 8 L592 242 Q330 246 7 242 Z" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.3"/>
+<g font-family="system-ui, Microsoft YaHei, sans-serif">
+<path d="M27 34 q164.73 -4 323 -1" fill="none" stroke="var(--wb-yellow,#fef3c7)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="26" y="39" font-size="17" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">累计张量损失和累计指标，保存的东西不同</text>
+<text x="28" y="78" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">示例：四批之后，从累计损失沿图可走的深度</text>
+<path d="M33 92 Q59.5 89 86 92 Q91 91 90 97 L90 115 Q91 121 85 120 Q59.5 123 34 120 Q28 121 29 115 L29 97 Q28 91 33 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="59.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">3</text>
+<path d="M100 92 Q126.5 89 153 92 Q158 91 157 97 L157 115 Q158 121 152 120 Q126.5 123 101 120 Q95 121 96 115 L96 97 Q95 91 100 92 Z" fill="var(--wb-blue,#dbeafe)" stroke="var(--wb-blue-ink,#1e4b7a)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="126.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">4</text>
+<path d="M167 92 Q193.5 89 220 92 Q225 91 224 97 L224 115 Q225 121 219 120 Q193.5 123 168 120 Q162 121 163 115 L163 97 Q162 91 167 92 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="193.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">5</text>
+<path d="M234 92 Q260.5 89 287 92 Q292 91 291 97 L291 115 Q292 121 286 120 Q260.5 123 235 120 Q229 121 230 115 L230 97 Q229 91 234 92 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="260.5" y="110" font-size="14.5" font-weight="450" text-anchor="middle" fill="var(--wb-ink,#344453)">6</text>
+<path d="M32 139 Q159.5 136 287 139 Q292 138 291 144 L291 214 Q292 220 286 219 Q159.5 222 33 219 Q27 220 28 214 L28 144 Q27 138 32 139 Z" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="38" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">累计 loss 张量</text>
+<text x="38" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">把上一次图接到这一次</text>
+<text x="38" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">多批图节点可继续被引用</text>
+<path d="M313 139 Q440.5 136 568 139 Q573 138 572 144 L572 214 Q573 220 567 219 Q440.5 222 314 219 Q308 220 309 214 L309 144 Q308 138 313 139 Z" fill="var(--wb-green,#d1fae5)" stroke="var(--wb-green-ink,#175c48)" stroke-width="1.35" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="319" y="160" font-size="14.5" font-weight="700" text-anchor="start" fill="var(--wb-ink,#344453)">累计 loss.item()</text>
+<text x="319" y="181" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">只保留数值，不挂原图</text>
+<text x="319" y="201" font-size="12.5" font-weight="450" text-anchor="start" fill="var(--wb-ink,#344453)">CUDA 上取标量可能同步</text>
+</g>
+</svg>
+<figcaption>记日志却累加张量时，<code>total_loss</code> 会引用每批的图；取标量后，留下的只是一个数。依据：<a href="https://docs.pytorch.org/docs/stable/notes/autograd.html#saved-tensors" target="_blank" rel="noopener">Autograd mechanics</a>。</figcaption></figure>
+
+
+
+
+
+
+
+<p>若各批已经正常反向，框架通常已释放那些反向所需张量，但持有 <code>total_loss</code> 仍可让部分图节点可达；若一直没反向，保存值也可能随各批的图一起留下。留着这个引用本身不会让下一批独立的 <code>loss.backward()</code> 报错；拿跨批总和再次反向，才可能走回已释放的节点。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只统计值用 <code>loss.item()</code>；需要在设备上先累加、少作主机同步时，可累加 <code>loss.detach()</code> 并在需要显示时才取值。如果确实要对多批求导，通常逐批反向并按目标正确缩放，而不是保存整段图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="xm-list-title" id="2-loss"><strong>假需求 ②：想对同一个 loss 反传两次</strong></p>
+  <ul class="xm-structured-list"><li>多半是你的代码结构错了。正确做法是重新前向一次，得到一张新图。
+      </li></ul>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_7">真需求：三种</h3>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">场景</th><th scope="col">为什么必须</th></tr></thead>
+  <tbody><tr><th scope="row">二阶导 / 高阶导（MAML、梯度惩罚、WGAN-GP）</th><td>用 <code>create_graph=True</code> 记录梯度计算。单独设置 <code>retain_graph</code> 并不能创建高阶梯度的图，是否再访问原图取决于运算。</td></tr><tr><th scope="row">一张图上有多个 loss 要分别反传到不同参数</th><td>比如 GAN 里从同一个生成结果同时反传到 D 和 G（更常见的写法是用 detach，见第 04 章）</td></tr><tr><th scope="row">截断 BPTT 里跨段共享的那部分</th><td>序列被切段，段与段之间有共享的隐状态</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>retain_graph=True 的代价就是第七节量出来的那个数（这个例子里 44 MB 不释放）。只在最后一次反向时省掉它，像第三节那段代码那样：前面几次带 retain_graph=True，最后一次不带。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="autogradgrad-grad">九、autograd.grad：要梯度但不写进 .grad</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> torch</span>
+
+<span>x = torch.tensor([</span><span class="mi">3.0</span><span>], requires_grad=</span><span class="k">True</span><span>)</span>
+<span>f = x ** </span><span class="mi">3</span>
+
+<span>(g,) = torch.autograd.grad(f, x, create_graph=</span><span class="k">True</span><span>)   </span><span class="c1"># ⭐ 要二阶就得 create_graph</span>
+<span class="nb">print</span><span>(</span><span class="s2">"一阶 3x^2 在 x=3 处 ="</span><span>, g.item())</span>
+
+<span>(g2,) = torch.autograd.grad(g, x)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"二阶 6x  在 x=3 处 ="</span><span>, g2.item())</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"x.grad 还是"</span><span>, x.grad, </span><span class="s2">" ← autograd.grad 不往 .grad 里写"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">一阶 3x^2 在 x=3 处 = 27.0
+二阶 6x  在 x=3 处 = 18.0
+x.grad 还是 None  ← autograd.grad 不往 .grad 里写</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>两个函数的分工：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">loss.backward()</th><th scope="col">torch.autograd.grad(out, inputs)</th></tr></thead>
+  <tbody><tr><th scope="row">结果去哪</th><td>累加进每个叶子的 .grad</td><td>作为返回值给你，不碰任何 .grad</td></tr><tr><th scope="row">适合</th><td>训练循环（优化器就是读 .grad 的）</td><td>只想要梯度这个值：梯度惩罚、可视化、二阶</td></tr><tr><th scope="row">副作用</th><td>会和别处的累加混在一起</td><td>没有副作用</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><code>create_graph=True</code> 让这次求导也被记录，使梯度仍可用于高阶求导。未显式指定 <code>retain_graph</code> 时，其默认值取 <code>create_graph</code>；两者不是一个参数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">这一章连到哪里</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">相关的地方</th><th scope="col">为什么</th></tr></thead>
+  <tbody><tr><th scope="row">01 · 张量到底是什么</th><td>requires_grad 是说明书上的第六个字段，这一章是它展开的样子</td></tr><tr><th scope="row">03 · 三种就地操作报错</th><td>本章第七节说图「存下了每层的输入和权重」—— 你把那些张量就地改掉，就是下一章的三种报错</td></tr><tr><th scope="row">04 · detach 与 no_grad</th><td>本章讲图怎么建，下一步是三种「不让它建」的办法，以及它们断的不是一个东西</td></tr><tr><th scope="row">09 · 自己写一个 autograd 算子</th><td>本章的 grad_fn 节点你也可以自己写一个 —— 那时才真正明白「前向存什么、反向还什么」</td></tr><tr><th scope="row"><a href="14-Hooks与函数式变换.html">14 · Hooks 与函数式变换</a></th><td>继续区分观察梯度的 hook、保存张量的 hook，以及直接把求导作为函数调用。</td></tr><tr><th scope="row">ML 基础 15 · PyTorch 实战手册</th><td>「忘了 zero_grad() 训练完全不收敛」的机制就是第四节的累加；那份模板里 total += loss.item() 的 .item() 就是第八节的修法</td></tr><tr><th scope="row">ML 基础 08 · 反向传播</th><td>链式法则本身的数学。本章讲的是「框架怎么把它自动化」，不重复推导</td></tr><tr><th scope="row">AI 基础设施 09 · 显存优化全家桶</th><td>第七节量出「图存了 44 MB」之后的下一步：梯度检查点、offload、累加各省多少</td></tr><tr><th scope="row">ML 基础 18 · 挑战项目 A 手搓 mini-torch</th><td>读完这一章再去做那个项目，你要造的正是 grad_fn 和 AccumulateGrad</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 图是什么时候建的？「叶子」「中间结果」「grad_fn 节点」三个角色分别怎么认？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. AccumulateGrad 这个节点名说明了什么？它导致训练循环里必须写哪一行？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 第二次对同一个 loss backward() 的报错原文关键词是什么？被释放的到底是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 实测那段代码里，loss.backward(retain_graph=True) 跑两次之后 b.grad 是多少？为什么不是 6？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 中间结果的 .grad 为什么是 None？这是报错还是警告？想看它该怎么办？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. retain_grad() 和 retain_graph=True 的区别是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7. grad can be implicitly created only for scalar outputs 通常是因为什么？为什么不该用 backward(torch.ones_like(out)) 绕过？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8. 实测里一次前向为反向存下了多少个张量、多少 MB？把账拆开是哪两部分？为什么权重只存了 7 个而不是 8 个？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>9. 「训练跑着跑着显存越来越大」的典型写法是哪一行？正确的修法是什么（不是 retain_graph）？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>10. loss.backward() 和 torch.autograd.grad(...) 的结果分别去了哪里？create_graph=True 是干什么的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 图是前向的时候顺手记下来的，不是你定义的：默认梯度模式下，相关可微运算的输出带有 grad_fn。叶子：is_leaf==True、grad_fn is None，你自己造的（参数、输入），默认给需要梯度的叶子累积 .grad；非叶子可用 retain_grad 保留；中间结果：is_leaf==False、有 grad_fn，requires_grad 是继承来的；grad_fn 节点：真正的图，每个节点知道「怎么反着算」和「上游是谁（next_functions）」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 它叫「累加梯度」不叫「设置梯度」——backward() 做的是 x.grad += ... 而不是 =。所以训练循环里每一步必须 optimizer.zero_grad()，否则这一步的梯度是历史所有步的和，训练完全不收敛。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. Trying to backward through the graph a second time。被释放的不是图的结构，是节点为反向存下来的中间张量（原文：Saved intermediate values of the graph are freed）。默认释放是对的设计 —— 那些东西很占地方（实测 44.0 MB）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 12.0。两次求的是同一个导数（都是 6），但梯度是累加的，所以 .grad 变成 6+6=12。清零（b.grad = None）后重算才是 6.0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 因为一次前向有成千上万个中间张量，全存梯度会让显存翻倍而 99% 用不上。这是 UserWarning 不是报错，程序照跑、值就是 None ——所以写「梯度监控」打印中间层 .grad 会一路打印 None 而不报错。想看就在前向之后、反向之前调 t.retain_grad()（实测之后 y2.grad = tensor([1.])）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>6. retain_grad() 是让一个中间张量保留它的 .grad，代价是多存一个同样大的张量；retain_graph=True 是让整张图的中间存量不被释放，代价是那一整批（本例 44 MB）都不释放。名字差一个字母，做的事完全不同。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7. 99% 是忘了对 loss 求 .mean() 或 .sum()，(pred-y)2 是一个 batch 长度的向量。不该用 backward(torch.ones_like(out)) 绕过，因为那等价于求和而不是求平均 ——后果是有效学习率跟着 batch size 变**，换个 batch size 训练行为就变，而且不报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>8. 15 个张量、44.0 MB（8 层 Linear(1024,1024)、batch 512、float32）。拆开是：每层的输入 2 MB × 8 = 16 MB（算权重梯度要用）+ 每层的权重 4 MB × 7 = 28 MB（算输入梯度要用）。第一层权重不用存，因为输入 x 不要梯度、反向不需要再往回传；把 x 改成 requires_grad=True 立刻变成 16 个 / 48.0 MB。顺带两条：图的 44 MB 比模型参数本身的 32 MB 还多；图的大小和 batch size 成正比而参数不是，这就是「OOM 先调小 batch」为什么有效。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>9. <code>total_loss += loss</code> 把各批的图挂在总量上。只记数值时改为 <code>total_loss += loss.item()</code>；无须保留图。若想留在设备上累计，可以先 <code>detach()</code>。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>10. loss.backward() 把梯度累加进每个叶子的 .grad（优化器就是读 .grad 的）；torch.autograd.grad(...) 把梯度作为返回值给你、不碰任何 .grad（实测之后 x.grad 还是 None），没有副作用。create_graph=True 是让这次反向本身也被记账，这样算出的梯度才带 grad_fn、才能再求一次导（实测一阶 27.0、二阶 18.0）；它隐含 retain_graph=True，显存开销更大。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">本节回顾</h2>
+  <p>走神救援</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>默认梯度模式下，autograd 按实际执行的可微运算记录图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>反向通常释放保存的中间张量，不等于所有图结构立刻消失。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>梯度会累积；是否清零取决于这次是否要做梯度累积。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>retain_grad 保留某个中间张量的梯度，retain_graph 保留再次反向所需的中间值。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只做日志统计时取 loss.item()，避免把用于记录的数值与计算图绑在一起。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>下一节 03-三种就地操作报错.md</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="01-张量到底是什么.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">01</span>
+          <span class="chapter-card-title">张量：一块内存 + 一份说明书</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-三种就地操作报错.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03</span>
+          <span class="chapter-card-title">就地操作：三种报错，三个不同的原因</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

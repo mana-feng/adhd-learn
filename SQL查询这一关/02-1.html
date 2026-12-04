@@ -1,0 +1,1181 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>02-1 · 五种连接，一次跑完；ON 和 WHERE 在 LEFT JOIN 上不是一回事 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="02-1.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">02-1 · 五种连接，一次跑完；ON 和 WHERE 在 LEFT JOIN 上不是一回事</span>
+  <span class="prevnext"><a href="02-JOIN的几种语义.html" aria-label="上一页">←</a>
+  <a href="02-2.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 02-1</p>
+  <h1 id="page-title">02-1 · 五种连接，一次跑完；ON 和 WHERE 在 LEFT JOIN 上不是一回事</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>JOIN 是按条件做一次配对，结果行数可能比任何一张原表都多。三个用户、四张单（含一张孤儿单）的实测里，INNER、LEFT、RIGHT、FULL、CROSS 分别返回 3、4、4、5、12 行。同一个 status = 'paid' 条件写在 LEFT JOIN 的 ON 里得 3 行，写在 WHERE 里只剩 1 行：ON 决定配对，LEFT JOIN 再补 NULL，WHERE 最后筛选，拒绝 NULL 的右表谓词会淘汰补出来的行。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出五种连接各保留谁，解释实测里每个行数怎么来；按执行顺序解释 ON 和 WHERE 在 LEFT JOIN 上为什么结果不同；说出 LEFT JOIN … WHERE 右表非空键 IS NULL 为什么能做反连接。</p>
+  <p class="prereq"><strong>先修：</strong>01 一条查询是怎么跑的（八步执行顺序）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. JOIN 是按条件配对</a><a href="#s2">2. 五种连接，一次跑完</a><a href="#s3">3. ON 和 WHERE，在 LEFT JOIN 上不是一回事</a><a href="#s4">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把 LEFT JOIN 补出的 NULL 当成表里存着的数据。那一行是连接当场造出来的，WHERE 一筛就可能整行消失（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. JOIN 是按条件配对</h2>
+  <p>JOIN 不是「把两张表拼在一起」，是「按条件做一次配对」——配对的结果行数，可能比任何一张原表都多。一旦多出来，你后面所有的 SUM / COUNT / AVG 全部跟着放大，而数据库一个字都不会提醒你。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 五种连接，一次跑完</h2>
+  <p>三个用户、四张单，其中「阿花」一张单都没有，而 id=13 那张单挂在一个不存在的用户 99 上（孤儿行，真实系统里非常常见）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE users (id INT, name TEXT)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE orders(id INT, user_id INT, amount REAL)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO users VALUES(?,?)"</span><span>,</span>
+<span>               [(</span><span class="mi">1</span><span>, </span><span class="s2">"阿呆"</span><span>), (</span><span class="mi">2</span><span>, </span><span class="s2">"阿瓜"</span><span>), (</span><span class="mi">3</span><span>, </span><span class="s2">"阿花"</span><span>)])          </span><span class="c1"># 阿花没下过单</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO orders VALUES(?,?,?)"</span><span>,</span>
+<span>               [(</span><span class="mi">10</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">100.0</span><span>), (</span><span class="mi">11</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">50.0</span><span>), (</span><span class="mi">12</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">30.0</span><span>),</span>
+<span>                (</span><span class="mi">13</span><span>, </span><span class="mi">99</span><span>, </span><span class="mi">7.0</span><span>)])                                  </span><span class="c1"># user_id=99 是孤儿单</span>
+
+<span class="k">def</span><span class="nf"> n</span><span>(sql):</span>
+<span class="k">    return</span><span class="nb"> len</span><span>(db.execute(sql).fetchall())</span>
+
+<span>base = </span><span class="s2">"FROM users u {j} JOIN orders o ON o.user_id = u.id"</span>
+<span class="nb">print</span><span>(</span><span class="s2">"表里:"</span><span>, n(</span><span class="s2">"SELECT * FROM users"</span><span>), </span><span class="s2">"个用户,"</span><span>, n(</span><span class="s2">"SELECT * FROM orders"</span><span>), </span><span class="s2">"张单"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"INNER JOIN :"</span><span>, n(</span><span class="s2">"SELECT * "</span><span> + base.format(j=</span><span class="s2">"INNER"</span><span>)), </span><span class="s2">"行"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"LEFT  JOIN :"</span><span>, n(</span><span class="s2">"SELECT * "</span><span> + base.format(j=</span><span class="s2">"LEFT"</span><span>)),  </span><span class="s2">"行"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"RIGHT JOIN :"</span><span>, n(</span><span class="s2">"SELECT * "</span><span> + base.format(j=</span><span class="s2">"RIGHT"</span><span>)), </span><span class="s2">"行"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"FULL  JOIN :"</span><span>, n(</span><span class="s2">"SELECT * "</span><span> + base.format(j=</span><span class="s2">"FULL"</span><span>)),  </span><span class="s2">"行"</span><span>)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"CROSS JOIN :"</span><span>, n(</span><span class="s2">"SELECT * FROM users u CROSS JOIN orders o"</span><span>), </span><span class="s2">"行"</span><span>)</span>
+<span class="nb">print</span><span>()</span>
+<span class="nb">print</span><span>(</span><span class="s2">"LEFT JOIN 明细:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT u.name, o.id, o.amount "</span><span> + base.format(j=</span><span class="s2">"LEFT"</span><span>)):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">表里: 3 个用户, 4 张单
+INNER JOIN : 3 行
+LEFT  JOIN : 4 行
+RIGHT JOIN : 4 行
+FULL  JOIN : 5 行
+CROSS JOIN : 12 行
+
+LEFT JOIN 明细:
+   (&#39;阿呆&#39;, 10, 100.0)
+   (&#39;阿呆&#39;, 11, 50.0)
+   (&#39;阿瓜&#39;, 12, 30.0)
+   (&#39;阿花&#39;, None, None)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">写法</th><th scope="col">保留谁</th><th scope="col">上面为什么是这个数</th></tr></thead>
+  <tbody><tr><th scope="row">INNER JOIN</th><td>只保留配上对的</td><td>3 张单配上了人（13 号是孤儿，掉了）</td></tr><tr><th scope="row">LEFT JOIN</th><td>左表全留，右边没配上的补 NULL</td><td>3 + 阿花那一行 = 4</td></tr><tr><th scope="row">RIGHT JOIN</th><td>右表全留</td><td>3 + 孤儿单那一行 = 4</td></tr><tr><th scope="row">FULL JOIN</th><td>两边都全留</td><td>3 + 阿花 + 孤儿单 = 5</td></tr><tr><th scope="row">CROSS JOIN</th><td>不配对，每一对组合都要</td><td>3 × 4 = 12</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>LEFT JOIN 补出来的那一行不是空行，是「左边有、右边所有列都是 NULL」的一行。('阿花', None, None) 里那两个 None 不是数据库里存着的 NULL —— 表里根本没有那一行，是连接当场造出来的。04 章会讲这个区别为什么要紧。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>SQLite 3.39.0 起支持 RIGHT / FULL OUTER JOIN；上面 3.50.4 是原文环境记录。MySQL 8.4 仍没有原生 FULL OUTER JOIN，不是“只有老版本没有”。不能把两边 LEFT JOIN 后简单 UNION 当通用等价改写：UNION 会去重，而 SQL 结果通常保留重复；直接 UNION ALL 又可能重复计入匹配行。若需仿真，必须另行验证重复与未匹配行，本节继续使用 SQLite 原生 FULL JOIN，不在这里给未经边界核验的替代代码。RIGHT JOIN 可调换两表用 LEFT JOIN 表达对应保留侧，但列投影与 USING/NATURAL 合列结果也需核对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>版本依据：</strong>SQLite 3.39.0 发布说明、MySQL 8.4 JOIN 语法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. ON 和 WHERE，在 LEFT JOIN 上不是一回事</h2>
+  <p>这是全章最容易被忽略、后果又最具体的一条。同样一个 status='paid' 条件，写在 ON 里和写在 WHERE 里，结果完全不同：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE users (id INT, name TEXT)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE orders(id INT, user_id INT, amount REAL, status TEXT)"</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO users VALUES(?,?)"</span><span>,</span>
+<span>               [(</span><span class="mi">1</span><span>, </span><span class="s2">"阿呆"</span><span>), (</span><span class="mi">2</span><span>, </span><span class="s2">"阿瓜"</span><span>), (</span><span class="mi">3</span><span>, </span><span class="s2">"阿花"</span><span>)])</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO orders VALUES(?,?,?,?)"</span><span>,</span>
+<span>               [(</span><span class="mi">10</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">100.0</span><span>, </span><span class="s2">"paid"</span><span>), (</span><span class="mi">11</span><span>, </span><span class="mi">1</span><span>, </span><span class="mi">50.0</span><span>, </span><span class="s2">"refunded"</span><span>),</span>
+<span>                (</span><span class="mi">12</span><span>, </span><span class="mi">2</span><span>, </span><span class="mi">30.0</span><span>, </span><span class="s2">"refunded"</span><span>)])          </span><span class="c1"># 阿花一张单都没有</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"① LEFT JOIN，条件写在 ON 里:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT u.name, o.id, o.amount FROM users u "</span>
+<span class="s2">                    "LEFT JOIN orders o ON o.user_id = u.id AND o.status = 'paid'"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"② LEFT JOIN，同样的条件写在 WHERE 里:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT u.name, o.id, o.amount FROM users u "</span>
+<span class="s2">                    "LEFT JOIN orders o ON o.user_id = u.id WHERE o.status = 'paid'"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"③ INNER JOIN + WHERE（和 ② 一模一样）:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT u.name, o.id, o.amount FROM users u "</span>
+<span class="s2">                    "JOIN orders o ON o.user_id = u.id WHERE o.status = 'paid'"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"④ 找「一张单都没有」的人 —— WHERE 右表列 IS NULL 是合法用法:"</span><span>)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT u.name FROM users u "</span>
+<span class="s2">                    "LEFT JOIN orders o ON o.user_id = u.id WHERE o.id IS NULL"</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"  "</span><span>, r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">① LEFT JOIN，条件写在 ON 里:
+   (&#39;阿呆&#39;, 10, 100.0)
+   (&#39;阿瓜&#39;, None, None)
+   (&#39;阿花&#39;, None, None)
+② LEFT JOIN，同样的条件写在 WHERE 里:
+   (&#39;阿呆&#39;, 10, 100.0)
+③ INNER JOIN + WHERE（和 ② 一模一样）:
+   (&#39;阿呆&#39;, 10, 100.0)
+④ 找「一张单都没有」的人 —— WHERE 右表列 IS NULL 是合法用法:
+   (&#39;阿花&#39;,)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三行 vs 一行。原因就是 01 章那张八步表：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">条件在哪一步生效</th><th scope="col">后果</th></tr></thead>
+  <tbody><tr><th scope="row">写在 ON 里</th><td>第①步，配对的时候</td><td>阿瓜配不上 paid 的单 → 右边补 NULL，他这一行还在</td></tr><tr><th scope="row">写在 WHERE 里</th><td>第②步，配对完之后逐行筛</td><td>阿瓜那行的 o.status 是 NULL，NULL='paid' 判不出真 → 整行被扔</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>判据（按执行顺序记）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ON 决定左右行怎样配对；LEFT JOIN 再给没有配对的左表行补上右侧 NULL；最后 WHERE 才筛选这些结果行。只有当 WHERE 里的右表谓词拒绝 NULL时，补出来的行才会被淘汰，此时结果才可能与写成相应 INNER JOIN 相同。实跑里 ② 和 ③ 一样，是因为 o.status = 'paid' 在右侧为 NULL 时不是 TRUE。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>反过来，接受 NULL 的条件不一定淘汰扩展行。例如 WHERE o.status = 'paid' OR o.id IS NULL 会同时保留「已支付的订单」和「完全没有订单的用户」。所以不能把「右表列出现在 WHERE」直接等同于「必然退化」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>对 INNER JOIN 则完全没区别：两边都要配上对，条件写哪儿结果一样。所以这个坑是这样长出来的：先写了个 INNER JOIN，条件顺手放进 WHERE，一切正常；后来需求变成「没有单的人也要出现在报表里」，于是把 INNER 改成 LEFT —— 只改了一个词，WHERE 忘了动。报表还是少那几个人，而且不报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一种常见的 NULL 接受写法是第④种：LEFT JOIN 之后检查 WHERE 右表非空键 IS NULL。它保留的正是右侧没有配对、因而被补上 NULL 的行，可用来做「反连接」（找左边有、右边没有的）。这里应检查右表中「匹配成功时必定非空」的键，例如主键；它不是唯一的例外，也不是在利用所谓的必然退化。05 章还会再用它一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="polish-figure lesson-figure-display wb-fig"><img src="../assets/polish-sql-query-figures/left-join-filter.svg" width="288" height="695" loading="lazy" alt="沿用原页三个用户：阿呆有paid和refunded订单，阿瓜只有refunded订单，阿花无订单。paid条件放ON时保留阿呆的paid单并为另两人补NULL，得到三行；放WHERE时只剩阿呆的paid单一行。"><figcaption>LEFT JOIN：在哪一步筛 — 同样的右表条件 o.status = 'paid'：放在 ON 得 3 行，放在 WHERE 得 1 行。该结论针对这个拒绝 NULL 的条件；不要推广成所有 WHERE 条件都会消除外连接。</figcaption></figure>
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>JOIN 不是「拼表」，是按条件配对，配出来的行数可能比任何一张原表都多。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第一条要背的是执行顺序：</strong>ON 决定配对，LEFT JOIN 给未匹配行补右侧 NULL，WHERE 最后筛选。若 WHERE 中的右表谓词拒绝 NULL，未匹配行会消失，结果才可能与相应 INNER JOIN 相同。常见事故是需求从「只看有订单的人」改成「没单的人也要出现」时，只把 INNER 改成 LEFT，却保留了会拒绝 NULL 的 WHERE 条件，报表少人且不报错。若条件接受 NULL，例如检查一个匹配成功时必定非空的右表键 IS NULL，或使用能让扩展行成立的 OR，这些行仍可保留；反连接只是这种语义的一种常见应用，不是唯一例外。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>01-一条查询是怎么跑的.html｜为什么：第 3 节 ON / WHERE 的区别，直接就是那一章八步表的推论：ON 在第①步，WHERE 在第②步</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>04-NULL与三值逻辑.html｜为什么：本章两处依赖它：LEFT JOIN 补出来的 NULL 会让 WHERE 整行落空；连接键是 NULL 时永远配不上对</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>02-2 讲本章的正题扇出：顺手连一张表，求和就变大了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 三个用户、四张单（含一张孤儿单、一个没下过单的人）那组实测里，五种连接各返回几行？每个数字怎么来的？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 同一个 status='paid' 条件，写在 LEFT JOIN 的 ON 里和 WHERE 里，实跑分别返回几行？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 请按顺序解释 ON 配对、LEFT JOIN 补 NULL、WHERE 后筛选。什么样的右表谓词才会淘汰未匹配行？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. LEFT JOIN … WHERE 右表非空键 IS NULL 为什么能保留右侧没有匹配的扩展行？为什么不能把它说成唯一例外？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. INNER 3（3 张单配上了人，孤儿单掉了）、LEFT 4（3 + 阿花补 NULL 那行）、RIGHT 4（3 + 孤儿单）、FULL 5（3 + 阿花 + 孤儿单）、CROSS 12（3 × 4，不配对）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 写在 ON 里 3 行（阿呆有 paid 单，阿瓜和阿花右边补 NULL，行还在）；写在 WHERE 里 1 行，和 INNER JOIN + WHERE 输出一模一样。因为 ON 在第①步配对时生效，WHERE 在第②步逐行筛 —— 补出来的 NULL 让 NULL='paid' 判不出真，整行被扔。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. ON 决定配对，LEFT JOIN 给未匹配的左表行补右侧 NULL，WHERE 再筛选结果。只有拒绝这些 NULL 的右表谓词才会淘汰未匹配行，此时结果才可能与相应 INNER JOIN 相同；接受 NULL 的条件（例如带 OR ... IS NULL）仍可能保留扩展行。常见来路：本来是 INNER JOIN（条件写哪儿都一样），后来需求变成「没单的人也要出现」，把 INNER 改成 LEFT —— 只改了一个词，WHERE 忘了动，报表还是少人且不报错。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 因为它是一个常见的 NULL 接受条件：先 LEFT JOIN 让没配上的补 NULL，再用 WHERE 右表非空键 IS NULL 把这些「右边没有」的挑出来。要检查匹配成功时必定非空的列；IS NULL 不是唯一能保留扩展行的条件。实跑返回 ('阿花',)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="02-JOIN的几种语义.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02</span>
+          <span class="chapter-card-title">JOIN 的几种语义，和扇出这个隐形杀手</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="02-2.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">02-2</span>
+          <span class="chapter-card-title">扇出：SUM 从 150 变成 250</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

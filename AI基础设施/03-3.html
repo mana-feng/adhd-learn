@@ -1,0 +1,1445 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>03-3 · 训练显存花在哪？推理为什么也可能不够；动手估算 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="03-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">03-3 · 训练显存花在哪？推理为什么也可能不够；动手估算</span>
+  <span class="prevnext"><a href="03-2.html" aria-label="上一页">←</a>
+  <a href="03-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 03-3</p>
+  <h1 id="page-title">03-3 · 训练显存花在哪？推理为什么也可能不够；动手估算</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>训练显存分四大块：7B 模型参数 14 GB、梯度 14 GB、优化器状态 84 GB（每参数 12 字节，最大）、激活几 GB 到几十 GB，只有激活随 batch 变。推理不存梯度和优化器状态，但要为前文保留 KV 缓存，14 GB 的权重放得下，十几条请求的 KV 一起进来仍可能报显存不足。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>算出一个模型训练时四大块各占多少显存；说出优化器状态为什么是每参数 12 字节；用两段程序估算推理和训练显存，说出粗估还漏了哪些开销。</p>
+  <p class="prereq"><strong>先修：</strong>03-2；ML 基础 08 章（缓存激活）、09 章（Adam 的 m、v）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 训练显存到底花在哪</a><a href="#s2">2. 同样是 7B，推理显存为什么也可能不够？</a><a href="#s3">3. 动手：估算你的模型要多少显存</a><a href="#s4">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为显存不够就减小 batch。四大块里只有激活和 batch 有关，参数、梯度和优化器状态一字节都不会少（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 训练显存到底花在哪</h2>
+  <p>先看训练。同一个教学模型有 7B（70 亿）个参数。以下假设 BF16 参数和梯度各有一份，同时保留 FP32 主权重及 Adam 的两份状态。按十进制，1 GB = 10⁹ 字节。实际精度、分片和状态布局不同，需重新核算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">项目</th><th scope="col">计算方式</th><th scope="col">7B 模型</th></tr></thead>
+  <tbody><tr><th scope="row">模型参数</th><td>P × 2 字节（BF16）</td><td>14 GB</td></tr><tr><th scope="row">梯度</th><td>P × 2 字节</td><td>14 GB</td></tr><tr><th scope="row">优化器状态</th><td>P × 12 字节</td><td>84 GB</td></tr><tr><th scope="row">激活值</th><td>取决于 batch/序列</td><td>几 GB ~ 几十 GB</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本例采用的 BF16 混合精度存储方案（第 6 章）需要维护：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">内容</th><th scope="col">精度</th><th scope="col">字节/参数</th></tr></thead>
+  <tbody><tr><th scope="row">FP32 主权重副本</th><td>FP32</td><td>4</td></tr><tr><th scope="row">Adam 一阶动量 m</th><td>FP32</td><td>4</td></tr><tr><th scope="row">Adam 二阶动量 v</th><td>FP32</td><td>4</td></tr><tr><th scope="row">合计</th><td>12</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>加上 BF16 的参数（2）和梯度（2），总共 16 字节/参数。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>一个好记的经验公式：</strong><span class="katex-display"><span class="katex"><span class="katex-mathml"><math xmlns="http://www.w3.org/1998/Math/MathML" display="block"><semantics><mrow><mtext>训练显存(GB)</mtext><mo>≈</mo><mn>16</mn><mo>×</mo><mtext>参数量(B)</mtext><mo>+</mo><mtext>激活</mtext></mrow><annotation encoding="application/x-tex">\text{训练显存(GB)} \approx 16 \times \text{参数量(B)} + \text{激活}</annotation></semantics></math></span><span class="katex-html" aria-hidden="true"><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord text"><span class="mord cjk_fallback">训练显存</span><span class="mord">(GB)</span></span><span class="mspace" style="margin-right:0.2778em;"></span><span class="mrel">≈</span><span class="mspace" style="margin-right:0.2778em;"></span></span><span class="base"><span class="strut" style="height:0.7278em;vertical-align:-0.0833em;"></span><span class="mord">16</span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">×</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:1em;vertical-align:-0.25em;"></span><span class="mord text"><span class="mord cjk_fallback">参数量</span><span class="mord">(B)</span></span><span class="mspace" style="margin-right:0.2222em;"></span><span class="mbin">+</span><span class="mspace" style="margin-right:0.2222em;"></span></span><span class="base"><span class="strut" style="height:0.6833em;"></span><span class="mord text"><span class="mord cjk_fallback">激活</span></span></span></span></span></span></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>7B → 112 GB（一张 80G 卡装不下）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>70B → 1120 GB（静态状态至少按 14 张 80G 卡的总容量核算，还没算激活）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>若换成不带动量的 SGD，就没有 Adam 的 m、v 两份状态。优化器、主权重与梯度以实际实现为准；不要把上表用在任何训练方案上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>和<a href="01-AI-Infra在解决什么问题.html#3">第 01 章</a>对账时，这里的 84 GB 包含 28 GB 主权重与 56 GB Adam 状态。按两种分组核算，常驻部分合计都是 112 GB。用 <a href="https://huggingface.co/spaces/nanotron/ultrascale-playbook" target="_blank" rel="noopener">Hugging Face 的交互估算</a>比较时，先匹配参数、梯度和优化器各自的 dtype 与分片方式，再比较同类条目。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>算一算</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>固定架构下，每层每个 token 要保存的激活元素数，可用 hidden_size 的若干倍做粗估</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>激活字节数粗估 ≈ 每卡 microbatch × 序列长度 × hidden × 层数 × 每元素字节数 × 经验系数</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型、序列和保存策略固定时，这部分估算值随每卡 microbatch 成比例变化</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>→ 减小 batch 主要影响激活，也可能影响临时工作区与通信缓冲</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>→ 固定模型、精度和分片时，参数、梯度和优化器状态的持久大小不随 microbatch 改变</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这解释了第 1 章的疑问。显存不足（Out of Memory，OOM）若发生在保存激活或申请临时缓冲时，减小 microbatch 可能有帮助。若优化器状态本身已经超出容量，microbatch 调到 1 也装不下，需再看 ZeRO 等改变持久状态占用的方法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 同样是 7B，推理显存为什么也可能不够？</h2>
+  <p>这个模型只做推理时，无需存训练用的梯度和优化器状态。但生成下一步时，注意力需要前文的 K、V 向量。把这些中间结果留给下一步复用，就得到键值缓存（Key–Value Cache，KV Cache）。它占着空间，直到请求结束并释放或由服务回收。先取一个教学快照，列出同一时刻并存的四笔账。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>同一 7B 模型的推理账本（GB）</caption>
+  <thead><tr><th scope="col">显存项</th><th scope="col">2 条请求</th><th scope="col">16 条请求</th></tr></thead>
+  <tbody><tr><th scope="row">权重</th><td>14.000</td><td>14.000</td></tr><tr><th scope="row">KV 缓存</th><td>1.049</td><td>8.389</td></tr><tr><th scope="row">激活</th><td>2.000</td><td>2.000</td></tr><tr><th scope="row">工作区</th><td>1.000</td><td>1.000</td></tr><tr><th scope="row">合计</th><td>18.049</td><td>25.389</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一个模型副本的权重被请求共用，70 亿 × 2 字节 = 14 GB。每条请求已缓存 4,000 个 token，彼此不共享缓存。假设为当前在用的中间张量（激活）留 2 GB，为算子用完可复用的临时缓冲（工作区）留 1 GB。预算为 24 GB，两条请求账面放得下，十六条则超出预算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>复算 KV。演示模型有 32 层、每层 8 个 KV 头，每个头为每个 token 存 K、V 两个向量，每个向量各 128 个元素，BF16 每元素 2 字节。于是每个 token 的 KV 大小是 32 × 8 × 2 × 128 × 2 = 131,072 字节。两条请求乘 8,000 得 1,048,576,000 字节，十六条乘 64,000 得 8,388,608,000 字节。按 10⁹ 字节换算为表中的 GB，再各加权重 14 GB 和预留的 3 GB。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里的「头」可先理解为分别保存一份向量的组；第 16 章会展开它的形状和分组。真实服务的激活与工作区会随阶段、批量和算子变动，还要看缓存分块、运行时和峰值。已预分配的 KV 池也可能大于表中的有效数据量。比较时对同一时刻的占用求和，避免将同一片缓存或不同时刻的峰值重复计算。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>前段提示处理（Prefill）读入已有文本并建立缓存，随后解码（Decode）逐步生成并追加缓存。更大的 KV 容量预算可能让更多请求一起运行，首 token 时间和输出间隔仍要另测。阶段和服务指标分别见第 15 章和第 20 章。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 动手：估算你的模型要多少显存</h2>
+  <p>下方第一个程序复算推理表，无需 GPU。先把每个 token 的 KV 算成字节，再按并行请求数和长度累加，最后换成 GB 与 24 GB 对比。运行后两行分别给出 18.049 GB 和 25.389 GB；试着把 16 改成 8，看看合计变多少。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span>bytes_per_token = </span><span class="mi">32</span><span> * </span><span class="mi">8</span><span> * </span><span class="mi">2</span><span> * </span><span class="mi">128</span><span> * </span><span class="mi">2</span>
+<span>tokens_per_request = </span><span class="mi">4000</span>
+<span>weights_gb = </span><span class="mi">7_000_000_000</span><span> * </span><span class="mi">2</span><span> / </span><span class="mi">1e9</span>
+<span>activations_gb = </span><span class="mi">2</span>
+<span>workspace_gb = </span><span class="mi">1</span>
+<span>budget_gb = </span><span class="mi">24</span>
+
+<span class="k">for</span><span> requests </span><span class="k">in</span><span> (</span><span class="mi">2</span><span>, </span><span class="mi">16</span><span>):</span>
+<span>    kv_gb = requests * tokens_per_request * bytes_per_token / </span><span class="mi">1e9</span>
+<span>    total_gb = weights_gb + kv_gb + activations_gb + workspace_gb</span>
+<span>    status = </span><span class="s2">"可容纳"</span><span class="k"> if</span><span> total_gb &#x3C;= budget_gb </span><span class="k">else</span><span class="s2"> "超出容量"</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"</span><span>{requests}</span><span class="s2"> 条：KV </span><span>{kv_gb</span><span class="k">:.3f</span><span>}</span><span class="s2"> GB，合计 </span><span>{total_gb</span><span class="k">:.3f</span><span>}</span><span class="s2"> GB，</span><span>{status}</span><span class="s2">"</span><span>)</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第二个程序回到训练。它把前表中的参数、梯度和优化器状态三项相加，再用 Megatron 论文给出的线性项估算激活。该项已按 16 位张量及相应掩码的字节计，不含显式注意力矩阵的二次项，也不是所有模型实现的峰值。<a href="https://arxiv.org/abs/2205.05198" target="_blank" rel="noopener">依据：Korthikanti 等，§4.1</a>这里的 batch 指每卡一次前向送入的 microbatch，结果只用来判断量级。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">def</span><span class="nf"> estimate_training_memory</span><span>(params_B, batch, seq_len, hidden, layers,</span>
+<span>                             optimizer=</span><span class="s2">"adam"</span><span>, grad_ckpt=</span><span class="k">False</span><span>):</span>
+<span class="s2">    """返回 GB。粗估，用于判断量级和选并行策略。"""</span>
+<span>    P = params_B * </span><span class="mi">1e9</span>
+<span>    weights = P * </span><span class="mi">2</span><span> / </span><span class="mi">1e9</span><span class="c1">                       # BF16 参数</span>
+<span>    grads   = P * </span><span class="mi">2</span><span> / </span><span class="mi">1e9</span><span class="c1">                       # BF16 梯度</span>
+<span>    opt     = P * (</span><span class="mi">12</span><span class="k"> if</span><span> optimizer == </span><span class="s2">"adam"</span><span class="k"> else</span><span class="mi"> 4</span><span>) / </span><span class="mi">1e9</span>
+
+<span class="c1">    # 激活：不用激活检查点时，每层线性项为 34 × 序列长度 × 微批大小 × 隐藏维度，单位为字节</span>
+<span>    per_layer = batch * seq_len * hidden * </span><span class="mi">34</span><span> / </span><span class="mi">1e9</span>
+<span>    acts = per_layer * (layers ** </span><span class="mi">0.5</span><span class="k"> if</span><span> grad_ckpt </span><span class="k">else</span><span> layers)</span>
+<span class="c1">    #                    ↑ 检查点后约降到 √层数 量级</span>
+
+<span>    total = weights + grads + opt + acts</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"参数 </span><span>{weights</span><span class="k">:6.1f</span><span>}</span><span class="s2"> GB | 梯度 </span><span>{grads</span><span class="k">:6.1f</span><span>}</span><span class="s2"> GB | "</span>
+<span class="k">          f</span><span class="s2">"优化器 </span><span>{opt</span><span class="k">:6.1f</span><span>}</span><span class="s2"> GB | 激活 </span><span>{acts</span><span class="k">:6.1f</span><span>}</span><span class="s2"> GB"</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"合计 ≈ </span><span>{total</span><span class="k">:.1f</span><span>}</span><span class="s2"> GB"</span><span>)</span>
+<span class="k">    return</span><span> total</span>
+
+<span class="c1"># 7B，batch=4，seq=2048</span>
+<span>estimate_training_memory(</span><span class="mi">7</span><span>, </span><span class="mi">4</span><span>, </span><span class="mi">2048</span><span>, </span><span class="mi">4096</span><span>, </span><span class="mi">32</span><span>)</span>
+<span class="c1"># 参数   14.0 GB | 梯度   14.0 GB | 优化器   84.0 GB | 激活   36.5 GB</span>
+<span class="c1"># 合计 ≈ 148.5 GB；激活仅计线性项，尚未含工作区</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>这是粗估，实际还要核对分配器保留与碎片、通信缓冲、CUDA 运行环境、临时工作区。上面的四项之和没有包含这些开销。余量要根据目标配置实测，不能拿一个固定百分比替代峰值记录。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>训练要核算参数、梯度、优化器状态和激活。推理换成权重、KV、激活与工作区的峰值账。容量有余量时，还要单独检查带宽与实际服务延迟。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础第 8 章 要缓存激活｜这里的位置：激活显存的来源</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>ML 基础第 9 章 Adam 的 m、v｜这里的位置：优化器状态 12 字节的来源</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>03-4 讲「带宽墙」是什么意思，以及由此推出的优化地图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 训练显存的四大块是什么？7B 模型各占多少？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 优化器状态为什么是 12 字节/参数？训练显存的经验公式是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 四大块里哪一块和 batch 有关？这修正了什么错误直觉？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 训练与推理账里各有什么？为何 14 GB 的权重能装下，十六条请求仍会超过本例预算？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 参数（14GB）、梯度（14GB）、优化器状态（84GB，最大）、激活（几 GB~几十 GB）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. FP32 主权重副本 4 + Adam 的 m 4 + v 4 = 12。加上 BF16 参数 2 和梯度 2 共 16。经验公式：训练显存(GB) ≈ 16 × 参数量(B) + 激活。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 激活通常随每卡 microbatch 增长，临时工作区也可能变化。固定模型、精度和分片时，减小 microbatch 不会减掉优化器状态。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 训练还要保留梯度和优化器状态。推理要留权重、KV、活跃的激活和工作区。十六条请求的 KV 约 8.389 GB，再加 14 + 2 + 1 = 17 GB，共 25.389 GB。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="03-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-2</span>
+          <span class="chapter-card-title">常见操作的算术强度：一百万次加法，时间花在哪</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="03-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">03-4</span>
+          <span class="chapter-card-title">「带宽墙」是什么意思？由此推出的优化地图</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

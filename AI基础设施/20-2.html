@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>20-2 · RadixAttention：用基数树索引共享前缀 · AI基础设施</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+<link rel="stylesheet" href="../assets/lesson-figures.css">
+</head><body class="lesson-page" data-module="AI基础设施" data-progress-key="aiinfra" data-progress-file="20-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">20-2 · RadixAttention：用基数树索引共享前缀</span>
+  <span class="prevnext"><a href="20-1.html" aria-label="上一页">←</a>
+  <a href="20-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI基础设施 · 20-2</p>
+  <h1 id="page-title">20-2 · RadixAttention：用基数树索引共享前缀</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>块哈希和 RadixAttention 都能复用分叉前的 KV。前者按完整块查找，后者用基数树组织相同的前缀。是否值得换引擎，要看目标负载的命中、延迟和成本。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出 块哈希与基数树怎样复用前缀；判断一类负载该不该关心 RadixAttention。</p>
+  <p class="prereq"><strong>先修：</strong>20-1；16 章（前缀缓存）、17 章（块共享）。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 3 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 两种办法怎样索引相同的前缀</a><a href="#s2">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>因为某个框架有 RadixAttention 就选它。请求之间没有共享前缀时，它带不来收益（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 两种办法怎样索引相同的前缀</h2>
+  <p>第 16 章讲为什么能复用 KV，<a href="17-4.html">第 17-4 页</a>给出了块哈希示例。vLLM 的缓存键含父块哈希、当前块的 token 和必要的额外标识。请求在哪儿分叉都可以复用仍在缓存里的共同完整块，分叉所在的未满公共块则不能通过这条路径命中。<a href="https://docs.vllm.ai/en/latest/design/prefix_caching/" target="_blank" rel="noopener">依据：vLLM 前缀缓存设计</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<figure class="dia wb-fig">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-16 -16 732 328" role="img" aria-label="Agent 负载的前缀树结构：共享的系统提示词在根部，用户问题分叉，工具调用再分叉" class="wb-svg" data-wb-styled="1" style="--wb-max-w:700px" data-wb-wide="1">
+<path aria-hidden="true" d="M2 3 Q345.6 -2 718 3 L717 313 Q396 318 2 313 Z" stroke="var(--wb-rule,#b8b3a6)" fill="var(--wb-board,#fffcf3)" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round" data-wb-frame="1" transform="translate(-10 -10)" />
+<text x="350" y="22" font-size="13" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">真实 Agent 负载不是一条链，是一棵树</text>
+<rect x="250" y="38" width="200" height="34" rx="8" fill="var(--wb-orange,#ffedd5)" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.8" />
+<text x="350" y="60" font-size="11.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="700">系统提示词 2000 token</text>
+<text x="596" y="60" font-size="11" text-anchor="start" fill="var(--wb-orange-ink,#944618)" font-weight="600">所有请求共用</text>
+<line x1="350" y1="72" x2="350" y2="92" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.6" />
+<line x1="210" y1="92" x2="490" y2="92" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.6" />
+<line x1="210" y1="92" x2="210" y2="110" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.6" />
+<polygon points="210,118 205.5,110 214.5,110" fill="var(--wb-orange-ink,#944618)" />
+<line x1="490" y1="92" x2="490" y2="110" stroke="var(--wb-orange-ink,#944618)" stroke-width="1.6" />
+<polygon points="490,118 485.5,110 494.5,110" fill="var(--wb-orange-ink,#944618)" />
+<rect x="120" y="118" width="180" height="34" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<text x="210" y="140" font-size="11.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">用户问题 A</text>
+<rect x="400" y="118" width="180" height="34" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<text x="490" y="140" font-size="11.5" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">用户问题 B</text>
+<text x="596" y="140" font-size="11" text-anchor="start" fill="var(--wb-sub,#586878)" font-weight="normal">第一次分叉</text>
+<line x1="210" y1="152" x2="210" y2="172" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<line x1="115" y1="172" x2="285" y2="172" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<line x1="115" y1="172" x2="115" y2="190" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<polygon points="115,198 110.5,190 119.5,190" fill="var(--wb-rule,#b8b3a6)" />
+<line x1="285" y1="172" x2="285" y2="190" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<polygon points="285,198 280.5,190 289.5,190" fill="var(--wb-rule,#b8b3a6)" />
+<line x1="490" y1="152" x2="490" y2="190" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.6" />
+<polygon points="490,198 485.5,190 494.5,190" fill="var(--wb-rule,#b8b3a6)" />
+<rect x="40" y="198" width="150" height="34" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.4" />
+<text x="115" y="220" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">工具调用 → 结果 1</text>
+<rect x="210" y="198" width="150" height="34" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.4" />
+<text x="285" y="220" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">工具调用 → 结果 2</text>
+<rect x="400" y="198" width="180" height="34" rx="8" fill="var(--wb-board,#fffcf3)" stroke="var(--wb-rule,#b8b3a6)" stroke-width="1.4" />
+<text x="490" y="220" font-size="11" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="normal">继续追问</text>
+<text x="596" y="220" font-size="11" text-anchor="start" fill="var(--wb-sub,#586878)" font-weight="normal">第二次分叉</text>
+<text x="350" y="258" font-size="12" text-anchor="middle" fill="var(--wb-ink,#344453)" font-weight="600">⭐ 沿树往下走，能匹配多远就复用多远 —— 只有分叉之后的部分才要重新算</text>
+<text x="350" y="280" font-size="11.5" text-anchor="middle" fill="var(--wb-sub,#586878)" font-weight="normal">⚠️ 缓存满了只能淘汰叶子：父节点还被别的分支用着</text>
+</svg>
+
+<figcaption>不同请求可共享分叉前的 KV。块哈希和基数树都能复用这部分前缀，但匹配的边界可能不同。</figcaption></figure>
+
+
+
+
+
+
+
+<p>RadixAttention 把这些前缀显式组织为基数树（radix tree）。一条边可以代表多个 token；新请求在边的中间分叉时，索引可沿共享部分拆边。原论文按 token 说明；实际 SGLang 的匹配粒度还要核对版本与 <code>page_size</code> 配置。<a href="https://arxiv.org/abs/2312.07104" target="_blank" rel="noopener">依据：SGLang 论文 §4</a></p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>用同一组输入比较：</strong>块大小为 4，请求共享前 6 个 token，然后分叉。按完整块复用时命中前 4 个；若树缓存按单 token 对齐且 6 个位置均已缓存，就能命中前 6 个。这个差值不是固定提速，也不保证线上恰好有这些缓存。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">机制</th><th scope="col">块哈希</th><th scope="col">RadixAttention</th></tr></thead>
+  <tbody><tr><th scope="row">匹配</th><td>按完整块查找，可共享分叉前的完整块</td><td>显式树索引，可在对齐边界拆分树边</td></tr><tr><th scope="row">淘汰</th><td>按块管理可淘汰项</td><td>原方案按 LRU 选择未被引用的叶子，保留仍有分支的父节点</td></tr><tr><th scope="row">调度</th><td>也能提供前缀命中信息</td><td>可用树上匹配长度做调度信号，例如优先处理匹配更长的请求</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>在同负载下比较可复用的 token、首 token 时间和排队。没有共享前缀的负载不会从 KV 前缀复用中获益。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>顺带一条容易漏掉的能力：</strong>如果你要在一个基座上热挂多个 LoRA 适配器 （多租户各自微调一份），主流引擎大多支持这类&quot;多 LoRA 服务&quot; —— 它省的是&quot;每个租户开一份完整实例&quot;的显存。有这个需求的话，选型时要单独确认。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">回顾与衔接</h2>
+  <p>RadixAttention 该不该在意，看的不是「哪个框架有这功能」，而是你的请求之间到底有多少共享前缀——不共享就都白搭。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="16-5.html">第 16 章 前缀缓存</a>｜这里的位置：先判断负载有没有重复前缀</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><a href="17-4.html">第 17 章 块共享</a>｜这里的位置：完整块哈希与显式基数树都能复用共同前缀</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>《智能体工程教程》11 检索与 RAG 提示词怎么拼｜这里的位置：决定了你的请求之间有多少共享前缀 —— 而那正是 RadixAttention / 前缀缓存能不能生效的前提</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>20-3 讲在优化之前，先定义谁算达标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 块哈希与基数树怎样复用前缀是什么？为什么它只淘汰叶子？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 判断该不该关心 RadixAttention，真正要看的是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 普通前缀缓存的匹配是线性的（从头比对，命中一条前缀）；RadixAttention 把 KV Cache 的索引组织成一棵基数树，分叉点是自动被发现的，沿树往下能匹配多远就复用多远，只有分叉之后的部分才重新 Prefill。只淘汰叶子是因为父节点还被别的分支用着。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 看你的请求之间到底有多少共享前缀——不是&quot;哪个框架有这个功能&quot;。一点都不共享，两者都白搭；而这件事在换引擎之前就能自己统计出来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="20-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">20-1</span>
+          <span class="chapter-card-title">推理引擎怎么选？四个问题</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="20-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">20-3</span>
+          <span class="chapter-card-title">先定 SLO，再谈优化：TTFT、TPOT 与达标率</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+<script src="../assets/diagram-reader.js"></script>
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,1522 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-2 · 把质量维度写成断言；每一个 WHERE 都要有人负责解释 · SQL查询这一关</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="SQL查询这一关" data-progress-key="sql-progress" data-progress-file="10-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-2 · 把质量维度写成断言；每一个 WHERE 都要有人负责解释</span>
+  <span class="prevnext"><a href="10-1.html" aria-label="上一页">←</a>
+  <a href="10-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">SQL查询这一关 · 10-2</p>
+  <h1 id="page-title">10-2 · 把质量维度写成断言；每一个 WHERE 都要有人负责解释</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>能自动查的五个质量维度写成「维度 / 实测 / 期望 / 结论」四列的断言，用 SUM(CASE WHEN 坏 THEN 1 ELSE 0 END) 数坏行；准确性写不出 SQL 断言。第三层口径对应三个查询动作：差集核对看一共挡掉多少（十万行里 81.9%），留一法看每条 WHERE 的边际责任（条件重叠，不能逐条累加），分桶对比看人群构成：region 从 33.4 / 33.7 / 32.9 变成 49.8 / 50.2 / 0.0，排除 C 区也抬高了 A、B 的占比。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>把完整性、唯一性、有效性、一致性、时效性写成断言，说出为什么数坏行要用 SUM(CASE WHEN …)；对一份评估集的构造 SQL 做差集核对、留一法和分桶对比，说出各自的输出；用本章数字说明留一法为什么不能换成逐条累加。</p>
+  <p class="prereq"><strong>先修：</strong>10-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 把质量维度写成断言</a><a href="#s2">2. 每一个 WHERE 都要有人负责解释：三个动作</a><a href="#s3">3. 三个动作各自看出了什么</a><a href="#s4">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>只看到 C 区消失。没有任何一条 WHERE 提到 A 或 B，它们的占比也从 33% 涨到了 50%（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 把质量维度写成断言</h2>
+  <p>《数据这一关》08 章把「数据挺脏」这句话拆成了六个维度：完整性、唯一性、有效性、一致性、时效性、准确性。那一章的关键结论是 前五个能靠数据自己证明自己，第六个（准确性）永远不能 —— 它需要外部参照，只能人工抽检 / 对账，不是查询问题。那边给的检查代码是 pandas 版。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这里把能自动查的那五个，写成纯 SQL 断言 —— 因为如果数据在库里，你根本没必要先把它拉进内存：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"""CREATE TABLE calls(</span>
+<span class="s2">  id INTEGER, user_id TEXT, feature TEXT, city TEXT,</span>
+<span class="s2">  cents REAL, created_at TEXT, paid_at TEXT)"""</span><span>)</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO calls VALUES(?,?,?,?,?,?,?)"</span><span>, [</span>
+<span>    (</span><span class="mi">1</span><span>, </span><span class="s2">'u1'</span><span>, </span><span class="s2">'chat'</span><span>,    </span><span class="s2">'BJ'</span><span>,  </span><span class="mi">0.056</span><span>, </span><span class="s2">'2026-07-01 09:12:00'</span><span>, </span><span class="s2">'2026-07-01 09:12:30'</span><span>),</span>
+<span>    (</span><span class="mi">2</span><span>, </span><span class="s2">'u1'</span><span>, </span><span class="s2">'summary'</span><span>, </span><span class="s2">'BJ'</span><span>,  </span><span class="mi">2.64</span><span>,  </span><span class="s2">'2026-07-01 10:03:00'</span><span>, </span><span class="s2">'2026-07-01 10:03:10'</span><span>),</span>
+<span>    (</span><span class="mi">3</span><span>, </span><span class="s2">'u2'</span><span>, </span><span class="s2">'summary'</span><span>, </span><span class="k">None</span><span>, </span><span class="mi">10.2</span><span>,   </span><span class="s2">'2026-07-02 22:41:00'</span><span>, </span><span class="s2">'2026-07-02 22:41:05'</span><span>),</span>
+<span>    (</span><span class="mi">4</span><span>, </span><span class="s2">'u2'</span><span>, </span><span class="s2">'chat'</span><span>,    </span><span class="s2">'sh'</span><span>,  </span><span class="mi">0.31</span><span>,  </span><span class="s2">'2026-07-03 08:00:00'</span><span>, </span><span class="s2">'2026-07-03 07:59:00'</span><span>),</span>
+<span>    (</span><span class="mi">5</span><span>, </span><span class="s2">'u3'</span><span>, </span><span class="s2">'chat'</span><span>,    </span><span class="s2">'SH'</span><span>,  </span><span class="mi">0.44</span><span>,  </span><span class="s2">'2026-07-03 08:30:00'</span><span>, </span><span class="s2">'2026-07-03 08:30:02'</span><span>),</span>
+<span>    (</span><span class="mi">5</span><span>, </span><span class="s2">'u3'</span><span>, </span><span class="s2">'chat'</span><span>,    </span><span class="s2">'SH'</span><span>,  </span><span class="mi">0.44</span><span>,  </span><span class="s2">'2026-07-03 08:30:00'</span><span>, </span><span class="s2">'2026-07-03 08:30:02'</span><span>),</span>
+<span>    (</span><span class="mi">7</span><span>, </span><span class="s2">'u4'</span><span>, </span><span class="s2">'rerank'</span><span>,  </span><span class="s2">'GZ'</span><span>, -</span><span class="mi">1.0</span><span>,   </span><span class="s2">'2026-07-04 12:00:00'</span><span>, </span><span class="s2">'2026-07-04 12:00:01'</span><span>),</span>
+<span>    (</span><span class="mi">8</span><span>, </span><span class="s2">'u4'</span><span>, </span><span class="s2">'chat'</span><span>,    </span><span class="k">None</span><span>,  </span><span class="mi">0.07</span><span>,  </span><span class="s2">'2026-07-04 12:05:00'</span><span>, </span><span class="s2">'2026-07-04 12:05:03'</span><span>),</span>
+<span>])</span>
+
+<span>checks = </span><span class="s2">"""</span>
+<span class="s2">SELECT '完整性 · city 非空率' AS 维度,</span>
+<span class="s2">       ROUND(100.0 * COUNT(city) / COUNT(*), 1) || '%' AS 实测,</span>
+<span class="s2">       '>= 99.5%'                                      AS 期望,</span>
+<span class="s2">       CASE WHEN 100.0*COUNT(city)/COUNT(*) >= 99.5</span>
+<span class="s2">            THEN 'PASS' ELSE 'FAIL' END                AS 结论 FROM calls</span>
+<span class="s2">UNION ALL</span>
+<span class="s2">SELECT '唯一性 · id 无重复',</span>
+<span class="s2">       CAST(COUNT(*) - COUNT(DISTINCT id) AS TEXT) || ' 个多余行', '= 0',</span>
+<span class="s2">       CASE WHEN COUNT(*) = COUNT(DISTINCT id) THEN 'PASS' ELSE 'FAIL' END FROM calls</span>
+<span class="s2">UNION ALL</span>
+<span class="s2">SELECT '有效性 · cents >= 0',</span>
+<span class="s2">       CAST(SUM(CASE WHEN cents &#x3C; 0 THEN 1 ELSE 0 END) AS TEXT) || ' 行为负', '= 0',</span>
+<span class="s2">       CASE WHEN SUM(CASE WHEN cents &#x3C; 0 THEN 1 ELSE 0 END) = 0</span>
+<span class="s2">            THEN 'PASS' ELSE 'FAIL' END FROM calls</span>
+<span class="s2">UNION ALL</span>
+<span class="s2">SELECT '有效性 · feature 在白名单里',</span>
+<span class="s2">       CAST(SUM(CASE WHEN feature NOT IN ('chat','summary') THEN 1 ELSE 0 END) AS TEXT)</span>
+<span class="s2">       || ' 行越界', '= 0',</span>
+<span class="s2">       CASE WHEN SUM(CASE WHEN feature NOT IN ('chat','summary') THEN 1 ELSE 0 END) = 0</span>
+<span class="s2">            THEN 'PASS' ELSE 'FAIL' END FROM calls</span>
+<span class="s2">UNION ALL</span>
+<span class="s2">SELECT '一致性 · paid_at >= created_at',</span>
+<span class="s2">       CAST(SUM(CASE WHEN paid_at &#x3C; created_at THEN 1 ELSE 0 END) AS TEXT) || ' 行倒挂', '= 0',</span>
+<span class="s2">       CASE WHEN SUM(CASE WHEN paid_at &#x3C; created_at THEN 1 ELSE 0 END) = 0</span>
+<span class="s2">            THEN 'PASS' ELSE 'FAIL' END FROM calls</span>
+<span class="s2">UNION ALL</span>
+<span class="s2">SELECT '时效性 · 最新一行离 07-05 多久',</span>
+<span class="s2">       CAST(ROUND(julianday('2026-07-05 00:00:00') - julianday(MAX(created_at)), 2) AS TEXT)</span>
+<span class="s2">       || ' 天', '&#x3C; 1 天',</span>
+<span class="s2">       CASE WHEN julianday('2026-07-05 00:00:00') - julianday(MAX(created_at)) &#x3C; 1</span>
+<span class="s2">            THEN 'PASS' ELSE 'FAIL' END FROM calls</span>
+<span class="s2">"""</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(checks):</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"%-28s %-14s %-10s %s"</span><span> % r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">完整性 · city 非空率               75.0%          &gt;= 99.5%   FAIL
+唯一性 · id 无重复                 1 个多余行         = 0        FAIL
+有效性 · cents &gt;= 0             1 行为负          = 0        FAIL
+有效性 · feature 在白名单里          1 行越界          = 0        FAIL
+一致性 · paid_at &gt;= created_at  1 行倒挂          = 0        FAIL
+时效性 · 最新一行离 07-05 多久         0.5 天          &lt; 1 天      PASS</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这段代码的形状比它的内容更重要，有四个可以直接搬走的做法：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+  <ol class="xm-steps"><li>① 每条断言都是「维度 / 实测 / 期望 / 结论」四列。只有 FAIL 两个字的报告没法交接 —— 别人看不出离及格差多远。写上 75.0% 和 &gt;= 99.5%，收报告的人不用问你第二句。
+      </li><li>② 用 SUM(CASE WHEN 坏 THEN 1 ELSE 0 END) 数「坏行」，不要用 COUNT(*) ... WHERE 坏。前者能和别的断言摞进同一条 UNION ALL（因为它不动 WHERE），后者不能。这是把 N 条检查压成一次数据库往返的关键技巧。
+      </li><li>③ 时效性那条最容易被漏掉，也最容易骗过所有人。《数据这一关》08 里那场事故就是这个形状：数据全都合法，只是旧了六天。前五条断言全 PASS 而时效性没查，等于没查。
+      </li><li>④ 白名单断言用 NOT IN ('chat','summary') 抓越界。它抓出了 'rerank' —— 一个上游新加的、下游没人知道的取值。这条断言有个 NULL 陷阱：如果 feature 列有 NULL，NULL NOT IN (...) 是 NULL 不是真，那一行不会被算作越界。要连 NULL 一起抓，得写成 SUM(CASE WHEN feature IS NULL OR feature NOT IN (...) THEN 1 ELSE 0 END)。为什么，回 04 章。
+      </li></ol>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>第六个维度（准确性）没有 SQL 版本，这不是本章偷懒。表里写着这个用户 34 岁，格式合法、范围合法、和别的字段自洽 —— 但他可能今年 51 岁。你能写出来的所有断言，都只是在让数据自己证明自己。一份精心伪造的数据能通过上面全部五条。要判准确性只能找外部参照，那是人力预算问题，不是查询问题。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 每一个 WHERE 都要有人负责解释：三个动作</h2>
+  <p>现在到第三层。假设你手上有一份评估集，它的构造 SQL 长这样（三条 WHERE，看起来都很合理）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="sql"><pre><code><span class="k">SELECT</span><span class="k"> uid</span><span class="k"> FROM</span><span> traffic</span>
+<span class="k">WHERE</span><span> click_7d > </span><span class="mi">0</span><span class="c1">        -- 过滤掉无行为用户</span>
+<span class="k">  AND</span><span> is_new = </span><span class="mi">0</span><span class="c1">          -- 排除新用户</span>
+<span class="k">  AND</span><span> region &#x3C;> </span><span class="s2">'C'</span><span class="c1">       -- 去掉 C 区</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三个动作，按顺序做：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">动作</th><th scope="col">问什么</th><th scope="col">输出长什么样</th></tr></thead>
+  <tbody><tr><th scope="row">① 差集核对</th><td>全量多少行，结果多少行，一共挡掉了多少</td><td>一个百分比</td></tr><tr><th scope="row">② 留一法</th><td>每一条 WHERE 单独负责多少 —— 去掉它会多出多少行</td><td>每条一个数</td></tr><tr><th scope="row">③ 分桶对比</th><td>结果集的人群构成，和全量的人群构成一样吗</td><td>一张对比表</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>十万行的合成数据，跑一遍：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3, random</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE traffic (uid INTEGER PRIMARY KEY, click_7d INT, is_new INT, region TEXT)"</span><span>)</span>
+<span>random.seed(</span><span class="mi">3</span><span>)                                   </span><span class="c1"># ⭐ 固定种子，你跑出来的数和这里一样</span>
+<span>rows = []</span>
+<span class="k">for</span><span> uid </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">1</span><span>, </span><span class="mi">100001</span><span>):</span>
+<span>    c = </span><span class="mi">0</span><span class="k"> if</span><span> random.random() &#x3C; </span><span class="mi">0.66</span><span class="k"> else</span><span> random.randint(</span><span class="mi">1</span><span>, </span><span class="mi">30</span><span>)</span>
+<span>    rows.append((uid, c, </span><span class="mi">1</span><span class="k"> if</span><span> random.random() &#x3C; </span><span class="mi">0.2</span><span class="k"> else</span><span class="mi"> 0</span><span>, random.choice(</span><span class="s2">"ABC"</span><span>)))</span>
+<span>db.executemany(</span><span class="s2">"INSERT INTO traffic VALUES (?,?,?,?)"</span><span>, rows)</span>
+
+<span>WHERES = [(</span><span class="s2">"click_7d > 0"</span><span>, </span><span class="s2">"过滤掉无行为用户"</span><span>),</span>
+<span>          (</span><span class="s2">"is_new = 0"</span><span>,   </span><span class="s2">"排除新用户"</span><span>),</span>
+<span>          (</span><span class="s2">"region &#x3C;> 'C'"</span><span>,</span><span class="s2">"去掉 C 区"</span><span>)]</span>
+<span>full = </span><span class="s2">"SELECT uid FROM traffic WHERE "</span><span> + </span><span class="s2">" AND "</span><span>.join(w </span><span class="k">for</span><span> w, _ </span><span class="k">in</span><span> WHERES)</span>
+<span>n_all  = db.execute(</span><span class="s2">"SELECT COUNT(*) FROM traffic"</span><span>).fetchone()[</span><span class="mi">0</span><span>]</span>
+<span>n_eval = db.execute(</span><span class="s2">"SELECT COUNT(*) FROM (%s)"</span><span> % full).fetchone()[</span><span class="mi">0</span><span>]</span>
+<span class="nb">print</span><span>(</span><span class="s2">"① 差集核对：全量 %d，评估集 %d，被这几个 WHERE 挡掉 %d（%.1f%%）"</span>
+<span>      % (n_all, n_eval, n_all-n_eval, (n_all-n_eval)*</span><span class="mi">100</span><span>/n_all))</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"② 每个 WHERE 单独负责多少 —— 去掉这一条会多出多少行："</span><span>)</span>
+<span class="k">for</span><span> w, why </span><span class="k">in</span><span> WHERES:                            </span><span class="c1"># ⭐ 留一法：每次只摘掉一条</span>
+<span>    rest = [x </span><span class="k">for</span><span> x, _ </span><span class="k">in</span><span> WHERES </span><span class="k">if</span><span> x != w]</span>
+<span>    sql = </span><span class="s2">"SELECT COUNT(*) FROM traffic"</span><span> + (</span><span class="s2">" WHERE "</span><span> + </span><span class="s2">" AND "</span><span>.join(rest) </span><span class="k">if</span><span> rest </span><span class="k">else</span><span class="s2"> ""</span><span>)</span>
+<span>    n = db.execute(sql).fetchone()[</span><span class="mi">0</span><span>]</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"   去掉 `%-14s`(%s) → %6d 行，多出 %6d"</span><span> % (w, why, n, n - n_eval))</span>
+
+<span class="nb">print</span><span>(</span><span class="s2">"③ 按人群分桶对比：评估集里各桶占比 vs 全量各桶占比"</span><span>)</span>
+<span>q = </span><span class="s2">"""</span>
+<span class="s2">WITH e AS (%s)</span>
+<span class="s2">SELECT t.region,</span>
+<span class="s2">       COUNT(*)                                           AS 全量,</span>
+<span class="s2">       SUM(CASE WHEN e.uid IS NOT NULL THEN 1 ELSE 0 END) AS 评估集,</span>
+<span class="s2">       ROUND(100.0*COUNT(*)/(SELECT COUNT(*) FROM traffic), 1)                       AS 全量占比,</span>
+<span class="s2">       ROUND(100.0*SUM(CASE WHEN e.uid IS NOT NULL THEN 1 ELSE 0 END)</span>
+<span class="s2">             /(SELECT COUNT(*) FROM (%s)), 1)                                        AS 评估占比</span>
+<span class="s2">FROM traffic t LEFT JOIN e ON e.uid = t.uid GROUP BY t.region ORDER BY t.region</span>
+<span class="s2">"""</span><span> % (full, full)</span>
+<span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(q): </span><span class="nb">print</span><span>(</span><span class="s2">"   "</span><span>, r)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">① 差集核对：全量 100000，评估集 18119，被这几个 WHERE 挡掉 81881（81.9%）
+② 每个 WHERE 单独负责多少 —— 去掉这一条会多出多少行：
+   去掉 `click_7d &gt; 0  `(过滤掉无行为用户) →  53731 行，多出  35612
+   去掉 `is_new = 0    `(排除新用户) →  22636 行，多出   4517
+   去掉 `region &lt;&gt; &#39;C&#39; `(去掉 C 区) →  27122 行，多出   9003
+③ 按人群分桶对比：评估集里各桶占比 vs 全量各桶占比
+    (&#39;A&#39;, 33424, 9027, 33.4, 49.8)
+    (&#39;B&#39;, 33686, 9092, 33.7, 50.2)
+    (&#39;C&#39;, 32890, 0, 32.9, 0.0)</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 三个动作各自看出了什么</h2>
+  <p><strong>动作①：</strong>81.9% 这个数字本身就该触发一次对话。判据很简单：如果一个百分比让你「啊？这么多？」，那它就需要一个书面解释。81.9% 意味着这份评估集只代表五分之一不到的用户。这句话不一定错 —— 也许业务上就该这样 —— 但它必须有人明确说过一次，而不是从三条各自合理的 WHERE 里悄悄长出来。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>动作②：</strong>留一法给出的是「边际责任」，不是「总责任」。这是本节最容易算错的一步：三条 WHERE 的边际值加起来是 35612 + 4517 + 9003 = 49132，而实际挡掉的是 81881。差了 32749。原因是条件之间重叠 —— 一个人可能既无点击、又是新用户、还在 C 区，三条各挡一次，但他只被扣掉一次。所以：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>只能用留一法（摘掉一条，看多出多少），不能用「逐条累加」。累加会得出一个虚高的、根本对不上的数，而且永远对不上 —— 那个差值就是条件之间的交集，它随数据变。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>动作③：</strong>这一行才是这一章存在的理由。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  
+  <thead><tr><th scope="col">region</th><th scope="col">全量</th><th scope="col">全量占比</th><th scope="col">评估集</th><th scope="col">评估集占比</th></tr></thead>
+  <tbody><tr><th scope="row">A</th><td>33424</td><td>33.4%</td><td>9027</td><td>49.8%</td></tr><tr><th scope="row">B</th><td>33686</td><td>33.7%</td><td>9092</td><td>50.2%</td></tr><tr><th scope="row">C</th><td>32890</td><td>32.9%</td><td>0</td><td>0.0%</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>全量三个区几乎均分（33.4 / 33.7 / 32.9），评估集里变成 49.8 / 50.2 / 0.0。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>C 区整个消失了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这当然不神秘 —— region &lt;&gt; 'C' 白纸黑字写在那里。神秘的是另外两件事：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>1. A、B 两区的占比从 33% 涨到了 50%，而没有任何一条 WHERE 提到过 A 或 B。你排除一群人，等于放大剩下所有人的权重。三条过滤条件里没有一条写着 「把 A 区的话语权提高 49%」，但它们合起来做到了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 这三条 WHERE 是三个不同的人、在三个不同的时间加进去的，每一条单独看都有它的道理。没有任何一个环节会报错、告警、或者变红。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>「每一个 WHERE 都要有人负责解释」的真正含义：不是「每条过滤条件要写注释」—— 上面三条都有注释。是 「每条过滤条件都要有人对着动作③那张表，说出它把人群构成改成了什么样」。注释解释的是这条 WHERE 想做什么，动作③给的是这些 WHERE 合起来实际做了什么。两者经常不是一回事，而只有后者会影响你的结论。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p>第二层把质量六维里能自动查的五个写成断言。第六个「准确性」永远写不出来——因为所有断言都只是在让数据自己证明自己。四个可搬走的做法里最实用的是用条件求和数坏行而不动 WHERE，这样才能摞进同一条查询。白名单断言当心「不在列表里」对空值不成立。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>第三层是全章核心，三个动作：差集核对（三条看着都合理的过滤条件，合起来挡掉了八成多）、留一法（绝不能累加，差额就是条件之间的重叠）、分桶对比。分桶那一步给出全章最反直觉的结论：某一类整个消失了，而剩下两类的占比从三分之一涨到一半——尽管没有任何条件提过它们。排除一群人，等于放大剩下所有人的权重。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型上线之后 · 02 离线好不等于线上好｜为什么：「每一个 WHERE 都要有人负责解释」这句话的出处，以及它是从哪场事故里长出来的。本章只做它的执行方法，事故本身在那边</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数据这一关 · 08 数据质量怎么量｜为什么：第 1 节那六条断言的维度来源。那边给的是 pandas 版检查代码 + 阈值怎么定 + 质量报告怎么进 CI，这边只把它们翻成 SQL</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>数据这一关 · 13 评测集也是数据｜为什么：第 2、3 节审的是「这个评估集代表谁」，那边回答的是上一层的问题：评测集该抽多大、怎么抽、会不会被污染</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>04 NULL 与三值逻辑｜为什么：</strong>第 1 节那条白名单断言的 NULL 陷阱（NULL NOT IN (...) 不是真），以及为什么 city 的空值会静静地从连维表和 &lt;&gt; 过滤里消失（不是 GROUP BY —— 它反而会给 NULL 单开一组）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>10-3 把被挡掉的人捞回来看，再做交付前的自检和清单。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. 六个质量维度里，哪一个写不出 SQL 断言？为什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 第 1 节里为什么用 SUM(CASE WHEN 坏 THEN 1 ELSE 0 END) 而不是 COUNT(*) ... WHERE 坏？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 「每一个 WHERE 都要有人负责解释」对应哪三个查询动作？各自的输出长什么样？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 留一法为什么不能换成「把每条 WHERE 的影响逐条累加」？用本章的数字说明差多少。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 那三条过滤条件把 region 的占比从 33.4 / 33.7 / 32.9 变成了什么？除了 C 区消失，另一件没人写在注释里的事是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 准确性。表里写着 34 岁，格式合法、范围合法、和别的字段自洽，但他可能今年 51 岁。你能写出的所有断言都只是在让数据自己证明自己，准确性需要外部参照（人工抽检 / 对账）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 因为 SUM(CASE WHEN ...) 不动 WHERE，所以能和别的断言摞进同一条 UNION ALL，把 N 条检查压成一次数据库往返、一屏看完；COUNT(*) ... WHERE 做不到。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. ① 差集核对（全量 vs 结果，一共挡掉多少）→ 输出一个百分比，本例 81.9%；② 留一法（每条单独负责多少）→ 每条一个数，本例 35612 / 4517 / 9003；③ 分桶对比（人群构成变了吗）→ 一张对比表。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 因为条件之间重叠：一个人可能既无点击、又是新用户、还在 C 区，三条各挡一次但只被扣一次。本章数字：35612 + 4517 + 9003 = 49132，实际挡掉 81881，差 32749。而且这个差值随数据变，永远对不上。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>5. 变成 49.8 / 50.2 / 0.0。另一件事：A、B 两区的占比从 33% 涨到了 50% —— 排除一群人等于放大剩下所有人的权重，而没有任何一条 WHERE 提到过 A 或 B。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-1</span>
+          <span class="chapter-card-title">审问分三层；头十分钟：陌生表体检</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-3</span>
+          <span class="chapter-card-title">把被挡掉的人捞回来看；交付之前的自检与清单</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

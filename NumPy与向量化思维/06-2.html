@@ -1,0 +1,1188 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06-2 · 花式索引写不出说明书；「是拷贝」只对读成立 · NumPy与向量化思维</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="NumPy与向量化思维" data-progress-key="np-progress" data-progress-file="06-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06-2 · 花式索引写不出说明书；「是拷贝」只对读成立</span>
+  <span class="prevnext"><a href="06-1.html" aria-label="上一页">←</a>
+  <a href="06-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">NumPy与向量化思维 · 06-2</p>
+  <h1 id="page-title">06-2 · 花式索引写不出说明书；「是拷贝」只对读成立</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>花式索引写不出那份说明书：a[[2, 0, 2]] 三行的起始偏移是 64、0、64 字节，先减 64 再加 64，没有固定步长，所以读取结果是副本。但「花式索引是拷贝」只对读成立：f = a[[0, 1]]; f[:] = -1 改的是副本，a[[0, 1]] = -1 直接写回 a，因为 Python 把两句编译成了不同的调用；a[a &gt; 5][0] = 999 只改临时副本，要先用 np.nonzero 找坐标再写原表。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>用字节偏移说明花式索引为什么不能是视图；说出读取和赋值在 Python 里分别走哪种调用；判断一串链式下标最后写到了哪个数组，写出只改第一个命中格的正确写法。</p>
+  <p class="prereq"><strong>先修：</strong>06-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 花式索引：它写不出这份说明书</a><a href="#s2">2. 「花式索引是拷贝」这句话，只对读成立</a><a href="#s3">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>看到读取返回副本，就以为花式下标赋值也改不到原数组。判断写到哪里要看最后的赋值目标（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 花式索引：它写不出这份说明书</h2>
+  <p>如果要按名单取第 2、0、2 行，固定步长的切片表达不了这个走法。写 a[[2,0,2]] 就能逐项指定行号，也能重复取同一行。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>a = np.arange(</span><span class="mi">12</span><span>, dtype=np.int64).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>f = a[[</span><span class="mi">2</span><span>, </span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>]]</span>
+
+<span class="nb">print</span><span>(f)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"shape:"</span><span>, f.shape)</span>
+<span class="nb">print</span><span>(</span><span class="s2">"共享内存:"</span><span>, np.shares_memory(a, f))</span>
+
+<span class="k">for</span><span> r </span><span class="k">in</span><span> (</span><span class="mi">2</span><span>, </span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>):</span>
+<span class="nb">    print</span><span>(</span><span class="k">f</span><span class="s2">"第 </span><span>{r}</span><span class="s2"> 行 -> 偏移 </span><span>{r * a.strides[</span><span class="mi">0</span><span>]}</span><span class="s2"> 字节"</span><span>)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">[[ 8  9 10 11]
+ [ 0  1  2  3]
+ [ 8  9 10 11]]
+shape: (3, 4)
+共享内存: False
+第 2 行 -&gt; 偏移 64 字节
+第 0 行 -&gt; 偏移 0 字节
+第 2 行 -&gt; 偏移 64 字节</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>三行的起始偏移是 64、0、64 字节。相邻两次移动分别是 −64 和 +64 字节，无法用同一个行步长表示。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>这解释了本例为何无法用固定步长读取。返回类型要按语法判断，即使把名单换成等距的 [0,1,2]，整数数组索引读取也会生成副本。接着试试在视图与副本里改同一批位置。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span class="c1"># 切片是视图：改它就是改原数组</span>
+<span>a = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>v = a[</span><span class="mi">0</span><span>:</span><span class="mi">2</span><span>]</span>
+<span>v[:] = -</span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"切片改完，原数组:"</span><span>)</span>
+<span class="nb">print</span><span>(a)</span>
+
+<span class="c1"># 花式索引是拷贝：改它，原数组毫无反应</span>
+<span>b = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>f = b[[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>]]</span>
+<span>f[:] = -</span><span class="mi">1</span>
+<span class="nb">print</span><span>(</span><span class="s2">"花式索引改完，原数组:"</span><span>)</span>
+<span class="nb">print</span><span>(b)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">切片改完，原数组:
+[[-1 -1 -1 -1]
+ [-1 -1 -1 -1]
+ [ 8  9 10 11]]
+花式索引改完，原数组:
+[[ 0  1  2  3]
+ [ 4  5  6  7]
+ [ 8  9 10 11]]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  <caption>按行、列对齐查看数组</caption>
+  <thead><tr><th scope="col">行 / 列</th><th scope="col">列 0</th><th scope="col">列 1</th><th scope="col">列 2</th><th scope="col">列 3</th></tr></thead>
+  <tbody><tr><th scope="row">0</th><td>-1</td><td>-1</td><td>-1</td><td>-1</td></tr><tr><th scope="row">1</th><td>-1</td><td>-1</td><td>-1</td><td>-1</td></tr><tr><th scope="row">2</th><td>8</td><td>9</td><td>10</td><td>11</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>花式索引改完，原数组:</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  <caption>按行、列对齐查看数组</caption>
+  <thead><tr><th scope="col">行 / 列</th><th scope="col">列 0</th><th scope="col">列 1</th><th scope="col">列 2</th><th scope="col">列 3</th></tr></thead>
+  <tbody><tr><th scope="row">0</th><td>0</td><td>1</td><td>2</td><td>3</td></tr><tr><th scope="row">1</th><td>4</td><td>5</td><td>6</td><td>7</td></tr><tr><th scope="row">2</th><td>8</td><td>9</td><td>10</td><td>11</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同样是「取前两行再改掉」，一个改到了原数组、一个没有。两段代码长得几乎一样，差别只在方括号里是 0:2 还是 [0, 1]。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s1">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s2">2. 「花式索引是拷贝」这句话，只对读成立</h2>
+  <p class="xm-labeled-paragraph"><strong>上面那段容易让人得出一个错误的推论：</strong>「既然是拷贝，那我就没法用花式索引改原数组了」。不对：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>a = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>a[[</span><span class="mi">0</span><span>, </span><span class="mi">2</span><span>]] = -</span><span class="mi">1</span><span class="c1">          # 直接赋值：写得进去</span>
+<span class="nb">print</span><span>(a)</span>
+
+<span>b = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>b[b > </span><span class="mi">7</span><span>] = </span><span class="mi">0</span><span class="c1">            # 布尔掩码同理</span>
+<span class="nb">print</span><span>(b)</span></code></pre></div>
+  
+  <figure class="xm-output"><figcaption class="xm-output-label">运行结果</figcaption><pre class="xm-output-body">[[-1 -1 -1 -1]
+ [ 4  5  6  7]
+ [-1 -1 -1 -1]]
+[[0 1 2 3]
+ [4 5 6 7]
+ [0 0 0 0]]</pre></figure>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>原因是 Python 把这两句编译成了完全不同的调用：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">你写的</th><th scope="col">Python 调的</th><th scope="col">NumPy 干什么</th></tr></thead>
+  <tbody><tr><th scope="row">x = a[[0, 2]]</th><td>a.__getitem__([0, 2])</td><td>挑出来，抄一份给你</td></tr><tr><th scope="row">a[[0, 2]] = -1</th><td>a.__setitem__([0, 2], -1)</td><td>按下标直接往原数组里写，压根没有中间数组</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>现在只想把第一个大于 5 的格子改成 999。a[a &gt; 5][0] 先取一份副本，给这份副本的第一个元素赋值，原表的 a[1,2] 仍然是 6。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>用 np.nonzero（06-4 还会用到）可以把二维掩码变成两组配对的坐标。两组的第 0 项分别给出第一个命中格的行号和列号。先检查有无命中，再在原表上按这个坐标写入。没有命中时，坐标数组为空，跳过写入。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+
+<span>a = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>all_matches = a.copy()</span>
+
+<span>a[a > </span><span class="mi">5</span><span>][</span><span class="mi">0</span><span>] = </span><span class="mi">999</span>
+<span class="nb">print</span><span>(</span><span class="s2">"写副本之后:"</span><span>, a[</span><span class="mi">1</span><span>, </span><span class="mi">2</span><span>])</span>
+
+<span>rows, cols = np.nonzero(a > </span><span class="mi">5</span><span>)</span>
+<span class="k">if</span><span> rows.size:</span>
+<span>    a[rows[</span><span class="mi">0</span><span>], cols[</span><span class="mi">0</span><span>]] = </span><span class="mi">999</span>
+<span class="nb">print</span><span>(</span><span class="s2">"只改首个:"</span><span>, a.tolist())</span>
+
+<span>all_matches[all_matches > </span><span class="mi">5</span><span>] = </span><span class="mi">999</span>
+<span class="nb">print</span><span>(</span><span class="s2">"改全部:"</span><span>, all_matches.tolist())</span>
+
+<span>b = np.arange(</span><span class="mi">12</span><span>).reshape(</span><span class="mi">3</span><span>, </span><span class="mi">4</span><span>)</span>
+<span>b[</span><span class="mi">0</span><span>][</span><span class="mi">1</span><span>] = </span><span class="mi">777</span>
+<span class="nb">print</span><span>(</span><span class="s2">"写共享行之后:"</span><span>, b[</span><span class="mi">0</span><span>, </span><span class="mi">1</span><span>])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>写副本之后，原表的 a[1,2] 仍是 6。下面比较两种不同的原表写入目标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>赋值目标决定改动范围</caption>
+  <thead><tr><th scope="col">目标</th><th scope="col">修改后的数组（按行）</th></tr></thead>
+  <tbody><tr><th scope="row">仅首个命中格</th><td>[0,1,2,3] [4,5,999,7] [8,9,10,11]</td></tr><tr><th scope="row">全部命中格</th><td>[0,1,2,3] [4,5,999,999] [999,999,999,999]</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>写共享行之后，b[0,1] 为 777。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先问最后的赋值目标是谁，再检查中间对象是否共享原数据。b[0] 是共享行，所以链式写入仍能到达原表。把坐标直接交给原数组，可以明确写入目标。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>06-3 继续用这条判据，看看同一个位置被指定多次时会写入什么。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s2">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>读完还要修改。先用语法分清视图和副本，再问最后的赋值目标是哪一个数组。直接写原坐标，或通过可写的共享视图，都能改到原数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>04 · 视图还是拷贝｜为什么：</strong>那一章告诉你「改了会不会串」这件事有多要命，本章告诉你哪种语法会串</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>06-3 讲重复下标只加一次的坑，以及两份下标是配对还是交叉。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="s3">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. a[[2, 0, 2]] 为什么没法是视图？拿那三行的字节偏移说明。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. f = a[[0, 1]]; f[:] = -1 之后 a 变了吗？a[[0, 1]] = -1 呢？两者差在哪？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. a[a &gt; 5][0] = 999 会改到原表吗？怎样只改原表的第一个命中格？写入 b[0][1] 为什么能到达原表？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 三行的偏移为 64、0、64 字节，先减 64，再加 64，无法用一个固定行步长表示。索引语法决定读取结果是副本。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. f[:] = -1 之后 a 没变（f 是拷贝）；a[[0, 1]] = -1 之后 a 变了。差别是 Python 编译成了不同的调用：前者 __getitem__ 先抄一份再改那份拷贝，后者 __setitem__ 直接按下标往原数组写、压根没有中间数组。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. a[a &gt; 5][0] = 999 只修改临时副本。用 rows, cols = np.nonzero(a &gt; 5) 找坐标，有命中时用 a[rows[0], cols[0]] = 999 只改一格。b[0] 是共享行，所以写入这行能到达原表。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  <p class="section-save" hidden><button type="button" data-save="_9">记住这一段</button> <span class="section-save-status" role="status"></span></p>
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-1</span>
+          <span class="chapter-card-title">四种形态，一次看全；基础切片是一份说明书</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-3</span>
+          <span class="chapter-card-title">重复下标：+= 只加了一次；两个整数数组是配对，不是交叉</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

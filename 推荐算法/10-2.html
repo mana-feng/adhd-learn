@@ -1,0 +1,1375 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>10-2 · 动手：Faiss 与 hnswlib 两个索引例子；向量数据库 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="10-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">10-2 · 动手：Faiss 与 hnswlib 两个索引例子；向量数据库</span>
+  <span class="prevnext"><a href="10-1.html" aria-label="上一页">←</a>
+  <a href="10-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 10-2</p>
+  <h1 id="page-title">10-2 · 动手：Faiss 与 hnswlib 两个索引例子；向量数据库</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>两个索引例子都用 12,000 × 64 的随机物品、32 个查询、k = 10、固定种子与单线程。一次 CPU 实跑里，Faiss 的 Flat、IVF-Flat、HNSW、IVF-PQ 的近邻 Recall@10 分别是 1.0、0.628125、0.93125、0.234375，hnswlib 是 0.934375；随机向量没有相关性标签，这不是推荐准确率，也没有测延迟。需要过滤、分布式或托管服务时，才比较向量数据库。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>运行 Faiss 例子，指出四个索引分别在哪里设置参数；运行 hnswlib 例子，说出它的距离方向和精确对照怎样处理；按数据规模、内存和过滤需求列出可以先试的索引，说出这些数量阈值为什么不是硬规则。</p>
+  <p class="prereq"><strong>先修：</strong>10-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 6 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 两个例子的共同设置与安装</a><a href="#s2">2. 工具 1：Faiss（Meta 开发的向量检索库）</a><a href="#s3">3. 工具 2：hnswlib（独立的图检索小例）</a><a href="#s4">4. 工具 3：向量数据库（需要服务化能力时再考虑）</a><a href="#s5">回顾与衔接</a><a href="#_6">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>拿两个库单次 Recall 的小差异断定哪个库更好。要固定实现、参数、数值和并列协议，并重复测量（第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 两个例子的共同设置与安装</h2>
+  <p>两个索引例子都使用 12,000 × 64 的随机物品矩阵、32 个查询、k=10、固定种子与单线程；每一整块都可另存为 Python 文件独立运行。第三个代码入口在 10-3 评估一节，只需 NumPy，用小数组检查评估规则。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>CPU 包：</strong>Faiss 的 CPU Python 包为 faiss-cpu，是否有匹配的 wheel 取决于 Python 与平台。查看 Faiss CPU 文件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>源码编译：</strong>hnswlib 0.8.0 在 PyPI 只有源码包，Windows 安装需要合适的已有 C++ 构建环境。查看 hnswlib 文件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>没有工具链时，可先跳到 10-3 的 NumPy 评估入口；不必为了读这一章安装编译器。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>GPU 是另一个部署选择：</strong>应另查官方支持，不用 pip install faiss-gpu 作通用安装承诺。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 工具 1：Faiss（Meta 开发的向量检索库）</h2>
+  <p><strong>用途：</strong>同一数据、同一 cosine 目标，对比四个独立实例，并检查保存回读。单位化后的 float32 行矩阵送入所有索引；B 和 D 各自训练自己的桶中心，D 再训练 PQ 码本。这里 M=8、nbits=8 表示 8 个子空间、每个 256 个码字，不是 HNSW 的连接数 M=32。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>观察运行时打印的索引名、近邻 Recall 和第一条查询的 ID，以及回读断言是否完成。随机向量没有用户相关性标签；结果不是推荐准确率，也没有测 P99 或一亿规模。不同版本/浮点内核在边界并列处可能不同，不应把单次 ID 列表当固定教材答案。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>数据入口：</strong>本例主动选 cosine：拒绝空、非有限与零向量，再转成单位长度的连续 float32；这不是所有 MIPS 都必须做的处理。（代码第 8–16 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>返回边界：</strong>缺邻居不是物品：校验 (32,10) 形状、有效 ID、有限分数和去重；-1 可保留占位，但不会成为命中。（代码第 19–29 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>固定小数据与精确基线：</strong>12,000×64、32 个查询、k=10、固定种子、单线程；exact 独立保存，不被后面的索引覆盖。（代码第 32–42 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>三个近似方案分别配置：</strong>B/D 分别拥有粗量化器并设置 nprobe=16；D 显式 IP 与 8×8-bit PQ，C 的 efSearch=64。（代码第 44–65 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>查询、近邻重合与保存回读：</strong>各实例打印结果；缺邻居仍占 k 的分母。每个索引分别回读并比对结果，临时文件自动清理；未计时。（代码第 67–89 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="s2">"""小 CPU cosine 检索例：四个索引、精确基线及保存回读；不是性能基准。"""</span>
+<span class="k">from</span><span> pathlib </span><span class="k">import</span><span> Path</span>
+<span class="k">from</span><span> tempfile </span><span class="k">import</span><span> TemporaryDirectory</span>
+<span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+<span class="k">import</span><span> faiss</span>
+
+
+<span class="k">def</span><span class="nf"> unit_rows</span><span>(values):</span>
+<span class="s2">    """只接受非空、有限、非零的二维向量；输出连续 float32。"""</span>
+<span>    x = np.asarray(values, dtype=np.float64)</span>
+<span class="k">    if</span><span> x.ndim != </span><span class="mi">2</span><span class="k"> or</span><span class="nb"> min</span><span>(x.shape) &#x3C; </span><span class="mi">1</span><span class="k"> or</span><span class="k"> not</span><span> np.isfinite(x).all():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"向量必须是非空且有限的二维数组"</span><span>)</span>
+<span>    norms = np.linalg.norm(x, axis=</span><span class="mi">1</span><span>, keepdims=</span><span class="k">True</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.isfinite(norms).all() </span><span class="k">or</span><span> np.any(norms == </span><span class="mi">0</span><span>):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"cosine 不接受零向量或不可表示的范数"</span><span>)</span>
+<span class="k">    return</span><span> np.ascontiguousarray(x / norms, dtype=np.float32)</span>
+
+
+<span class="k">def</span><span class="nf"> check_results</span><span>(scores, ids, nq, k, catalog_size):</span>
+<span class="s2">    """-1 表示缺邻居，不能作为物品；有效结果不得重复或越界。"""</span>
+<span class="k">    if</span><span> scores.shape != (nq, k) </span><span class="k">or</span><span> ids.shape != (nq, k):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"返回数组形状不符"</span><span>)</span>
+<span>    valid = ids >= </span><span class="mi">0</span>
+<span class="k">    if</span><span> np.any(ids &#x3C; -</span><span class="mi">1</span><span>) </span><span class="k">or</span><span> np.any(ids[valid] >= catalog_size):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"返回了非法物品 ID"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.isfinite(scores[valid]).all():</span>
+<span class="k">        raise</span><span class="nb"> FloatingPointError</span><span>(</span><span class="s2">"有效候选的分数不是有限值"</span><span>)</span>
+<span class="k">    if</span><span class="nb"> any</span><span>(</span><span class="nb">len</span><span>(</span><span class="nb">set</span><span>(row[row >= </span><span class="mi">0</span><span>])) != np.count_nonzero(row >= </span><span class="mi">0</span><span>) </span><span class="k">for</span><span> row </span><span class="k">in</span><span> ids):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"同一查询返回了重复物品"</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> main</span><span>():</span>
+<span>    seed, n, d, nq, k = </span><span class="mi">20260911</span><span>, </span><span class="mi">12_000</span><span>, </span><span class="mi">64</span><span>, </span><span class="mi">32</span><span>, </span><span class="mi">10</span>
+<span>    faiss.omp_set_num_threads(</span><span class="mi">1</span><span>)</span>
+<span>    rng = np.random.default_rng(seed)</span>
+<span>    items = unit_rows(rng.normal(size=(n, d)))</span>
+<span>    queries = unit_rows(rng.normal(size=(nq, d)))</span>
+<span>    metric, nlist = faiss.METRIC_INNER_PRODUCT, </span><span class="mi">64</span>
+
+<span class="c1">    # A：精确 cosine 基线；已单位化，IP 分数越大越相似。</span>
+<span>    exact = faiss.IndexFlatIP(d)</span>
+<span>    exact.add(items)</span>
+
+<span class="c1">    # B：IVF-Flat；独立 coarse quantizer，不与 D 共享训练状态。</span>
+<span>    ivf_quantizer = faiss.IndexFlatIP(d)</span>
+<span>    ivf = faiss.IndexIVFFlat(ivf_quantizer, d, nlist, metric)</span>
+<span>    ivf.cp.seed = seed</span>
+<span>    ivf.train(items)</span>
+<span>    ivf.add(items)</span>
+<span>    ivf.nprobe = </span><span class="mi">16</span>
+
+<span class="c1">    # C：HNSW；不需要聚类训练，但添加物品时需要构建图。</span>
+<span>    hnsw = faiss.IndexHNSWFlat(d, </span><span class="mi">32</span><span>, metric)</span>
+<span>    hnsw.hnsw.efConstruction = </span><span class="mi">200</span>
+<span>    hnsw.add(items)</span>
+<span>    hnsw.hnsw.efSearch = </span><span class="mi">64</span>
+
+<span class="c1">    # D：IVF-PQ；8 段，每段 8 bit，编码本体为 8 字节/向量。</span>
+<span>    pq_quantizer = faiss.IndexFlatIP(d)</span>
+<span>    pq = faiss.IndexIVFPQ(pq_quantizer, d, nlist, </span><span class="mi">8</span><span>, </span><span class="mi">8</span><span>, metric)</span>
+<span>    pq.cp.seed = seed</span>
+<span>    pq.pq.cp.seed = seed</span>
+<span>    pq.train(items)</span>
+<span>    pq.add(items)</span>
+<span>    pq.nprobe = </span><span class="mi">16</span>
+
+<span>    baseline_scores, baseline_ids = exact.search(queries, k)</span>
+<span>    check_results(baseline_scores, baseline_ids, nq, k, n)</span>
+<span class="k">    if</span><span> np.any(baseline_ids &#x3C; </span><span class="mi">0</span><span>):</span>
+<span class="k">        raise</span><span class="nb"> RuntimeError</span><span>(</span><span class="s2">"精确基线必须返回 k 个有效物品"</span><span>)</span>
+<span>    indexes = {</span><span class="s2">"Flat"</span><span>: exact, </span><span class="s2">"IVF-Flat"</span><span>: ivf, </span><span class="s2">"HNSW"</span><span>: hnsw, </span><span class="s2">"IVF-PQ"</span><span>: pq}</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"NumPy:"</span><span>, np.__version__, </span><span class="s2">"Faiss:"</span><span>, </span><span class="nb">getattr</span><span>(faiss, </span><span class="s2">"__version__"</span><span>, </span><span class="s2">"unknown"</span><span>))</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"shape:"</span><span>, items.shape, </span><span class="s2">"queries:"</span><span>, nq, </span><span class="s2">"k:"</span><span>, k, </span><span class="s2">"threads: 1"</span><span>)</span>
+
+<span class="c1">    # 每个实例分别查询和回读；临时目录退出时自动清理。</span>
+<span class="k">    with</span><span> TemporaryDirectory(prefix=</span><span class="s2">"ann-demo-"</span><span>) </span><span class="k">as</span><span> folder:</span>
+<span class="k">        for</span><span> name, index </span><span class="k">in</span><span> indexes.items():</span>
+<span>            scores, ids = index.search(queries, k)</span>
+<span>            check_results(scores, ids, nq, k, n)</span>
+<span>            hits = [</span><span class="nb">len</span><span>(</span><span class="nb">set</span><span>(a[a >= </span><span class="mi">0</span><span>]) &#x26; </span><span class="nb">set</span><span>(e)) / k</span>
+<span class="k">                    for</span><span> a, e </span><span class="k">in</span><span class="nb"> zip</span><span>(ids, baseline_ids)]</span>
+<span class="nb">            print</span><span>(name, </span><span class="s2">"Recall@10:"</span><span>, </span><span class="nb">float</span><span>(np.mean(hits)), </span><span class="s2">"Top-10 ID:"</span><span>, ids[</span><span class="mi">0</span><span>])</span>
+<span>            path = </span><span class="nb">str</span><span>(Path(folder) / (name + </span><span class="s2">".index"</span><span>))</span>
+<span>            faiss.write_index(index, path)</span>
+<span>            restored = faiss.read_index(path)</span>
+<span>            scores2, ids2 = restored.search(queries, k)</span>
+<span class="k">            if</span><span class="k"> not</span><span> np.array_equal(ids, ids2) </span><span class="k">or</span><span class="k"> not</span><span> np.allclose(scores, scores2):</span>
+<span class="k">                raise</span><span class="nb"> AssertionError</span><span>(name + </span><span class="s2">" 保存回读结果不一致"</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"保存回读检查结束；没有测量延迟或一亿规模性能。"</span><span>)</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    main()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>本例一次 CPU 实跑：NumPy 2.3.5、Faiss 1.15.0；不是最优参数或性能保证</caption>
+  <thead><tr><th scope="col">独立实例</th><th scope="col">本次 Recall@10</th><th scope="col">这能说明什么</th></tr></thead>
+  <tbody><tr><th scope="row">Flat</th><td>1.0</td><td>与自身精确基线一致。</td></tr><tr><th scope="row">IVF-Flat</th><td>0.628125</td><td>只访问 16/64 个桶，此设置会漏近邻。</td></tr><tr><th scope="row">HNSW</th><td>0.93125</td><td>本次图搜索接近但没有完全找回精确集合。</td></tr><tr><th scope="row">IVF-PQ</th><td>0.234375</td><td>此随机数据、8 字节编码与搜索参数有明显损失，不应直接部署。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>四个索引本次保存回读检查均完成。PQ 的低值说明压缩与搜索配置必须验证，不能用“内存省了”替代质量检查；这也不是证明所有 PQ 都只能达到这个水平。这里只运行接口演示，未测延迟、吞吐或一亿规模。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>读完这一块，应该能指出四个对象分别在哪里设置参数。nprobe=16 必须在各个 IVF 实例上设置；IndexIVFPQ 的 metric 也显式传入 IP，不能依赖默认 L2。保存的是每个实例，回读后立刻查询验证；临时文件在程序结束时清理。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 工具 2：hnswlib（独立的图检索小例）</h2>
+  <p><strong>用途：</strong>看清另一个库的接口，不能把 Faiss 的调用名照搬过去。本块自行创建物品、查询和 ID；knn_query 返回的是 labels 在前、distances 在后。cosine 空间的 distance 为 1−cosine，越小越近，和 Faiss IP 的分数方向相反。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>独立输入，不借上一个代码框：本块自己的 unit_rows 拒绝非有限/零向量，将各行单位化后转连续 float32。（代码第 6–13 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>建图与查询：</strong>labels 在前：固定容量、种子、单线程与 ef=64；knn_query 返回 labels/distances，并检查形状、合法性、有限性和唯一性。（代码第 16–36 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>距离方向与 NumPy 对照：</strong>cosine distance=1−cosine，越小越近；精确内积越大越近，同分以小 ID 优先。这不是业务准确率。（代码第 38–47 行）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="s2">"""独立 hnswlib cosine 小例；不依赖 Faiss 代码块，也不是性能基准。"""</span>
+<span class="k">import</span><span> numpy </span><span class="k">as</span><span> np</span>
+<span class="k">import</span><span> hnswlib</span>
+
+
+<span class="k">def</span><span class="nf"> unit_rows</span><span>(values):</span>
+<span>    x = np.asarray(values, dtype=np.float64)</span>
+<span class="k">    if</span><span> x.ndim != </span><span class="mi">2</span><span class="k"> or</span><span class="nb"> min</span><span>(x.shape) &#x3C; </span><span class="mi">1</span><span class="k"> or</span><span class="k"> not</span><span> np.isfinite(x).all():</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"向量必须是非空且有限的二维数组"</span><span>)</span>
+<span>    norms = np.linalg.norm(x, axis=</span><span class="mi">1</span><span>, keepdims=</span><span class="k">True</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.isfinite(norms).all() </span><span class="k">or</span><span> np.any(norms == </span><span class="mi">0</span><span>):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"cosine 不接受零向量或不可表示的范数"</span><span>)</span>
+<span class="k">    return</span><span> np.ascontiguousarray(x / norms, dtype=np.float32)</span>
+
+
+<span class="k">def</span><span class="nf"> main</span><span>():</span>
+<span>    seed, n, d, nq, k = </span><span class="mi">20260911</span><span>, </span><span class="mi">12_000</span><span>, </span><span class="mi">64</span><span>, </span><span class="mi">32</span><span>, </span><span class="mi">10</span>
+<span>    rng = np.random.default_rng(seed)</span>
+<span>    items = unit_rows(rng.normal(size=(n, d)))</span>
+<span>    queries = unit_rows(rng.normal(size=(nq, d)))</span>
+<span>    ids = np.arange(n, dtype=np.int64)</span>
+
+<span>    index = hnswlib.Index(space=</span><span class="s2">"cosine"</span><span>, dim=d)</span>
+<span>    index.init_index(max_elements=n, ef_construction=</span><span class="mi">200</span><span>, M=</span><span class="mi">32</span><span>, random_seed=seed)</span>
+<span>    index.set_num_threads(</span><span class="mi">1</span><span>)</span>
+<span>    index.add_items(items, ids=ids, num_threads=</span><span class="mi">1</span><span>)</span>
+<span>    index.set_ef(</span><span class="mi">64</span><span>)  </span><span class="c1"># 搜索候选列表规模；本例 64 >= k=10。</span>
+<span>    labels, distances = index.knn_query(queries, k=k, num_threads=</span><span class="mi">1</span><span>)</span>
+<span class="k">    if</span><span> labels.shape != (nq, k) </span><span class="k">or</span><span> distances.shape != (nq, k):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"返回数组形状不符"</span><span>)</span>
+<span class="k">    if</span><span> np.any(labels >= n) </span><span class="k">or</span><span> np.any(labels &#x3C; </span><span class="mi">0</span><span>):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"返回了非法物品 ID"</span><span>)</span>
+<span class="k">    if</span><span class="k"> not</span><span> np.isfinite(distances).all():</span>
+<span class="k">        raise</span><span class="nb"> FloatingPointError</span><span>(</span><span class="s2">"距离不是有限值"</span><span>)</span>
+<span class="k">    if</span><span class="nb"> any</span><span>(</span><span class="nb">len</span><span>(</span><span class="nb">set</span><span>(row)) != k </span><span class="k">for</span><span> row </span><span class="k">in</span><span> labels):</span>
+<span class="k">        raise</span><span class="nb"> ValueError</span><span>(</span><span class="s2">"同一查询返回了重复物品"</span><span>)</span>
+
+<span class="c1">    # hnswlib cosine 返回 1-cosine 距离，越小越近。</span>
+<span class="c1">    # exact 使用 float32 内积；同分时以较小 ID 优先。</span>
+<span>    exact_scores = queries @ items.T</span>
+<span>    exact_ids = np.stack([np.lexsort((ids, -row))[:k] </span><span class="k">for</span><span> row </span><span class="k">in</span><span> exact_scores])</span>
+<span>    recall = np.mean([</span><span class="nb">len</span><span>(</span><span class="nb">set</span><span>(a) &#x26; </span><span class="nb">set</span><span>(e)) / k </span><span class="k">for</span><span> a, e </span><span class="k">in</span><span class="nb"> zip</span><span>(labels, exact_ids)])</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"shape:"</span><span>, items.shape, </span><span class="s2">"queries:"</span><span>, nq, </span><span class="s2">"k:"</span><span>, k, </span><span class="s2">"threads: 1"</span><span>)</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"Top-10 ID:"</span><span>, labels[</span><span class="mi">0</span><span>])</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"cosine distance:"</span><span>, distances[</span><span class="mi">0</span><span>])</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"Recall@10:"</span><span>, </span><span class="nb">float</span><span>(recall))</span>
+<span class="nb">    print</span><span>(</span><span class="s2">"这是固定 toy 数据的近邻重合，不是业务效果或延迟保证。"</span><span>)</span>
+
+
+<span class="k">if</span><span> __name__ == </span><span class="s2">"__main__"</span><span>:</span>
+<span>    main()</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>同一组小数据在 hnswlib 0.8.0 的一次实跑得到 Recall@10=0.934375。这里以 NumPy 精确排序为参照，不能仅靠与上表的小差异就宣称哪个库更优；要固定实现、参数、数值/并列协议并做重复测量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>本例把 ef 设为 64，大于 k=10。若想支持后续物品增长，还要规划容量或扩容、删除标记、并发读写与持久化；不能把单线程演示直接当线上服务。此处的精确对照用 NumPy，严格同分按较小 ID 排前，细小浮点差异须与<a href="10-3.html">10-3 的评估协议</a>一起理解。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 工具 3：向量数据库（需要服务化能力时再考虑）</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>保留工具地图，但不把产品名当性能结论</caption>
+  <thead><tr><th scope="col">工具</th><th scope="col">可以关注的能力</th><th scope="col">先确认的条件</th></tr></thead>
+  <tbody><tr><th scope="row">Milvus / Zilliz Cloud</th><td>Milvus 是开源向量数据库；Zilliz Cloud 提供托管服务</td><td>过滤、索引类型、部署和运维方式；两者不能都笼统称作开源项目。</td></tr><tr><th scope="row">Qdrant</th><td>Rust 实现，提供向量与载荷过滤等服务能力</td><td>用自己的过滤条件和查询负载比较，不用“轻量快”替代测量。</td></tr><tr><th scope="row">Weaviate</th><td>可集成外部 API 或自托管 embedding 模型</td><td>集成接口不等于数据库无条件内置所有模型权重；留意推理服务依赖。</td></tr><tr><th scope="row">pgvector</th><td>在 PostgreSQL 中保存和检索向量</td><td>已有 Postgres 时值得先试；容量、索引、过滤和服务负载仍须评估。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Milvus 的过滤执行与Weaviate 的模型集成说明了“数据库能力”和“算法本身”是不同层次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>小于 10 万：</strong>可以先试 Flat；不是超过这个数字就一定不能用精确检索。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>10 万到 1000 万、内存较充裕：</strong>HNSW 可列入候选；还要看构建时间、查询次数、更新与过滤。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>超过 1000 万、内存吃紧：</strong>可测试 IVF-PQ；先算完整索引账，再验证压缩后的近邻质量。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>需要过滤、分布式或托管服务：</strong>比较数据库；仅需保存文件时，Faiss 自己已能保存/加载。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>已有 Postgres：</strong>先评估 pgvector 能否满足目标，避免仅为固定数量阈值更换技术栈。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">回顾与衔接</h2>
+  <p>同一份数据、同一 cosine 目标下，不同索引的近邻重合差很多；参数和压缩配置都要实测验证。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>10-3 固定「什么算对」，再按质量和延迟预算选配置。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_6">✅ 检查点</h2>
+  <p>1. 1000 万向量、内存充裕、追求低延迟，可以先测试什么索引？还缺哪些判断条件？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. HNSW 是值得先试的候选，不是数量阈值决定的唯一答案。还需测召回、延迟/吞吐、建库/更新、过滤、内存与查询次数；小批量任务也可能更适合 Flat。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="10-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-1</span>
+          <span class="chapter-card-title">先定相似度，再算成本；四种检索构件与 HNSW</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="10-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">10-3</span>
+          <span class="chapter-card-title">怎么评估：先固定「什么算对」</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

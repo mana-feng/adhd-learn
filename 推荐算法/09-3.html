@@ -1,0 +1,780 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>09-3 · BERT4Rec 与序列推荐的四个实战难题 · 推荐算法</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="推荐算法" data-progress-key="recsys-progress" data-progress-file="09-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">09-3 · BERT4Rec 与序列推荐的四个实战难题</span>
+  <span class="prevnext"><a href="09-2.html" aria-label="上一页">←</a>
+  <a href="09-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">推荐算法 · 09-3</p>
+  <h1 id="page-title">09-3 · BERT4Rec 与序列推荐的四个实战难题</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>BERT4Rec 训练时随机遮住物品、用双向上下文填空，测试时在历史末尾加 [MASK] 预测下一项，不需要线上拿到未来点击；它和 SASRec 谁更好，要在统一的切分、候选集和训练预算下比较。序列推荐还有四个实战难题：长序列（普通 dense attention 的两两交互随 L² 增长）、多行为融合、时间间隔、会话推荐与长期推荐。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>比较 SASRec 和 BERT4Rec 的训练方式、可见信息和推理接口；为 10 万条历史选一种保留方式，说出 SIM 先筛后细的思路和它依赖什么；说出多行为、时间间隔和会话场景各要先决定什么。</p>
+  <p class="prereq"><strong>先修：</strong>09-2。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 7 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. BERT4Rec：另一条路（了解即可）</a><a href="#s2">2. 长序列怎么办</a><a href="#s3">3. 多行为怎么融合</a><a href="#s4">4. 时间间隔要不要建模</a><a href="#s5">5. 会话推荐 vs 长期推荐</a><a href="#s6">回顾与衔接</a><a href="#_10">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把「双向」理解成线上要拿到未来点击。BERT4Rec 测试时只在已知历史末尾加 [MASK]（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. BERT4Rec：另一条路（了解即可）</h2>
+  <p>两者训练目标不同，但都可以用已知历史预测下一物品。不要把“双向”理解为线上必须取得未来点击。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>比较目标、可见信息与推理接口</caption>
+  <thead><tr><th scope="col">维度</th><th scope="col">SASRec 思路</th><th scope="col">BERT4Rec 思路</th></tr></thead>
+  <tbody><tr><th scope="row">训练方式</th><td>每个位置预测下一项。</td><td>随机遮住物品，用其他未遮位置填空。</td></tr><tr><th scope="row">训练上下文</th><td>当前位置与更早位置，不可见未来。</td><td>被遮位置左右的可用上下文。</td></tr><tr><th scope="row">预测下一项</th><td>用历史末位的表示打分，目标对齐较直接。</td><td>历史末尾加 [MASK]，预测这个新位置；原论文也包含仅遮最后一项的训练情形。</td></tr><tr><th scope="row">如何比较效果</th><td>统一数据切分、候选集、过滤、损失选择与训练预算，再看验证/测试结果；不能只由单向或双向推出谁更好。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>BERT4Rec 原论文 §3.6说明了末尾 [MASK] 推理和缓解训练/推理差异的做法。SASRec 的 next-item 目标更直接，但也有训练负采样与推理候选空间等差异，不能说所有环节都与线上完全一致。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>值得保留的行业教训：不要只看论文中的 SOTA 标签，要认真训练和比较基线。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>例如，2022 年 BERT4Rec 复现研究强调充分训练的重要性；2023 年 SASRec/BERT4Rec 比较研究统一损失、增加负样本等改变后，在其数据上得到 SASRec 优势。这些结论有各自实验条件，不是“普通调参后 SASRec 永远反超”。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 长序列怎么办</h2>
+  <p>用户可能有 10 万条历史。普通 dense attention 的位置两两交互项随 L² 增长；完整层还包含投影、前馈等计算，因此“Transformer 是 O(L²)”通常省略了固定宽度等条件。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  <caption>先决定怎样保留历史，再选择计算方式</caption>
+  <thead><tr><th scope="col">方案</th><th scope="col">做法</th><th scope="col">代价 / 边界</th></tr></thead>
+  <tbody><tr><th scope="row">截断</th><td>例如只输入最近 50–200 条。</td><td>简单，但更早的原始行为不在窗口里；范围需验证，不是通用最佳值，也不等于模型毫无长期偏好。</td></tr><tr><th scope="row">SIM（阿里）</th><td>相对当前候选物品，先用类目/向量筛相关历史（GSU），再对小子集精细建模（ESU）。</td><td>原任务是 CTR 预测；它依赖当前候选，不是一个无需候选的通用用户向量召回器。原论文。展开见<a href="18b-超长行为序列.html">18b · 超长行为序列</a>。</td></tr><tr><th scope="row">长短期分离</th><td>长期历史池化/聚类成若干表示，短期保留细节。</td><td>压缩有信息损失，需比较下游任务效果。</td></tr><tr><th scope="row">线性注意力</th><td>采用不同的注意力形式，改变成对计算的组织。</td><td>不是只切换一个参数便与原 dense attention 完全等价，效果和具体复杂度取决于方法。</td></tr><tr><th scope="row">HSTU</th><td>结合大规模生成式建模与 ragged 数据、融合内核、长度策略等工程设计。</td><td>原论文仍有 O(N²d + Nd²) 的交互/投影项，不能归为“所有交互都线性”。更大规模总参数也包含 embedding。原论文 §2.3/§3.2，后续见第 14 章。</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 多行为怎么融合</h2>
+  <p>点击、加购、购买、收藏表示的行为不同。可以给每条行为加 behavior type embedding，或分别建序列后再融合。先定义本次目标是下一次点击还是下一次购买，才能决定标签和损失。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">4. 时间间隔要不要建模</h2>
+  <p>连续 3 次点击，间隔 5 秒与间隔 3 天，可能对应不同节奏。相同物品序列不一定代表相同意图。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>TiSASRec把交互之间的时间间隔纳入注意力，也考虑位置。简单的“距今时长分桶” embedding 可以作为工程特征，但不等价于每对交互之间的时间间隔。可对照作者实现说明。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s5">5. 会话推荐 vs 长期推荐</h2>
+  <p>匿名游客或新会话可能只有几个点击，没有完整用户长期历史。Session-based Recommendation就是根据当前会话预测后续行为；GRU4Rec、SR-GNN都是这一场景的代表。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>“当前会话的整体偏好”不等于“已经观察到用户多年偏好”；有稳定用户 ID 与长期日志时，可以再考虑跨会话信息。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s6">回顾与衔接</h2>
+  <p>行为类型、时间间隔和会话长度要分开考虑，并保持评测口径公平。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Kaggle 18 · 多兴趣召回｜为什么：本章用一个末位向量打分；一个向量并非数学上等于取平均。MIND / ComiRec用多个兴趣向量组织匹配，可进一步比较表达能力、检索方式与成本。MIND 原论文</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>09-4 讲序列推荐怎样评测，以及抽样候选的大坑。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_10">✅ 检查点</h2>
+  <p>1. SASRec 和 BERT4Rec 的训练方式区别？它们线上各怎样预测下一项？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 长序列（10 万条历史）怎么处理？SIM 的思路是什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. SASRec 思路按位置预测下一项，BERT4Rec 用双向上下文填空。前者目标对齐更直接；后者测试在历史末尾加 [MASK]，原论文也用只遮末项的训练情形缓解差异。它不要求拿到未来点击，效果需公平实验比较。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 可截断、长短期分离或筛选相关历史。SIM 先相对当前候选物品检索相关历史（GSU），再对小子集细建模（ESU）。线性注意力是另一类方法；HSTU 有工程优化但仍保留二次交互项，不能混成同一种方法。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="09-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-2</span>
+          <span class="chapter-card-title">SASRec：下一项预测、因果掩码与教学代码</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="09-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">09-4</span>
+          <span class="chapter-card-title">序列推荐的评测：协议、指标与抽样陷阱</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

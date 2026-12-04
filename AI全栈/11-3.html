@@ -1,0 +1,1057 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>11-3 · 任务重复执行和反复失败：幂等、重试与死信 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="11-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">11-3 · 任务重复执行和反复失败：幂等、重试与死信</span>
+  <span class="prevnext"><a href="11-2.html" aria-label="上一页">←</a>
+  <a href="11-选读.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 11-3</p>
+  <h1 id="page-title">11-3 · 任务重复执行和反复失败：幂等、重试与死信</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>任务可能被重复执行，幂等键要标识同一次业务意图，首次生成后持久化，并在重试中复用。失败时先判断能不能恢复、能不能安全重做：参数错、凭证无效或被策略拒绝就停止自动重试，暂时故障在预算内退避；永远会失败的毒药消息要靠重试上限、带抖动的退避和死信一起防。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出为什么不能每次重试都重新调用 uuid4() 生成幂等键；判断一种失败该不该自动重试；说出防毒药消息的三件事；解释退避为什么必须加抖动。</p>
+  <p class="prereq"><strong>先修：</strong>11-1、11-2；04 调用层的重试白名单。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 幂等：任务可能被重复执行</a><a href="#s2">2. 重试、死信、毒药消息</a><a href="#s3">3. 换个栈怎么对应</a><a href="#s4">回顾与衔接</a><a href="#_9">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>每次重试都重新生成一个幂等键。新键等于新意图，重复执行就拦不住了（第 1 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 幂等：任务可能被重复执行</h2>
+  <p><strong>注意：</strong>客户端超时后重试、worker 完成副作用但确认前崩溃、失效租约重新入队，都可能造成重复。要按可能重复执行设计，不等于每项任务都会执行两次；投递和确认保证取决于队列配置。依据 AWS 幂等重试设计说明。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>代价很具体：</strong>用户被扣两次钱、同一段文本在向量库里存两份（检索时占掉两个 top-k 名额）、同一封邮件发两遍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先定义一次业务意图的稳定标识，同一意图的重试复用它；再用内容指纹核对“同标识、不同内容”。下面保留一个同库教学简例：假设相同用户/类型/内容就是同一件事，仅演示唯一键与本地记账同事务。真实业务中，两次合法的相同请求未必是同一次意图，金额等关键字段也须纳入指纹；不要直接把这个简例当支付接口。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3, hashlib</span>
+
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE billing(user TEXT, cents INTEGER)"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE idem(key TEXT PRIMARY KEY)"</span><span>)   </span><span class="c1"># ⭐ 主键就是那把锁</span>
+
+
+<span class="k">def</span><span class="nf"> charge</span><span>(user, kind, payload, cents):</span>
+<span class="c1">    # 教学简化：同输入视作同一意图；真实任务应持久化业务ID，重试复用并核验指纹</span>
+<span>    key = hashlib.sha256(</span><span class="k">f</span><span class="s2">"</span><span>{user}</span><span class="s2">|</span><span>{kind}</span><span class="s2">|</span><span>{payload}</span><span class="s2">"</span><span>.encode()).hexdigest()[:</span><span class="mi">16</span><span>]</span>
+<span class="k">    try</span><span>:</span>
+<span class="k">        with</span><span> db:   </span><span class="c1"># ⭐ 写键和扣款在同一个事务，中间崩了不会一边有一边没有</span>
+<span>            db.execute(</span><span class="s2">"INSERT INTO idem VALUES(?)"</span><span>, (key,))</span>
+<span>            db.execute(</span><span class="s2">"INSERT INTO billing VALUES(?,?)"</span><span>, (user, cents))</span>
+<span class="k">        return</span><span class="s2"> "charged"</span>
+<span class="k">    except</span><span> sqlite3.IntegrityError:      </span><span class="c1"># 键撞了 = 这件事已经做过</span>
+<span class="k">        return</span><span class="s2"> "skipped"</span>
+
+
+<span class="nb">print</span><span>([charge(</span><span class="s2">"u1"</span><span>, </span><span class="s2">"summarize"</span><span>, </span><span class="s2">"doc-42"</span><span>, </span><span class="mi">30</span><span>) </span><span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">3</span><span>)])</span>
+<span class="nb">print</span><span>(</span><span class="s2">"扣了"</span><span>, db.execute(</span><span class="s2">"SELECT COUNT(*), SUM(cents) FROM billing"</span><span>).fetchone())</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>投三次，输出 ['charged', 'skipped', 'skipped']，账上只有 1 笔 30 分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>两个边界：</strong>① UUID 可以在首次创建业务意图时生成并持久化，同一意图的所有重试原样复用；不能每次重试新生成。客户端传 Idempotency-Key 也要由服务端按租户/操作范围验证及保存结果，完整契约见 原幂等节。② 简例中的去重标记与记账都在同一 SQLite 事务，能一起提交/回滚；调用外部支付、邮件或向量库时不在此事务内，仍需下游幂等、结果查询和未知结果对账，不能据此声称端到端 exactly-once。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 重试、死信、毒药消息</h2>
+  <p><strong>毒药消息：</strong>一个永远会失败的任务（payload 少了字段、文档编码坏了）。没有上限，它会被无限取出、无限失败、无限放回 —— 堵死队列，顺便刷爆日志。三件事一起做：上限、退避、死信。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> random</span>
+
+<span>MAX_ATTEMPTS = </span><span class="mi">5</span>
+<span>random.seed(</span><span class="mi">0</span><span>)</span>
+
+
+<span class="k">def</span><span class="nf"> backoff</span><span>(attempt):</span>
+<span>    base = </span><span class="nb">min</span><span>(</span><span class="mi">60.0</span><span>, </span><span class="mi">2.0</span><span> ** attempt)                 </span><span class="c1"># 指数退避 1,2,4,8,16…，封顶 60 秒</span>
+<span class="k">    return</span><span class="nb"> round</span><span>(base * (</span><span class="mi">0.5</span><span> + random.random()), </span><span class="mi">2</span><span>)  </span><span class="c1"># ⭐ 抖动：不加，失败任务会同一秒一起回来</span>
+
+
+<span class="k">def</span><span class="nf"> on_fail</span><span>(job, err):</span>
+<span class="k">    if</span><span> job[</span><span class="s2">"attempts"</span><span>] >= MAX_ATTEMPTS:   </span><span class="c1"># ⚠️ 没有上限，毒药消息会永远循环</span>
+<span class="k">        return</span><span class="s2"> "dead"</span><span>, err</span>
+<span class="k">    return</span><span class="s2"> "retry"</span><span>, backoff(job[</span><span class="s2">"attempts"</span><span>])          </span><span class="c1"># 返回的是delay秒；调用方用同一时间口径的now + delay写回run_after</span>
+
+
+<span>job = {</span><span class="s2">"id"</span><span>: </span><span class="s2">"j1"</span><span>, </span><span class="s2">"attempts"</span><span>: </span><span class="mi">0</span><span>}</span>
+<span class="k">while</span><span class="k"> True</span><span>:</span>
+<span>    job[</span><span class="s2">"attempts"</span><span>] += </span><span class="mi">1</span>
+<span>    state, info = on_fail(job, </span><span class="s2">"ValueError: payload 缺 doc_id"</span><span>)</span>
+<span class="nb">    print</span><span>(job[</span><span class="s2">"attempts"</span><span>], state, info)</span>
+<span class="k">    if</span><span> state == </span><span class="s2">"dead"</span><span>:</span>
+<span class="k">        break</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>seed(0) 固定，退避秒数依次是 2.69 / 5.03 / 7.36 / 12.14，第 5 次转成 dead。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>抖动不是可选项：</strong>一次上游抖动会让 200 个任务同时失败，没有抖动它们会在同一秒一起回来，把刚恢复的上游再打挂一次。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>死信是待办箱，不是垃圾桶 —— 要看得见（后台页面或告警），并且能改完 payload 重新入队。没人看的死信队列 = 静默丢数据。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>先决定错误能否恢复，再决定能否安全重做。参数有误或策略拒绝时，当前任务直接记为终态失败，必要时转死信供排查。凭证无效先修复凭证。暂时限流或服务故障可以在预算内退避，遵守适用的等待约定；若超时发生在外部操作发出之后，结果可能未知，先查原操作号，确认可安全重放再重试。需要改动输入时，通过新的或经审批的操作重新提交。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>认领之后，谁还有权完成任务（租约、延迟队列、消息确认、背压，见 11-选读 第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. 换个栈怎么对应</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">概念</th><th scope="col">Python / FastAPI</th><th scope="col">Node（Express / Hono）</th><th scope="col">Go</th></tr></thead>
+  <tbody><tr><th scope="row">请求内的后台活</th><td>BackgroundTasks</td><td>响应后继续 / setImmediate</td><td>go func()</td></tr><tr><th scope="row">这一档的通病</th><td>进程重启就丢</td><td>一样会丢</td><td>一样会丢</td></tr><tr><th scope="row">数据库当队列</th><td>自己写 + SKIP LOCKED</td><td>pg-boss</td><td>River</td></tr><tr><th scope="row">专用队列</th><td>Celery / RQ / arq</td><td>BullMQ</td><td>asynq</td></tr><tr><th scope="row">定时任务</th><td>APScheduler</td><td>node-cron</td><td>robfig/cron</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>名字全不一样，四件事完全一样：一张带状态的表、一条原子认领语句、一个同一业务意图重试复用的幂等键、一套带抖动和上限的重试。这四件事不过期，上面那些包名会。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p><strong>幂等不是可选项：</strong>任务可能重复执行。键应标识同一次业务意图；随机 UUID 也能当业务幂等键，条件是首次生成后持久化，并在同一请求的重试中复用；不能每次重试重新生成。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>03c · 幂等与条件请求｜为什么：</strong>11-3 第 1 节解决的是队列侧的幂等（同一个任务被消费两次）。那一章解决接口侧的：本章答案里提过一句「更稳的是让客户端传 Idempotency-Key 头」——服务端拿到这个头之后该怎么办在那里（同键不同 body、并发同键、要不要重放原响应、存多久）</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>重试先问能不能恢复、能不能安全重做；毒药消息靠上限、抖动退避和死信三件事一起防，死信要有人看、能重新入队。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一章：</strong>12 限流、配额与成本护栏。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_9">✅ 检查点</h2>
+  <p>1. 为什么不能每次重试重新调用 uuid4() 生成幂等键？首次生成并持久化复用又如何？那段示例投递三次，账上有几笔、多少钱？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 什么是毒药消息？防住它要一起做的三件事是哪三件？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 退避为什么必须加抖动？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 哪些失败应停止自动重试？外部调用超时又要先确认什么？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 幂等键应稳定标识同一次业务意图；每次重试新生成UUID会破坏去重，首次生成后持久化复用则可以。服务端还需拒绝同键不同内容，不能把相同内容的两次合法意图永久合并。示例结果是 ['charged','skipped','skipped']，账上 1 笔、30 分。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 永远会失败的任务，没有上限就无限循环、堵死队列。三件事：重试上限（示例 MAX_ATTEMPTS = 5）、指数退避加抖动、死信（要有人看、能重新入队）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 一次上游抖动会让一批任务同时失败，没抖动它们会在同一秒一起回来，把刚恢复的上游再打挂。代码里是 base * (0.5 + random())，跑出 2.69 / 5.03 / 7.36 / 12.14 秒。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>4. 参数错、凭证无效或被策略拒绝时，停止原样自动重试。暂时故障还要核对预算和可安全重放条件；外部结果未知时先查询原操作，或进入待核对。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="11-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11-2</span>
+          <span class="chapter-card-title">一份长文档从已接收到已完成：状态怎么让前端知道</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="11-选读.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">11-选读</span>
+          <span class="chapter-card-title">定时任务的可靠性、零点集中到期与租约</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

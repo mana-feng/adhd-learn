@@ -1,0 +1,1054 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>06-2 · 哪两个查询会先慢？索引与线上的结构迁移 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="06-2.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">06-2 · 哪两个查询会先慢？索引与线上的结构迁移</span>
+  <span class="prevnext"><a href="06-1.html" aria-label="上一页">←</a>
+  <a href="06-3.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 06-2</p>
+  <h1 id="page-title">06-2 · 哪两个查询会先慢？索引与线上的结构迁移</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>索引要覆盖热路径，并把排序的列一起带上，数据库才能直接按顺序读索引、不必再在内存里排序。表结构变化要靠迁移：有序脚本 + 记录表 + 幂等；线上加字段的真风险是锁排队，删列要分几步走，因为滚动发布时旧代码还在引用它。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>为会话列表和消息列表这两个热查询设计索引；写出一个幂等的迁移器，说出「跑过哪些」记在哪里；说出线上删一列为什么不能直接 DROP COLUMN。</p>
+  <p class="prereq"><strong>先修：</strong>06-1。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 4 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 索引：哪两个查询会先慢</a><a href="#s2">2. Schema 演进：迁移不是可选项</a><a href="#s3">回顾与衔接</a><a href="#_8">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>以为加字段只要一瞬间就没风险。它要一瞬排他锁，前面卡着长查询时它就排队，后来的读写又排在它后面，整张表卡住；所以要设锁超时，抢不到就重试（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 索引：哪两个查询会先慢</h2>
+  <p class="xm-labeled-paragraph"><strong>读请求高度集中在两条路径：</strong>打开侧边栏（这个用户的会话，按最近更新倒序取 20 条）、点开会话（这个会话的消息，按 seq 升序）。缺少合适的索引访问路径时可能要扫描；最终仍以计划为准。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实测（SQLite 内存库塞 40 万行消息、随机分给 2 万个会话，查的就是上面那条「点开会话」路径——SELECT role, content FROM messages WHERE conversation_id=? ORDER BY seq，重复 200 次；你的数值会不同，但量级差异是结构性的）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col"></th><th scope="col">执行计划</th><th scope="col">200 次查询共</th></tr></thead>
+  <tbody><tr><th scope="row">无索引</th><td>SCAN messages + USE TEMP B-TREE FOR ORDER BY</td><td>3.802 秒</td></tr><tr><th scope="row">建 (conversation_id, seq)</th><td>SEARCH … USING INDEX</td><td>0.0019 秒</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>索引要把 ORDER BY 的列也带上。只建 (conversation_id) 也能命中，但排序还得在内存里做——无索引那行计划里的 USE TEMP B-TREE FOR ORDER BY 就是它；两列一起建，数据库直接按顺序读出来，那句就没了。同理会话列表要的是 (user_id, updated_at DESC)。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>COVERING INDEX（连回表都省掉）是另一回事，别指望它：只有你要的列全在索引里时才会出现。上面这条查询要读 content，索引里没有，所以仍要回表，计划是 SEARCH … USING INDEX。把它换成 SELECT seq FROM …（只取索引列）计划才变成 SEARCH … USING COVERING INDEX，同样 200 次 0.0009 秒。别为了凑覆盖索引把 content 塞进索引——那等于把整张表再复制一遍。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>看执行计划，别猜（SQLite EXPLAIN QUERY PLAN，Postgres EXPLAIN (ANALYZE, BUFFERS)），大表上出现 SCAN / Seq Scan 就是信号。也别把索引当免费——每个索引都让写入变慢、占空间，索引数量按实际查询负载、写入维护与空间预算决定，不靠固定“两三个”判断。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>这些索引为什么有效——结构、前缀与回表（见 06-选读 第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. Schema 演进：迁移不是可选项</h2>
+  <p class="xm-labeled-paragraph"><strong>AI 产品的字段是天天加的：</strong>今天加 reasoning_tokens，明天加 cache_read_tokens。所以第一天就得回答：线上那个库怎么知道自己该长什么样？答案是把每次结构变更写成一个带名字的脚本，把「跑过哪些」记在数据库自己里：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="k">import</span><span> sqlite3</span>
+<span>MIGRATIONS = [(</span><span class="s2">"001_init"</span><span>, </span><span class="s2">"CREATE TABLE m (id INTEGER PRIMARY KEY, body TEXT)"</span><span>),</span>
+<span>              (</span><span class="s2">"002_add_cost"</span><span>, </span><span class="s2">"ALTER TABLE m ADD COLUMN cost_usd REAL"</span><span>)]  </span><span class="c1"># ⭐ 只往末尾追加</span>
+<span>db = sqlite3.connect(</span><span class="s2">":memory:"</span><span>)</span>
+<span>db.execute(</span><span class="s2">"CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY)"</span><span>)</span>
+<span class="k">for</span><span> _ </span><span class="k">in</span><span class="nb"> range</span><span>(</span><span class="mi">2</span><span>):                   </span><span class="c1"># ⭐ 连跑两遍：第二遍什么也不会发生，这就是幂等</span>
+<span>    done = {r[</span><span class="mi">0</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"SELECT name FROM schema_migrations"</span><span>)}</span>
+<span class="k">    for</span><span> name, sql </span><span class="k">in</span><span> MIGRATIONS:</span>
+<span class="k">        if</span><span> name </span><span class="k">in</span><span> done: </span><span class="k">continue</span>
+<span>        db.execute(sql)                                                  </span><span class="c1"># 改结构</span>
+<span>        db.execute(</span><span class="s2">"INSERT INTO schema_migrations VALUES (?)"</span><span>, (name,))  </span><span class="c1"># ⭐ 同一步记账</span>
+<span>        db.commit(); </span><span class="nb">print</span><span>(</span><span class="s2">"applied"</span><span>, name)</span>
+<span class="nb">print</span><span>([r[</span><span class="mi">1</span><span>] </span><span class="k">for</span><span> r </span><span class="k">in</span><span> db.execute(</span><span class="s2">"PRAGMA table_info(m)"</span><span>)])</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>Alembic 之类的成品就是这个形状：有序脚本 + 一张记录表 + 幂等（部署脚本每次启动都调它，不幂等第二次就报错）。跑过的迁移永远不能回头改——别的库早就按旧版本执行完了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>不用迁移的下场：</strong>有人本地手改了一列，没写进任何脚本。三个月后新同事按 README 建库，报 column does not exist；线上能跑只是因为那一台机器的库被手改过——此时谁也说不出线上库的真实结构。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <h3 class="xm-group" id="_4">上线中的表怎么加字段而不锁死</h3>
+  <p>以下是 Postgres 行为（未实跑，需要真实 Postgres；细节随大版本变，动手前查你那版文档）：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">操作</th><th scope="col">危险在哪</th><th scope="col">怎么做</th></tr></thead>
+  <tbody><tr><th scope="row">ADD COLUMN 可空 / 常量默认值</th><td>现代 Postgres 是元数据操作，不重写表</td><td>✅ 基本安全</td></tr><tr><th scope="row">锁排队</th><td>它仍要一瞬排他锁。前面卡着一个跑了 10 分钟的大查询，你的 ALTER 排队等，后来的读写又排在你后面，整张表不可用</td><td>SET lock_timeout='3s'，抢不到就重试，别无限等</td></tr><tr><th scope="row">建索引</th><td>普通 CREATE INDEX 阻塞写入</td><td>CREATE INDEX CONCURRENTLY（不能在事务块里，失败会留下无效索引）</td></tr><tr><th scope="row">删列 / 改列名</th><td>最危险：滚动发布期间旧代码还在跑，它引用的列没了</td><td>扩展—收缩：①加新列 ②双写 ③回填 ④读切新列 ⑤几天后再删旧列</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>通用规则：</strong>迁移和发布要能各自单独回滚，做法就是让每一步都同时兼容新旧两版代码——这是五步法存在的全部理由。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>选读：</strong>扩展—收缩搬到 MySQL，哪些前提要重新核（见 06-选读 第 3 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">回顾与衔接</h2>
+  <p>索引要覆盖热路径，并把排序的列一起带上才不用二次排序。实测同一条「点开会话」的路径，有没有索引差了三个数量级。但别指望覆盖索引——只要读了索引之外的列就仍然要回表。看执行计划别猜，也别乱加索引——写入会变慢。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>迁移必须有：</strong>有序脚本 + 记录表 + 幂等，十几行就能写。跑过的迁移永远不回头改。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>线上加字段的真风险是锁排队：它要一瞬排他锁，前面卡着长查询它就排队，后来的读写又排在它后面，整张表卡住——所以要设锁超时、抢不到就重试。删列改名走「加新列 → 双写 → 回填 → 切读 → 几天后删」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>06b · 列表接口与分页｜为什么：</strong>本章建了 messages 表、加了 seq 列、建好了 (conversation_id, seq) 索引 —— 正好差最后一步：这张表怎么往外分页。OFFSET 有两个必死的坑（深翻页越翻越慢、翻页途中有插入会重复和漏项），而 AI 应用恰恰是「你翻着历史，新消息还在往里写」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>模型上线之后 17 · 版本、回溯与可复现｜为什么：本章让你把 model 和 token 数记在每条消息上；那一章讲为什么这几个字段是事后复现一次线上行为的唯一凭据</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>06-3 讲连接池怎么配，以及为什么不能把 LLM 调用包在事务里。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_8">✅ 检查点</h2>
+  <p>1. 索引把 ORDER BY 的列一起带上好在哪？实测那两个数字是多少？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 迁移器为什么必须幂等？「跑过哪些」记在哪里？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 线上要删掉一列，为什么不能直接 DROP COLUMN？五步法是哪五步？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 数据库能直接按顺序读索引，不必再在内存里排序（无索引时计划里那句 USE TEMP B-TREE FOR ORDER BY 就消失了）。实测 200 次查询：3.802 秒 → 0.0019 秒。注意它不是 COVERING INDEX——这条查询要读 content，索引里没有，仍要回表；只取索引列（SELECT seq）才会覆盖，200 次 0.0009 秒。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 部署脚本每次启动都调它，不幂等第二次就重复执行 DDL 报错。记在数据库自己的 schema_migrations 表里，否则回答不了「线上这个库跑到第几步」。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. 发布是滚动的，旧版本代码还在跑，它引用的列一消失就报错。五步：加新列 → 双写 → 回填 → 读切新列 → 几天后删，核心是每步都兼容新旧两版代码。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="06-1.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-1</span>
+          <span class="chapter-card-title">聊天记录要存什么？为什么是两张表，不是一列 JSON</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="06-3.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">06-3</span>
+          <span class="chapter-card-title">连接池为什么一并发就崩？别把 LLM 调用包在事务里</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>

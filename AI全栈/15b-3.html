@@ -1,0 +1,1065 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>15b-3 · 测试分几档跑？和 Evals 的分界，CI 怎样不烧钱 · AI全栈</title>
+<script>(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();</script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/lesson.css">
+<link rel="stylesheet" href="../assets/notebook-panel.css">
+<link rel="stylesheet" href="../assets/vendor/katex/katex.min.css">
+<link rel="stylesheet" href="../assets/code-reader.css">
+
+
+</head><body class="lesson-page" data-module="AI全栈" data-progress-key="stack-progress" data-progress-file="15b-3.md">
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a><a href="index.html">📚 本教程</a>
+  <span class="title">15b-3 · 测试分几档跑？和 Evals 的分界，CI 怎样不烧钱</span>
+  <span class="prevnext"><a href="15b-2.html" aria-label="上一页">←</a>
+  <a href="15b-4.html" aria-label="下一页">→</a></span>
+  <button class="js-done-btn" type="button">☐ 打卡</button>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">AI全栈 · 15b-3</p>
+  <h1 id="page-title">15b-3 · 测试分几档跑？和 Evals 的分界，CI 怎样不烧钱</h1>
+  
+  
+  <p class="one-line"><strong>一句话：</strong>AI 应用的顶层测试每跑一次都花钱，而且天生不稳，所以真上游冒烟单独立成一根旗杆，红了不许挡住合并。判断一个用例归哪里，问它红的时候是代码错了还是模型今天不行：改代码归本章，改 prompt 归 Evals，看漂移归《模型上线之后》。CI 默认全走假客户端，并用断网闸兜底。</p>
+  
+  <p class="outcome"><strong>读完会做什么：</strong>说出三档测试各在什么时候跑、里面有什么、允不允许红；判断一个红了的用例下一步归哪一章；说出 CI 不烧钱的两条结构性做法，以及真实调用的作业为什么不能挂在 PR 上。</p>
+  <p class="prereq"><strong>先修：</strong>15b-2；12 限流配额与成本护栏；16 上线前检查单。</p>
+</header>
+</div>
+<aside class="lesson-side" aria-label="本页学习路线">
+  <div class="nb-sidebar-tools">
+  <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / 5 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节"><a href="#s1">1. 测试金字塔在 AI 应用里不是金字塔</a><a href="#s2">2. 和《模型上线之后》/ Evals 那几章的分界</a><a href="#s3">3. CI 里怎么不烧钱：靠结构，不靠记性</a><a href="#s4">回顾与衔接</a><a href="#_7">✅ 检查点</a></nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      <a class="side-module" href="index.html">← 本板块目录</a>
+    </div>
+  </div>
+  
+</aside>
+<div class="lesson-main">
+  
+  
+  
+<p><strong>最容易卡在哪：</strong>把软件测试和模型评测放进同一个 CI 作业。某天模型不太行就会挡住所有人合并，两周内整个作业会被设成允许失败，真正的 bug 也一起放过去（第 2 节）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <hr>
+  <h2 id="s1">1. 测试金字塔在 AI 应用里不是金字塔</h2>
+  <p>普通应用的金字塔「底宽顶窄」，理由只有一条：越靠上越慢。AI 应用给顶层又加了两条：每跑一次是真钱，而且它天生 flaky（同样输入不同输出 → 顶层断言先天不稳）。结论不是「顶层再收窄一点」：</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>真上游那一层已经不该待在金字塔里了。它不是塔尖，是塔旁边单独立的一根旗杆 —— 它红了不许挡住任何人合并。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw xm-table-wide" tabindex="0" role="region" aria-label="可横向滚动的表格"><table>
+  
+  <thead><tr><th scope="col">档</th><th scope="col">什么时候跑</th><th scope="col">里面有什么</th><th scope="col">真模型</th><th scope="col">允许它红</th></tr></thead>
+  <tbody><tr><th scope="row">① 单元</th><td>每次提交</td><td>纯函数、状态码、配额、成本、缓存 key、SSE 帧、租户句柄、重试白名单</td><td>❌</td><td>❌ 红了就是有 bug</td></tr><tr><th scope="row">② 集成</th><td>每次提交（慢的挪到合并前）</td><td>真数据库 + 假模型：登录 → 提问 → 落库 → 计费走一条链路</td><td>❌</td><td>❌ 同上</td></tr><tr><th scope="row">③ 真上游冒烟</th><td>单独的、手动或定时触发的作业</td><td>3–5 个用例，只验「接得通、格式对得上、解析器吃得下」</td><td>✅ 花钱</td><td>允许，不阻塞合并</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>第三档为什么只验那三件事：</strong>它存在的唯一理由是回答假客户端永远回答不了的问题 —— 上游今天还长这个样子吗？供应商改了字段名、改了错误码、废弃了一个参数，你的假客户端一无所知，因为它是照着你以为的样子写的。这是 FakeLLM 唯一的结构性缺陷，只能靠真调一次来补。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>一个测试要不要联真模型，问这一句：它红的时候，是我的代码错了，还是模型今天心情不好？后者就不该进 CI —— 它红了没有人能修，而没人能修的红灯，一周之内会被所有人学会忽略。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s2">2. 和《模型上线之后》/ Evals 那几章的分界</h2>
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+<div class="tw"><table>
+  
+  <thead><tr><th scope="col">一个用例红了，你的下一个动作是</th><th scope="col">那它属于</th><th scope="col">在哪</th></tr></thead>
+  <tbody><tr><th scope="row">去改代码（少了个 fallback、字段名写错、租户条件漏了）</th><td>软件测试</td><td>本章</td></tr><tr><th scope="row">去改 prompt / 换模型 / 调评分器</th><td>效果评测（Evals）</td><td>智能体 14 · 全景 11</td></tr><tr><th scope="row">去看线上分布变了没、要不要重训、AB 怎么切</th><td>上线之后的监控与实验</td><td>《模型上线之后》</td></tr></tbody>
+</table></div>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>判据和 15-1 第 1 节是同一条：</strong>看处置动作。那一章用它划「服务健不健康 vs 模型准不准」，这一章用它划「代码对不对 vs 模型好不好」。15 章问过的那个交界例子 ——「模型没按格式返回 JSON」—— 在这里正好分成两半：代码因此抛异常、用户看到 500 → 本章的活，你缺一个「解析失败就重试一次 / 降级成纯文本」的分支，而且这个分支必须有测试（用 15b-1 第 2 节 ScriptedLLM 那个形状把它点着）；代码稳稳接住了、只是内容不够好 → 那是 Evals 的活。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>注意：</strong>别把它们放进同一个 CI 作业。一旦混在一起，某天「模型今天不太行」会挡住所有人合并；两周之内团队一定会把整个作业设成允许失败 —— 于是真正的软件 bug 也一起被放过去了。这个演化几乎是必然的，和 15 章「告警噪声」是同一个机制。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>站内还有一条边界：</strong>16 章是手工体检单（上线前、人来做），本章是自动化测试（每次提交、机器做）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>它那些「怎么验证」有一半该被本章接管（A 的 token 请求 B 的资源 id → 404/403、同一个 Idempotency-Key 投三次账上一笔、造个 400 → 一次就进死信、超大 body → 413），另一半只能手工（手机流量看线上是不是逐字、手动触发告警确认手机响了、把备份真的恢复到临时库）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>分界很干净：</strong>能在你自己的进程里重现的写成测试；必须离开你的进程才能验的，留在 16 章。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s3">3. CI 里怎么不烧钱：靠结构，不靠记性</h2>
+  <p><strong>规则很简单：</strong>默认全走假客户端，真实调用只在一个单独的、手动触发的作业里。难的是「默认」怎么保证 —— 靠「大家记得设那个环境变量」是不行的，总有人新写一个测试忘了。两条结构性做法：① 让真实客户端在测试环境里根本构造不出来（缺条件当场抛）；② 装一条断网闸。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  <div class="codehilite" data-code-language="python"><pre><code><span class="c1"># test_no_real_calls.py —— 让「不小心真调上游」在测试里变成【当场炸】</span>
+<span class="c1"># pip install pytest ；⚠️ 这段用了 fixture，跑法是 pytest -q test_no_real_calls.py</span>
+<span class="k">import</span><span> socket</span>
+
+<span class="k">import</span><span> pytest</span>
+
+
+<span class="k">class</span><span> NetworkBlocked(</span><span class="nb">RuntimeError</span><span>):</span>
+<span class="k">    pass</span>
+
+
+<span class="nf">@pytest.fixture</span><span>(autouse=</span><span class="k">True</span><span>)          </span><span class="c1"># ⭐ autouse：不用每个测试自己记得挂</span>
+<span class="k">def</span><span class="nf"> no_network</span><span>(monkeypatch):</span>
+<span class="k">    def</span><span class="nf"> deny</span><span>(*a, **k):</span>
+<span class="k">        raise</span><span> NetworkBlocked(</span><span class="s2">"测试里不许联网 —— 你是不是漏了一个假客户端？"</span><span>)</span>
+<span>    monkeypatch.setattr(socket.socket, </span><span class="s2">"connect"</span><span>, deny)</span>
+<span>    monkeypatch.setattr(socket.socket, </span><span class="s2">"connect_ex"</span><span>, deny)</span>
+
+
+<span class="k">def</span><span class="nf"> test_a_missed_fake_blows_up_at_connect_time</span><span>():</span>
+<span class="k">    with</span><span> pytest.raises(NetworkBlocked):        </span><span class="c1"># ⭐ 不管谁写的代码，走到这一步就红</span>
+<span>        socket.socket().connect((</span><span class="s2">"example.com"</span><span>, </span><span class="mi">443</span><span>))</span></code></pre></div>
+  
+  
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>实跑 pytest -q 输出 1 passed。断网闸的回报比你想的大：它顺手还会抓到三类和模型无关的东西 —— 测试里偷偷连了真数据库、某个库 import 时去拉远端配置、埋点 SDK 在后台往外发，这三样都是「测试偶尔红一次，重跑就好」的常见来源。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>那个真实调用的作业怎么设（各家 CI 语法不同，要看的是形状）：单独一个 workflow，手动触发或每天定时一次 —— 绝不要挂在 PR 上，任何人开个 PR 就能花你的钱，而且 fork 的 PR 本来也拿不到 secret；</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>给它自己的 key 和日预算（12 章那三层护栏对它同样适用，CI 也是一个会失控的调用方）；</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>允许失败、不阻塞合并（它红了多半是上游在抖）；</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>它也要记账（04 章记账表的 feature 传成 ci_smoke —— 不记的话，某天成本涨了你会先去怀疑用户）。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="s4">回顾与衔接</h2>
+  <p><strong>判据一句话：</strong>它红的时候，是我的代码错了，还是模型今天心情不好？改代码归本章、改 prompt 归 Evals、看漂移归上线之后。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>16 · 上线前检查单｜为什么：</strong>那是手工体检单，本章是自动化测试。15b-3 第 2 节列了哪些条目该被本章接管、哪些只能手工</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p class="xm-labeled-paragraph"><strong>《模型上线之后》｜为什么：</strong>那一套管「模型准不准」（离线好不等于线上好、漂移、AB、重训），本章管「你的代码对不对」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p><strong>下一页：</strong>15b-4 讲改了 prompt 以后怎么评：四层检查、版本化回归集和 LLM-as-Judge。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+  
+
+  <hr>
+  <h2 id="_7">✅ 检查点</h2>
+  <p>1. 第三档「真上游冒烟」为什么只验那三件事、又为什么不许挡住合并？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 本章、Evals、《模型上线之后》怎么分？为什么绝不能塞进同一个 CI 作业？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. CI 里不烧钱的两条结构性做法是什么？真实调用的作业为什么不能挂 PR 上、为什么也要记账？</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<details class="xm-details"><summary>答案与解析</summary>
+  <p>1. 因为它唯一的理由是回答假客户端答不了的问题：上游今天还长这个样子吗。不许挡合并，是因为它每跑一次真花钱且天生 flaky；判据 「它红的时候，是我的代码错了，还是模型今天心情不好？」</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>2. 看处置动作：改代码 → 本章；改 prompt / 换模型 → Evals；看漂移 / 重训 / AB → 《模型上线之后》。混在一起，两周内团队会把作业设成允许失败 —— 真正的软件 bug 也一起被放过去了。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+<p>3. ① 真实客户端在测试环境里根本构造不出来；② 断网闸。不挂 PR 是因为 任何人开个 PR 就能花你的钱，fork 的 PR 也拿不到 secret；要记账（feature 传 ci_smoke）是因为 不记的话某天成本涨了，你会先去怀疑用户。</p>
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+</details>
+
+
+
+
+
+
+
+
+
+
+  
+
+
+  <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>
+  <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    <a class="chapter-card" href="15b-2.html" rel="prev">
+      <span class="chapter-card-arrow" aria-hidden="true">←</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">上一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15b-2</span>
+          <span class="chapter-card-title">对不确定的输出能断言什么？四类断言与快照测试的陷阱</span>
+        </span>
+      </span>
+    </a><a class="chapter-card" href="15b-4.html" rel="next">
+      <span class="chapter-card-arrow" aria-hidden="true">→</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">下一节</span>
+        <span class="chapter-card-line">
+          <span class="chapter-card-number">15b-4</span>
+          <span class="chapter-card-title">Prompt 改动怎么评：四层检查与版本化回归集</span>
+        </span>
+      </span>
+    </a>
+  </nav>
+</div>
+</div>
+</main>
+<script src="../assets/lesson.js"></script>
+<script src="../assets/notebook-panel.js"></script>
+<script src="../assets/code-reader.js"></script>
+
+
+
+
+<script src="../assets/glossary-terms.js"></script>
+<script src="../assets/popups.js"></script>
+<script src="../assets/analytics.js"></script>
+</body></html>
