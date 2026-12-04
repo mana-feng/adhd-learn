@@ -1,0 +1,172 @@
+---
+// 统一课程页（2026-11-25）：全站课程页共用这一个外壳、一份样式（site.css + lesson.css）和一个脚本（lesson.js）。
+// 结构：页眉 → 网格 [封面 .lesson-cover | 侧栏 .lesson-side「本页学习路线」| 正文 .lesson-main]
+// 组件按需加载：检查点、任务清单（lesson-components.css + quiz.js / reading-tasks.js），
+// 代码（code-reader.*），图（lesson-figures.css + diagram-reader.js），交互控件（widgets/manifest.json 里登记的脚本），
+// 术语弹窗和公式讲解（popups.js；术语表在 glossary-terms.js，公式讲解的文字在页内 #formula-help-data）。
+import LessonBody from '../components/xm/LessonBody.astro';
+import { inline, setFormulaHelp } from '../lib/inline.mjs';
+import katex from 'katex';
+
+const { page } = Astro.props;
+// 公式讲解：先登记本页的公式，正文里的独立公式渲染时才会带上可点的标记（inline.mjs）
+const fh = page.formulaHelp || [];
+setFormulaHelp(fh);
+const toJson = (o) => JSON.stringify(o).replace(/</g, '\\u003c');
+const fhData = fh.length ? toJson(fh.map((f) => ({
+  parts: f.parts.map((p) => ({
+    title: p.title, meaning: p.meaning, role: p.role, example: p.example,
+    html: katex.renderToString(p.tex, { displayMode: true, throwOnError: false, strict: 'ignore' }),
+  })),
+}))) : null;
+const glossaryLocal = page.glossaryLocal ? toJson(page.glossaryLocal) : null;
+const popups = fh.length > 0 || page.glossary;
+const depth = page.slug.split('/').length - 1;
+const up = '../'.repeat(depth);
+const a = (f) => `${up}assets/${f}`;
+const href = (p) => (p ? `${p.slug.split('/').pop()}.html` : null);
+const chapterLinks = [
+  { page: page.prev, rel: 'prev', label: '上一节', arrow: '←' },
+  { page: page.next, rel: 'next', label: '下一节', arrow: '→' },
+].filter((link) => link.page).map((link) => {
+  const title = link.page.title;
+  const numbered = title.match(/^(\d+[a-z]?(?:-[^\s·]+)?)\s*·\s*(.+)$/i);
+  return { ...link, href: href(link.page), number: numbered?.[1], title: numbered?.[2] ?? title };
+});
+const moduleName = page.module || '跨课专题';
+const progress = page.progress;
+const cv = page.cover || {};
+const uses = new Set(page.uses || []);
+const num = (page.slug.split('/').pop().match(/^\d+[a-z]?(?:-(?:\d+|选读|案例-\d+))?/) || [''])[0];
+const kicker = cv.kicker || (num ? `${moduleName} · ${num}` : moduleName);
+const firstBlocks = [...page.intro, ...(page.sections[0]?.blocks ?? [])];
+const overview = firstBlocks.find((b) => b.t === 'figure' && b.html?.includes('data-course-overview="1"'));
+const routeBlock = overview && firstBlocks.find((b) => b.t === 'p' && b.label === '读图路线');
+const overviewRoutes = {
+  'AI基础设施/03-2': ['s1', 'add-example', 'effective-bandwidth', 'decode-bandwidth'],
+  'AI基础设施/02-3': ['s1', 's2', 'warp-reduction-sample', 'warp-counting'],
+  'PyTorch这个框架本身/10-把模型交出去': ['_1', '_7', 'torchexport', '_2'],
+  'AI基础设施/06-混合精度': ['_2', '_4', 'loss-scalingfp16', '_5'],
+  'NumPy与向量化思维/03-3': ['s1', 's2', 's3', 's4'],
+  'AI全栈/10-把流式接到界面上': ['eventsource', 'fetch-readablestream', 'markdown', '_3'],
+  '机器学习与深度学习基础/04b-XGBoost的推导': ['xgboost-gbdt', '_6', '_8', 'xgboost-lightgbm-catboost'],
+  '大模型全景导论/06-推理优化': ['_2', '_4', '_5', '_8'],
+  '数据这一关/10-标注一致性怎么量': ['90-020', '_2', 'kappa', '_5'],
+};
+const route = routeBlock && routeBlock.text.replace(/。$/, '').split(' → ').map((text, i) => ({ text, anchor: overviewRoutes[page.slug]?.[i] }));
+const overviewQuestions = {
+  'NumPy与向量化思维/03-3': '广播通过了，为什么结果还是错的？',
+  '机器学习与深度学习基础/04b-XGBoost的推导': '一个叶子该改多少，什么时候值得分？',
+  '大模型全景导论/06-推理优化': '首字慢、逐字慢、显存满，先查哪一笔？',
+};
+const question = cv.question || (overview && overviewQuestions[page.slug]) || cv.headline || '';
+const takeaway = page.oneLine || (overview && page.sections.find((s) => s.title === '一句话')?.blocks[0]?.text) || '';
+const outcome = cv.outcome || page.outcome || '';
+const outcomeLabel = cv.outcome ? (cv.outcomeLabel || '读完会做什么') : '读完会做什么';
+const plain = (s) => s.replace(/<[^>]+>/g, '');
+const wa = page.widgetAssets || { scripts: [], body: {} };
+const bodyAttrs = {
+  class: 'lesson-page',
+  'data-module': page.module || '_root',
+  ...(progress ? { 'data-progress-key': progress.key, 'data-progress-file': progress.file } : {}),
+  ...(page.legacyLesson ? { 'data-legacy-lesson': page.legacyLesson } : {}),
+  ...(page.legacyTasks ? { 'data-legacy-tasks': page.legacyTasks } : {}),
+  ...wa.body,
+};
+const needFigures = uses.has('figure') || uses.has('widget');
+const needComponents = uses.has('quiz') || uses.has('tasks');
+const themeRestore = `(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();`;
+---
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{plain(page.title)} · {moduleName}</title>
+<script is:inline set:html={themeRestore}></script>
+<link rel="icon" href={a('favicon-32.png')} sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href={a('apple-touch-icon.png')}>
+<link rel="stylesheet" href={a('site.css')}>
+<link rel="stylesheet" href={a('lesson.css')}>
+<link rel="stylesheet" href={a('notebook-panel.css')}>
+<link rel="stylesheet" href={a('vendor/katex/katex.min.css')}>
+{(uses.has('code') || page.glossary) && <link rel="stylesheet" href={a('code-reader.css')}>}
+{needComponents && <link rel="stylesheet" href={a('lesson-components.css')}>}
+{needFigures && <link rel="stylesheet" href={a('lesson-figures.css')}>}
+</head><body {...bodyAttrs}>
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href={`${up}index.html`}><img src={a('logo.png')} width="22" height="22" alt="">总目录</a>{page.module && <a href="index.html">📚 本教程</a>}
+  <span class="title" set:html={inline(page.title)} />
+  <span class="prevnext">{href(page.prev) && <a href={href(page.prev)} aria-label="上一页">←</a>}
+  {href(page.next) && <a href={href(page.next)} aria-label="下一页">→</a>}</span>
+  {progress && <button class="js-done-btn" type="button">☐ 打卡</button>}
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="lesson" id="main">
+<div class="lesson-grid">
+<div class="lesson-cover-frame">
+<header class="lesson-cover" aria-label="本页概览">
+  <p class="kicker">{kicker}{page.urlPending && <span class="badge-new">新页 · 网址待定</span>}</p>
+  <h1 id="page-title" set:html={inline(page.title)} />
+  {question && <p class="question" set:html={inline(question)} />}
+  {route && <div class="course-overview-route" role="group" aria-label="读图路线"><ol>{route.map(({ text, anchor }) => <li>{anchor ? <a href={`#${anchor}`} set:html={inline(text)} /> : <Fragment set:html={inline(text)} />}</li>)}</ol></div>}
+  {takeaway && <p class={page.oneLine ? 'one-line' : 'course-overview-note'}><strong>一句话：</strong><Fragment set:html={inline(takeaway)} /></p>}
+  {(cv.dek || []).map((d) => <p class="dek" set:html={inline(d)} />)}
+  {outcome && <p class="outcome"><strong>{outcomeLabel}：</strong><Fragment set:html={inline(outcome)} /></p>}
+  {page.prereq && <p class="prereq"><strong>先修：</strong><Fragment set:html={inline(page.prereq)} /></p>}
+</header>
+</div>
+<aside class="lesson-side" aria-label={page.sections.length ? '本页学习路线' : '课程工具'} hidden={!page.sections.length}>
+  <div class="nb-sidebar-tools">
+  {page.sections.length > 0 && <button class="side-toggle" type="button" aria-expanded="true" aria-controls="side-body">
+    <span class="side-title">本页学习路线</span>
+    <span class="side-progress">第 <b>1</b> / {page.sections.length} 节</span>
+    <span class="chev" aria-hidden="true"></span>
+  </button>}
+  <button class="nb-trigger" type="button" data-notebook-trigger aria-expanded="false" aria-controls="nb-panel" hidden>
+    <span aria-hidden="true">✎</span> 笔记
+  </button>
+  </div>
+  {page.sections.length > 0 && <>
+  <div class="side-track" aria-hidden="true"><span></span></div>
+  <div class="side-body" id="side-body">
+    <nav class="side-links" aria-label="本页小节">{page.sections.map((s) => <a href={`#${s.anchor}`} set:html={inline(s.title)} />)}</nav>
+    <div class="side-actions">
+      <button class="side-save" type="button">记住当前位置</button>
+      <p class="side-status" role="status"></p>
+      {page.module && <a class="side-module" href="index.html">← 本板块目录</a>}
+    </div>
+  </div>
+  </>}
+</aside>
+<div class="lesson-main">
+  {glossaryLocal && <script type="application/json" class="lesson-glossary" set:html={glossaryLocal}></script>}
+  {fhData && <script type="application/json" id="formula-help-data" set:html={fhData}></script>}
+  <LessonBody page={page} overview={overview} routeBlock={routeBlock} />
+  {progress && <div class="donebar"><button class="js-done-btn" type="button" data-long="1">完成了？点这里打卡 ✔</button>
+    <div class="hint">打卡记录保存在你的浏览器里，目录页能看到总进度</div></div>}
+  {chapterLinks.length > 0 && <nav class="pagenav" id="chapter-navigation" aria-label="章节导航">
+    {chapterLinks.map((link) => <a class="chapter-card" href={link.href} rel={link.rel}>
+      <span class="chapter-card-arrow" aria-hidden="true">{link.arrow}</span>
+      <span class="chapter-card-content">
+        <span class="chapter-card-direction">{link.label}</span>
+        <span class="chapter-card-line">
+          {link.number && <span class="chapter-card-number">{link.number}</span>}
+          <span class="chapter-card-title" set:html={inline(link.title)} />
+        </span>
+      </span>
+    </a>)}
+  </nav>}
+</div>
+</div>
+</main>
+<script is:inline src={a('lesson.js')}></script>
+<script is:inline src={a('notebook-panel.js')}></script>
+{uses.has('code') && <script is:inline src={a('code-reader.js')}></script>}
+{uses.has('quiz') && <script is:inline src={a('quiz.js')}></script>}
+{uses.has('tasks') && <script is:inline src={a('reading-tasks.js')}></script>}
+{needFigures && <script is:inline src={a('diagram-reader.js')}></script>}
+{wa.scripts.map((s) => <script is:inline src={a(s)}></script>)}
+{page.glossary && <script is:inline src={a('glossary-terms.js')}></script>}
+{popups && <script is:inline src={a('popups.js')}></script>}
+<script is:inline src={a('analytics.js')}></script>
+</body></html>

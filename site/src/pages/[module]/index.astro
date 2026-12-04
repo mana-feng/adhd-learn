@@ -1,0 +1,128 @@
+---
+// 板块目录页（统一模板，2026-11-25）：23 个板块共用一个结构和一份样式 assets/catalog.css。
+// 内容来自课程大纲：
+// - 封面、按钮、补充说明、卡片的图标和时长：<板块>/index.md 里的「📄 目录页」
+// - 阶段和章节顺序：<板块>/index.md 里的各个「## 阶段……」
+// - 卡片标题：各章自己的标题；打卡状态：原来的进度键（data/progress.json）
+import catalog from '../../content/xmind/_catalog.json';
+import { inline } from '../../lib/inline.mjs';
+
+export function getStaticPaths() {
+  return Object.values(catalog.modules).map((m) => ({ params: { module: m.dir }, props: { m } }));
+}
+const { m } = Astro.props;
+const pg = m.page || {};
+const hasFigures = (pg.extras || []).some((e) => (e.blocks || []).some((b) => b.t === 'figure'));
+const pages = import.meta.glob('../../content/xmind/**/*.json', { eager: true, import: 'default' });
+const bySlug = new Map(Object.values(pages).filter((p) => p.slug).map((p) => [p.slug + '.html', p]));
+const stem = (path) => path.split('/').pop().replace(/\.html$/, '');
+const href = (path) => (path.startsWith(m.dir + '/') ? path.slice(m.dir.length + 1) : '../' + path);
+const groups = m.groups.map((g, i) => ({
+  ...g,
+  id: `stage-${i + 1}`,
+  cards: g.pages.map((path) => {
+    const p = bySlug.get(path);
+    const c = (pg.cards || {})[stem(path)] || {};
+    return { href: href(path), md: stem(path) + '.md', title: p?.title ?? stem(path), badge: c.badge || '📄', time: c.time || '', isNew: p?.urlPending };
+  }),
+}));
+const total = groups.reduce((n, g) => n + g.cards.length, 0);
+const files = [...new Set(groups.flatMap((g) => g.cards.map((c) => c.md)))];
+// 按钮：第一个是主按钮，其余是次按钮
+const button = (b, i) => inline(b).replace('<a href', `<a class="cta${i ? ' secondary' : ''}" href`);
+const outcome = (pg.outcome || '').replace(/^读完(会做什么|能判断|后可检查)?：/, '');
+const key = m.progressKey;
+
+const themeRestore = `(function(){try{var t=localStorage.getItem('recsys-theme');if(t==='light'||t==='dark')document.documentElement.setAttribute('data-theme',t);}catch(e){}})();`;
+const pageScript = `(function(){
+  var tt=document.getElementById('themeToggle');
+  if(tt)tt.addEventListener('click',function(){
+    var cur=document.documentElement.getAttribute('data-theme');
+    var dark=cur?cur==='dark':matchMedia('(prefers-color-scheme: dark)').matches;
+    var next=dark?'light':'dark';document.documentElement.setAttribute('data-theme',next);
+    try{localStorage.setItem('recsys-theme',next);}catch(e){}});
+  var bar=document.getElementById('scrollbar');
+  addEventListener('scroll',function(){var h=document.documentElement,m=h.scrollHeight-h.clientHeight;
+    bar.style.width=(m>0?(h.scrollTop/m*100):0)+'%';},{passive:true});
+  var KEY=${JSON.stringify(key ?? '')},FILES=${JSON.stringify(files)};
+  if(!KEY)return;
+  var p={};try{p=JSON.parse(localStorage.getItem(KEY))||{};}catch(e){}
+  var done=0,next=null;
+  document.querySelectorAll('.card').forEach(function(c){
+    if(p[c.dataset.md]){c.classList.add('done');c.querySelector('.check').textContent='✅';}
+    else if(!next)next=c;});
+  FILES.forEach(function(f){if(p[f])done++;});
+  var pct=Math.round(done/FILES.length*100);
+  document.getElementById('pct').textContent=pct+'%';
+  document.getElementById('fill').style.width=pct+'%';
+  document.getElementById('dashLabel').textContent=done===0
+    ?'你的进度（在每章末尾点「打卡」，保存在本浏览器里）'
+    :'已完成 '+done+' / '+FILES.length+' 章。进度只记在这个浏览器里，不代表已经掌握。';
+  var go=document.getElementById('continue');
+  if(go&&next&&done>0){go.href=next.getAttribute('href');
+    go.textContent='继续：'+next.querySelector('.cname').textContent;go.hidden=false;}
+})();`;
+---
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{m.title} · adhd-learn</title>
+<script is:inline set:html={themeRestore}></script>
+<link rel="icon" href="../assets/favicon-32.png" sizes="32x32" type="image/png">
+<link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
+<link rel="stylesheet" href="../assets/site.css">
+<link rel="stylesheet" href="../assets/catalog.css">
+{hasFigures && <link rel="stylesheet" href="../assets/lesson-figures.css">}
+</head><body class="catalog-page" data-module={m.dir}>
+<div id="scrollbar"></div>
+<header class="site"><div class="inner">
+  <a class="site-home" href="../index.html"><img src="../assets/logo.png" width="22" height="22" alt="">总目录</a>
+  <span class="title">{m.title}</span>
+  <button id="themeToggle" type="button" aria-label="切换深浅色" title="切换深浅色">🌗</button>
+</div></header>
+<main class="catalog">
+<section class="hero" aria-label="本板块入口">
+  {pg.kicker && <p class="mg-kicker" set:html={inline(pg.kicker)} />}
+  <h1 set:html={inline(pg.title || m.title)} />
+  {pg.question && <p class="mg-question" set:html={inline(pg.question)} />}
+  {(pg.dek || []).map((d) => <p class="mg-dek" set:html={inline(d)} />)}
+  {outcome && <p class="mg-outcome"><strong>读完会做什么：</strong><Fragment set:html={inline(outcome)} /></p>}
+  {(pg.intro || []).length > 0 && <div class="intro">{pg.intro.map((d) => <p set:html={inline(d)} />)}</div>}
+  <div class="actions">
+    {(pg.buttons || []).map((b, i) => <Fragment set:html={button(b, i)} />)}
+    <a class="cta secondary" id="continue" href="#catalog" hidden>继续</a>
+    <a class="catalog-jump" href="#catalog">看完整目录 ↓</a>
+  </div>
+</section>
+{key && <section class="dash" aria-label="阅读进度">
+  <div class="pct" id="pct">0%</div>
+  <div class="track"><div class="fill" id="fill"></div></div>
+  <div class="label" id="dashLabel">你的进度（在每章末尾点「打卡」，保存在本浏览器里）</div>
+</section>}
+{(pg.extras || []).map((e) => <section class="catalog-note">
+  <h2 set:html={inline(e.title)} />
+  {e.blocks?.length ? e.blocks.map((b) => b.t === 'p'
+    ? <p class="catalog-note-lead" set:html={inline(b.text)} />
+    : b.html
+      ? <Fragment set:html={`${b.html}${b.caption ? `<figcaption>${inline(b.caption)}</figcaption>` : ''}</figure>`} />
+      : <figure class="xm-figure-todo">
+          <figcaption><strong>图（待接入）：</strong><Fragment set:html={inline(b.caption)} /></figcaption>
+          {b.lines.length > 0 && <ul>{b.lines.map((line) => <li set:html={inline(line)} />)}</ul>}
+        </figure>) : e.items.length === 1 ? <p set:html={inline(e.items[0])} /> : <ul>{e.items.map((x) => <li set:html={inline(x)} />)}</ul>}
+</section>)}
+<h2 class="catalog-heading" id="catalog">完整目录</h2>
+<p class="catalog-count">{total} 个阅读单元，分 {groups.length} 组。顺着读，或只查需要的一章。</p>
+{groups.length > 1 && <nav class="stage-nav" aria-label="阶段">{groups.map((g) => <a href={`#${g.id}`} set:html={inline(g.title)} />)}</nav>}
+{groups.map((g) => <section class="stage" id={g.id}>
+  <h2 set:html={inline(g.title)} />
+  <div class="cards">{g.cards.map((c) => <a class="card" href={c.href} data-md={c.md}>
+    <span class="check">☐</span><span class="badge">{c.badge}</span>
+    <span class="cname"><Fragment set:html={inline(c.title)} />{c.isNew && <span class="new">新页</span>}</span>
+    {c.time && <span class="time">{c.time}</span>}
+  </a>)}</div>
+</section>)}
+<footer class="catalog-foot">打卡记录只存在你自己的浏览器里 · <a href="../index.html">返回总目录</a></footer>
+</main>
+<script is:inline set:html={pageScript}></script>
+<script is:inline src="../assets/analytics.js"></script>
+</body></html>

@@ -1,0 +1,121 @@
+---
+// 把 xmind_to_json.py 生成的一个块渲染成 HTML。块里还有块时递归调用自己。
+import { Code } from 'astro:components';
+import { inline, display, codeLang, linkedInline, siteHref } from '../../lib/inline.mjs';
+import { codehiliteTheme, codehiliteTransformer, makeCodehiliteTransformer } from '../../lib/codehilite.mjs';
+
+const { b, depth = 0 } = Astro.props;
+const keys = 'abcdefgh';
+const answerKey = (q) => {
+  const m = /^[A-Ha-h]/.exec(q.answer || '');
+  return m ? m[0].toLowerCase() : '';
+};
+const H = depth === 0 ? 'h3' : 'h4';
+const wideTable = b.t === 'table' && (b.head.length >= 5 || b.rows.some((row) => row.length >= 5));
+// 主题上有链接时，整段文字做成链接
+// 指回本页某处的链接（旧页面小标题自带的锚点）不做成链接，避免整页都是自指链接
+const here = decodeURI(Astro.url.pathname).replace(/^\//, '');
+const hasDestination = (href) => href && href.split('#')[0] !== here;
+const linked = (text, href) => hasDestination(href) ? linkedInline(text, siteHref(href, Astro.url.pathname)) : inline(text);
+const List = b.style === 'steps' ? 'ol' : 'ul';
+const lead = (label, sep, text, href) => {
+  const strong = `<strong>${inline(label + sep)}</strong>`;
+  if (!hasDestination(href)) return strong + inline(text);
+  return linked(label + sep + text, href).replace(inline(label + sep), () => strong);
+};
+const itemText = (it) => it.label
+  ? lead(it.label, it.sep ?? '：', it.text, it.href)
+  : linked(it.text, it.href);
+---
+{b.t === 'p' && (b.label
+  ? <p><strong>{b.label}：</strong><Fragment set:html={linked(b.text, b.href)} /></p>
+  : b.lead
+    ? <p class="xm-labeled-paragraph" set:html={lead(...b.lead, b.href)} />
+    : <p set:html={linked(b.text, b.href)} />)}
+
+{b.t === 'point' && <p class="xm-key-point"><strong>要点</strong> <Fragment set:html={inline(b.text)} /></p>}
+
+{b.t === 'comparison' && <dl class="xm-comparison">
+  {b.items.map((item) => <div>
+    <dt set:html={inline(item.title)} />
+    <dd set:html={inline(item.text)} />
+  </div>)}
+</dl>}
+
+{b.t === 'reading-links' && <div class="xm-reading-links" role="group" aria-label="延伸阅读">
+  <span class="xm-reading-links-label" aria-hidden="true">延伸阅读</span>
+  <ul role="list">{b.items.map((item) => <li set:html={linked(item.text, item.href)} />)}</ul>
+</div>}
+
+{b.t === 'math' && [b.tex].flat().map((tex) => <p class="xm-math" set:html={display(tex)} />)}
+
+{b.t === 'list' && <>
+  {b.title && <p class="xm-list-title" id={b.anchor}><strong set:html={linked(b.title, b.href)} /></p>}
+  <List class:list={{ 'xm-structured-list': b.style !== 'steps', 'xm-steps': b.style === 'steps' }} start={b.style === 'steps' && b.start > 1 ? b.start : undefined}>
+    {b.items.map((it) => <li id={it.anchor} class:list={{ 'xm-list-lead': !!it.label }}><Fragment set:html={itemText(it)} />
+      {it.children.length > 0 && <ul>{it.children.map((c) => <li id={c.anchor} class:list={{ 'xm-list-lead': !!c.label }} set:html={itemText(c)} />)}</ul>}</li>)}
+  </List>
+</>}
+
+{b.t === 'group' && <>
+  <H class="xm-group" id={b.anchor} set:html={linked(b.title, b.href)} />
+  {b.blocks.map((c) => <Astro.self b={c} depth={depth + 1} />)}
+</>}
+
+{b.t === 'table' && <div class:list={['tw', { 'xm-table-wide': wideTable }]}
+  tabindex={wideTable ? 0 : undefined} role={wideTable ? 'region' : undefined}
+  aria-label={wideTable ? '可横向滚动的表格' : undefined}><table>
+  {b.caption && <caption set:html={inline(b.caption)} />}
+  {b.head.length > 0 && <thead><tr>{b.head.map((h) => <th scope="col" set:html={inline(h)} />)}</tr></thead>}
+  <tbody>{b.rows.map((r) => <tr>{r.map((c, i) => i === 0
+    ? <th scope="row" set:html={inline(c)} />
+    : <td set:html={inline(c)} />)}</tr>)}</tbody>
+</table></div>}
+
+{b.t === 'code' && <>
+  <Code code={b.code} lang={codeLang(b.lang)} theme={codehiliteTheme} transformers={[b.highlight ? makeCodehiliteTransformer(b.highlight) : codehiliteTransformer]} />
+  {/* 运行结果：和代码分开排——浅色面板、不同的等宽字体、加粗，一眼看出「这是跑出来的结果」 */}
+  {b.output && <figure class:list={['xm-output', { 'xm-output-single': !b.output.includes('\n') }]}><figcaption class="xm-output-label">{b.outputLabel || '运行结果'}</figcaption><pre class="xm-output-body">{b.output}</pre></figure>}
+</>}
+
+{b.t === 'quiz' && <div class="ml-quiz">
+  {b.questions.map((q, n) => (
+  <div class="ml-q" data-answer={answerKey(q)} role="group" aria-labelledby={`mlq-${n + 1}`}>
+  <p class="ml-q-stem" id={`mlq-${n + 1}`}><span class="ml-q-tag">{q.kind}</span>{n + 1}. <Fragment set:html={inline(q.stem)} /></p>
+  <ol class="ml-q-options">
+  {q.options.map((text, i) => <li><button type="button" data-choice={keys[i]}><span class="ml-q-key">{keys[i].toUpperCase()}</span><span class="ml-q-text" set:html={inline(text)} /><span class="ml-q-mark"></span></button></li>)}
+  </ol>
+  <p class="ml-q-feedback" role="status"></p>
+  <details class="ml-q-explain"><summary>看答案与解析</summary>
+  {q.answer && <p><strong>答案：{q.answer}</strong></p>}
+  {q.explain.map((e) => <p set:html={inline(e)} />)}
+  </details>
+  </div>))}
+  <div class="ml-quiz-footer"><p class="ml-quiz-score" role="status"></p><button type="button" class="ml-quiz-reset" hidden>重做这组题</button></div>
+</div>}
+
+{b.t === 'details' && <details class="xm-details" id={b.anchor}><summary set:html={inline(b.title)} />
+  {b.blocks.map((c) => <Astro.self b={c} depth={depth + 1} />)}
+</details>}
+
+{b.t === 'figure' && b.html && <Fragment set:html={`${b.html}<figcaption>${inline(b.caption)}</figcaption></figure>`} />}
+
+{b.t === 'figure' && !b.html && <figure class="xm-figure-todo">
+  <figcaption><strong>图（待接入）：</strong><Fragment set:html={inline(b.caption)} /></figcaption>
+  {b.lines.length > 0 && <ul>{b.lines.map((l) => <li set:html={inline(l)} />)}</ul>}
+</figure>}
+
+{b.t === 'glossary' && <dl class="xm-glossary">{b.items.map((s) => {
+  const i = s.indexOf('：');
+  return i > 0 ? <><dt set:html={inline(s.slice(0, i))} /><dd set:html={inline(s.slice(i + 1))} /></> : <dd set:html={inline(s)} />;
+})}</dl>}
+
+{b.t === 'widget' && <Fragment set:html={b.html} />}
+
+{b.t === 'tasks' && <ul class="reading-task-list">{b.items.map((it) => (
+  <li class="reading-task" data-reading-task={it.n}><label class="reading-task-title"><input type="checkbox" data-task-key={it.n} /><span set:html={inline(it.title)} /></label>
+  {it.time && <p class="reading-task-time" set:html={inline(it.time)} />}
+  <div class="reading-task-body">{it.body.length === 1 && it.body[0].t === 'p' && !it.body[0].label
+    ? <Fragment set:html={inline(it.body[0].text)} />
+    : it.body.map((x) => <Astro.self b={x} depth={depth + 1} />)}</div></li>
+))}</ul>}

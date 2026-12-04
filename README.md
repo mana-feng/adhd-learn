@@ -1,117 +1,77 @@
 # adhd-learn
 
-**一套为「没有基础 + 注意力容易跑掉」的人重新组织过的中文 AI / 机器学习教程库。**
+一套面向没有专业基础、容易分心的读者的中文 AI / 机器学习教程。
 
-23 个板块，536 个阅读页，全部是静态 HTML，下载后双击就能离线看。
+- **在线阅读：** [adhd-learn.manafeng.com](https://adhd-learn.manafeng.com/)
+- **离线阅读：** [下载 `gh-pages` 的静态站点](https://github.com/mana-feng/adhd-learn/archive/refs/heads/gh-pages.zip)，解压后打开首页。
 
-在线版：[adhd-learn.manafeng.com](https://adhd-learn.manafeng.com)
+## 仓库与发布
 
-## 怎么读
+| 分支 | 内容 |
+| --- | --- |
+| `main` | Markdown 课程大纲（根目录与各板块）、Astro 构建工程 [`site/`](site/README.md)、[`tools/markmap/`](tools/markmap/README.md)、[`AGENTS.md`](AGENTS.md) |
+| `gh-pages` | 构建生成的 HTML、样式、脚本和站点资源；GitHub Pages 从分支根目录发布 |
 
-- **在线读：** 打开[总目录](https://adhd-learn.manafeng.com/)，选一个板块进入。
-- **离线读：** 下载仓库（`Code → Download ZIP`），解压后双击 `index.html`。没有构建步骤，不需要安装任何东西。
+课程以 Markdown 为唯一维护源，不直接编辑生成的 HTML。图示、控件和公共资源随 Astro 工程维护。访问统计仅在 HTTPS 生产域名上加载，本地预览不加载 StatCounter。
 
-不知道从哪里开始，可以先读[《大模型全景导论》](https://adhd-learn.manafeng.com/大模型全景导论/index.html)，它用来帮你选方向。
+## 本地构建与预览
+
+在仓库根目录运行（需 Python 和项目依赖兼容的 Node.js）：
+
+```powershell
+npm --prefix site ci
+python -X utf8 site/scripts/outline_to_json.py
+node site/node_modules/astro/bin/astro.mjs build --root site --outDir .astro/pages-build
+python -m http.server 8768 --bind 127.0.0.1 --directory site/.astro/pages-build
+```
+
+打开 <http://127.0.0.1:8768/>。构建输出放在 `site/` 内，便于 Astro 预渲染解析本地依赖。发布时将构建结果（包括自定义域名配置和 `.nojekyll`）同步到 `gh-pages`。
+
+用 Markmap 查看导图、检查大纲结构，也可检查阅读负担：
+
+```powershell
+npm --prefix tools/markmap ci
+node tools/markmap/scripts/dump-tree.mjs . "$env:TEMP/tree.json"
+python -B -X utf8 site/scripts/check_readability.py "AI基础设施"
+```
+
+模板、图示和控件见 [网站工程说明](site/README.md)。
+
+## 课程目录
+
+当前构建包含 **20 个板块、946 个阅读单元**（含独立根目录阅读页）。下表按各板块实际生成的阅读页计数，不含板块目录页。
+
+| 板块 | 目录阅读单元数 |
+| --- | ---: |
+| [AI 基础设施](https://adhd-learn.manafeng.com/AI%E5%9F%BA%E7%A1%80%E8%AE%BE%E6%96%BD/index.html) | 73 |
+| [PyTorch 这个框架本身](https://adhd-learn.manafeng.com/PyTorch%E8%BF%99%E4%B8%AA%E6%A1%86%E6%9E%B6%E6%9C%AC%E8%BA%AB/index.html) | 23 |
+| [NumPy 与向量化思维](https://adhd-learn.manafeng.com/NumPy%E4%B8%8E%E5%90%91%E9%87%8F%E5%8C%96%E6%80%9D%E7%BB%B4/index.html) | 41 |
+| [SQL 查询这一关](https://adhd-learn.manafeng.com/SQL%E6%9F%A5%E8%AF%A2%E8%BF%99%E4%B8%80%E5%85%B3/index.html) | 37 |
+| [数据这一关](https://adhd-learn.manafeng.com/%E6%95%B0%E6%8D%AE%E8%BF%99%E4%B8%80%E5%85%B3/index.html) | 64 |
+| [机器学习的数学原理](https://adhd-learn.manafeng.com/%E6%9C%BA%E5%99%A8%E5%AD%A6%E4%B9%A0%E7%9A%84%E6%95%B0%E5%AD%A6%E5%8E%9F%E7%90%86/index.html) | 30 |
+| [不靠数据的 AI](https://adhd-learn.manafeng.com/%E4%B8%8D%E9%9D%A0%E6%95%B0%E6%8D%AE%E7%9A%84AI/index.html) | 55 |
+| [机器学习与深度学习基础](https://adhd-learn.manafeng.com/%E6%9C%BA%E5%99%A8%E5%AD%A6%E4%B9%A0%E4%B8%8E%E6%B7%B1%E5%BA%A6%E5%AD%A6%E4%B9%A0%E5%9F%BA%E7%A1%80/index.html) | 54 |
+| [大模型全景导论](https://adhd-learn.manafeng.com/%E5%A4%A7%E6%A8%A1%E5%9E%8B%E5%85%A8%E6%99%AF%E5%AF%BC%E8%AE%BA/index.html) | 35 |
+| [扩散模型](https://adhd-learn.manafeng.com/%E6%89%A9%E6%95%A3%E6%A8%A1%E5%9E%8B/index.html) | 19 |
+| [强化学习基础](https://adhd-learn.manafeng.com/%E5%BC%BA%E5%8C%96%E5%AD%A6%E4%B9%A0%E5%9F%BA%E7%A1%80/index.html) | 33 |
+| [推荐算法](https://adhd-learn.manafeng.com/%E6%8E%A8%E8%8D%90%E7%AE%97%E6%B3%95/index.html) | 71 |
+| [科学问题怎么变成模型](https://adhd-learn.manafeng.com/%E7%A7%91%E5%AD%A6%E9%97%AE%E9%A2%98%E6%80%8E%E4%B9%88%E5%8F%98%E6%88%90%E6%A8%A1%E5%9E%8B/index.html) | 10 |
+| [Kaggle 竞赛方法论](https://adhd-learn.manafeng.com/Kaggle%E7%AB%9E%E8%B5%9B%E6%96%B9%E6%B3%95%E8%AE%BA/index.html) | 65 |
+| [智能体工程](https://adhd-learn.manafeng.com/%E6%99%BA%E8%83%BD%E4%BD%93%E5%B7%A5%E7%A8%8B%E6%95%99%E7%A8%8B/index.html) | 88 |
+| [Claude 博客资料库](https://adhd-learn.manafeng.com/Claude%E5%8D%9A%E5%AE%A2%E8%B5%84%E6%96%99%E5%BA%93/index.html) | 38 |
+| [AI 全栈](https://adhd-learn.manafeng.com/AI%E5%85%A8%E6%A0%88/index.html) | 93 |
+| [模型上线之后](https://adhd-learn.manafeng.com/%E6%A8%A1%E5%9E%8B%E4%B8%8A%E7%BA%BF%E4%B9%8B%E5%90%8E/index.html) | 29 |
+| [博弈论与集体决策](https://adhd-learn.manafeng.com/%E5%8D%9A%E5%BC%88%E8%AE%BA%E4%B8%8E%E9%9B%86%E4%BD%93%E5%86%B3%E7%AD%96/index.html) | 60 |
+| [密码学与信息安全](https://adhd-learn.manafeng.com/%E5%AF%86%E7%A0%81%E5%AD%A6%E4%B8%8E%E4%BF%A1%E6%81%AF%E5%AE%89%E5%85%A8/index.html) | 26 |
 
 ## 课程知识大纲
 
 [下载 Draw.io 课程大纲](./knowledge-architecture.drawio)，在文件页点 **Download raw file**。用 draw.io 桌面版打开，或在 [app.diagrams.net](https://app.diagrams.net/) 选择「设备」后打开下载的文件。
 
-大纲共 32 页，按课程、章节、小节和要点组织，并标出学习路线。这是 2026 年 11 月 13 日的快照。课程后续更新以站点为准，图中的规划项也可能还未实施。
+大纲共 32 页，按课程、章节、小节和要点组织，并标出学习路线。这是 2026 年 11 月 13 日的快照。课程后续更新以 Markdown 大纲为准，图中的规划项也可能还未实施。
 
 黄色节点标记隐藏规划图层的入口。打开后可以在图层面板查看，节点点击行为取决于打开方式。图中部分原文和维护源链接指向原本地工作区，下载后可能打不开。阅读课程请从[站点首页](https://adhd-learn.manafeng.com/)进入。
 
-## 页面上的固定零件
-
-大多数课程页带有下面几样东西，用来应对中途被打断的情况：
-
-| 零件 | 用途 |
-| --- | --- |
-| ⏱ 时间徽章 | 估计读完这一页需要多久 |
-| 🎯 一句话 | 把整页压成一句结论，只读这一句也可以 |
-| ⚡ 走神救援 | 把要点拆成可以扫读的短条目，隔几天回来先读这一块 |
-| ✅ 检查点 | 几道带答案和解析的题，用来确认自己读懂了 |
-
-另外，正文里的常见术语可以点开看白话解释，代码块统一使用深色阅读器，流程和结构用图表示。
-
-阅读进度保存在你自己浏览器的 localStorage 里。在线版会加载 StatCounter 的访问统计，离线打开时不加载。
-
-## 23 个板块
-
-括号里是阅读页数，不含板块目录页。
-
-### 先打地基
-
-| 板块 | 讲什么 |
-| --- | --- |
-| [机器学习与深度学习基础](https://adhd-learn.manafeng.com/机器学习与深度学习基础/index.html)（33） | 其余板块都建在它上面 |
-| [机器学习的数学原理](https://adhd-learn.manafeng.com/机器学习的数学原理/index.html)（19） | 上一层为什么能起作用 |
-| [大模型全景导论](https://adhd-learn.manafeng.com/大模型全景导论/index.html)（35） | 索引式的导览，帮你选方向 |
-
-### 各个方向
-
-| 板块 | 讲什么 |
-| --- | --- |
-| [智能体工程教程](https://adhd-learn.manafeng.com/智能体工程教程/index.html)（75） | 大模型应用层，从裸 HTTP 到框架 |
-| [强化学习基础](https://adhd-learn.manafeng.com/强化学习基础/index.html)（17） | 序贯决策、RLHF、DPO |
-| [推荐算法](https://adhd-learn.manafeng.com/推荐算法/index.html)（27） | 工业系统视角的推荐 |
-| [Kaggle竞赛方法论](https://adhd-learn.manafeng.com/Kaggle竞赛方法论/index.html)（25） | 打榜时查阅的手册 |
-| [不靠数据的AI](https://adhd-learn.manafeng.com/不靠数据的AI/index.html)（22） | 搜索、α-β 剪枝、约束满足、贝叶斯网络 |
-| [博弈论与集体决策](https://adhd-learn.manafeng.com/博弈论与集体决策/index.html)（29） | 对手会算计你时怎么决策 |
-| [密码学与信息安全](https://adhd-learn.manafeng.com/密码学与信息安全/index.html)（26） | 密码学和安全的基本功 |
-| [扩散模型](https://adhd-learn.manafeng.com/扩散模型/index.html)（12） | 从噪声到样本的生成路线 |
-| [科学问题怎么变成模型](https://adhd-learn.manafeng.com/科学问题怎么变成模型/index.html)（10） | 把科学问题转换成假设、模型与检验 |
-
-### 让它真的跑起来
-
-这四个板块接成一条产品线：数据 → 建模 → 包成产品 → 上线之后。
-
-| 板块 | 讲什么 |
-| --- | --- |
-| [数据这一关](https://adhd-learn.manafeng.com/数据这一关/index.html)（22） | 数据进模型之前的那一半 |
-| [AI全栈](https://adhd-learn.manafeng.com/AI全栈/index.html)（29） | 后端、流式、存储、认证、队列、部署 |
-| [AI基础设施](https://adhd-learn.manafeng.com/AI基础设施/index.html)（28） | 算力与工程底座 |
-| [模型上线之后](https://adhd-learn.manafeng.com/模型上线之后/index.html)（22） | 模型训完之后的那一半 |
-
-### 手上的工具
-
-这几个板块不是 API 教程，讲的是那些不报错、但结果是错的地方。
-
-| 板块 | 讲什么 |
-| --- | --- |
-| [Python会咬你的地方](https://adhd-learn.manafeng.com/Python会咬你的地方/index.html)（12） | 名字与对象、生成器、装饰器、GIL、编码 |
-| [NumPy与向量化思维](https://adhd-learn.manafeng.com/NumPy与向量化思维/index.html)（13） | 广播、视图与拷贝、内存布局、整数溢出 |
-| [SQL查询这一关](https://adhd-learn.manafeng.com/SQL查询这一关/index.html)（12） | 执行顺序、JOIN、NULL 三值逻辑、窗口函数 |
-| [PyTorch这个框架本身](https://adhd-learn.manafeng.com/PyTorch这个框架本身/index.html)（12） | autograd、就地操作、state_dict、自定义算子 |
-| [框架底下是C++](https://adhd-learn.manafeng.com/框架底下是C++/index.html)（8） | 从 Python 报错往下追会遇到的几堵墙 |
-| [代码题拆解](https://adhd-learn.manafeng.com/代码题拆解/index.html)（10） | 代表题的不变量、边界和可运行代码 |
-
-### 一手资料
-
-| 板块 | 讲什么 |
-| --- | --- |
-| [Claude博客资料库](https://adhd-learn.manafeng.com/Claude博客资料库/index.html)（38） | 官方博客整理，可回溯原文 |
-
-另有一个独立专题页：[现代 Transformer：四个小升级](https://adhd-learn.manafeng.com/transformer-four-upgrades.html)。
-
-## 仓库里有什么
-
-| 位置 | 用途 |
-| --- | --- |
-| `index.html` | 总目录 |
-| 23 个板块目录 | 每个目录一个 `index.html` 加若干课程页 |
-| `transformer-four-upgrades.html` | 独立专题页 |
-| `knowledge-architecture.drawio` | 课程知识大纲单文件 |
-| `assets/` | 样式、阅读交互脚本、公式渲染（KaTeX）、字体和图 |
-| `AGENTS.md` | 给协作 Agent 的编辑规则 |
-| `CNAME`、`.nojekyll` | GitHub Pages 部署配置 |
-
-仓库发布静态站点和课程知识大纲单文件。维护源、重建脚本、实验工程和 `AGENTS.md` 引用的 `docs/` 规范都只保留在本地，所以 `AGENTS.md` 里指向这些位置的链接在 GitHub 上打不开。
-
-课程里的实验目录和命令用于解释实现流程，下载本仓库不能直接运行完整实验。
-
 ## 许可
 
-[AGPL-3.0](LICENSE)
-
-内容整理自公开资料与课程讲义。发现错误或有更好的写法，欢迎提 Issue 或 Pull Request。
+[AGPL-3.0](LICENSE)。发现错误或有更好的写法，欢迎提 Issue 或 Pull Request。
