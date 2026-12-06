@@ -1,5 +1,5 @@
 /* 笔记侧边浮窗（AGENTS.md 6.7）
- * 两个区：笔记（按页面保存）和杂念（全站共用一张清单）。
+ * 笔记按页保存，杂念跨页共用。平板手写使用独立的本机 IndexedDB，不上传。
  * 内容只存在本机浏览器 localStorage，键名独立：notebook:v1:notes:<页面路径>、notebook:v1:thoughts。
  * 不碰 recsys-theme、进度、续读等已有键。存储不可用时照常可用，只提示「这次的内容不会保存」。
  */
@@ -13,6 +13,8 @@
   var NOTES_KEY = NOTES_PREFIX + location.pathname;
   var THOUGHTS_KEY = NS + 'thoughts';
   var PANEL_STATE_KEY = NS + 'panel-state';
+  var WIDE_KEY = NS + 'ink-wide';
+  var PEN_KEY = NS + 'ink-pen-only';
 
   /* ---------- 存储：每次读写都可能失败 ---------- */
   var storageOk = (function () {
@@ -79,6 +81,26 @@
     return (t && t.textContent.trim()) || document.title;
   }
 
+  /* ---------- 平板界面：视口尺寸和输入能力一起判断 ---------- */
+  var coarsePointer = matchMedia('(pointer: coarse)');
+  var anyCoarsePointer = matchMedia('(any-pointer: coarse)');
+  function listenMedia(query, handler) {
+    if (typeof query.addEventListener === 'function') query.addEventListener('change', handler);
+    else if (typeof query.addListener === 'function') query.addListener(handler);
+  }
+  function isTabletInterface() {
+    // 用短边排除横屏手机，也让窄分屏回到普通笔记布局。
+    if (Math.min(window.innerWidth || 0, window.innerHeight || 0) < 600) return false;
+    var touches = navigator.maxTouchPoints || 0;
+    if (!touches && !coarsePointer.matches && !anyCoarsePointer.matches) return false;
+    var ua = navigator.userAgent || '';
+    var isIPad = /iPad/i.test(ua) || (/Macintosh/i.test(ua) && touches > 1);
+    var isAndroidTablet = /Android/i.test(ua) && !/Mobile/i.test(ua);
+    var isOtherTablet = /Tablet|PlayBook|Silk|HarmonyOS|OpenHarmony/i.test(ua) && !/Mobile/i.test(ua);
+    // 已知平板接上鼠标仍保留手写；未知设备只接受触控为主的界面。
+    return isIPad || isAndroidTablet || isOtherTablet || coarsePointer.matches;
+  }
+
   /* ---------- 结构 ---------- */
   var sidebarTrigger = document.querySelector('[data-notebook-trigger]');
   var sidebar = sidebarTrigger && sidebarTrigger.closest('.lesson-side');
@@ -91,7 +113,8 @@
 
   var tabNotes = el('button', { type: 'button', role: 'tab', id: 'nb-tab-notes', 'class': 'nb-tab', 'aria-selected': 'true', tabindex: '0', text: '笔记' });
   var tabThoughts = el('button', { type: 'button', role: 'tab', id: 'nb-tab-thoughts', 'class': 'nb-tab', 'aria-selected': 'false', tabindex: '-1', text: '杂念' });
-  var tablist = el('div', { role: 'tablist', 'aria-label': '笔记本分区', 'class': 'nb-tabs' }, [tabNotes, tabThoughts]);
+  var tabInk = el('button', { type: 'button', role: 'tab', id: 'nb-tab-ink', 'class': 'nb-tab', 'aria-selected': 'false', tabindex: '-1', hidden: '', text: '手写' });
+  var tablist = el('div', { role: 'tablist', 'aria-label': '笔记本分区', 'class': 'nb-tabs' }, [tabNotes, tabInk, tabThoughts]);
 
   /* 笔记区 */
   var notesArea = el('textarea', { id: 'nb-notes-text', spellcheck: 'false' });
@@ -161,17 +184,50 @@
   /* ---------- 标签页 ---------- */
   var tabs = [tabNotes, tabThoughts];
   var panes = [notesPane, thoughtsPane];
-  tabs.forEach(function (tab, i) { tab.setAttribute('aria-controls', panes[i].id); });
+  var ink = null, inkUnavailable = false;
+  tabNotes.setAttribute('aria-controls', notesPane.id);
+  tabThoughts.setAttribute('aria-controls', thoughtsPane.id);
+  function ensureInk() {
+    if (!ink && !inkUnavailable) {
+      ink = createInk();
+      if (!ink) inkUnavailable = true;
+      else {
+        body.insertBefore(ink.pane, thoughtsPane);
+        tabInk.setAttribute('aria-controls', ink.pane.id);
+      }
+    }
+    return ink;
+  }
   function select(i, focus) {
+    if (i < 0 || i >= tabs.length) return;
+    var active = tabs[i] === tabInk;
+    if (ink && !active) ink.show(false);
     tabs.forEach(function (t, j) {
       var on = i === j;
       t.setAttribute('aria-selected', on ? 'true' : 'false');
       t.tabIndex = on ? 0 : -1;
       panes[j].hidden = !on;
     });
-    if (focus) tabs[i].focus();
+    body.classList.toggle('is-ink-active', active);
+    panel.classList.toggle('is-ink-mode', active);
+    // 文字导出/删除只作用于原有两区；手写使用纸面自己的控件。
+    exportBtn.hidden = clearBtn.hidden = active;
+    if (ink && active) ink.show(true);
+    if (focus) tabs[i].focus({ preventScroll: true });
   }
-  tabs.forEach(function (t, i) { t.addEventListener('click', function () { select(i); }); });
+  function syncInkVisibility() {
+    var showInk = isTabletInterface() && !!ensureInk();
+    if (!showInk && tabInk.getAttribute('aria-selected') === 'true') {
+      var moveFocus = document.activeElement === tabInk || ink.pane.contains(document.activeElement);
+      select(0, moveFocus);
+    }
+    tabInk.hidden = !showInk;
+    tabs = showInk ? [tabNotes, tabInk, tabThoughts] : [tabNotes, tabThoughts];
+    panes = showInk ? [notesPane, ink.pane, thoughtsPane] : [notesPane, thoughtsPane];
+  }
+  [tabNotes, tabInk, tabThoughts].forEach(function (tab) {
+    tab.addEventListener('click', function () { select(tabs.indexOf(tab)); });
+  });
   tablist.addEventListener('keydown', function (e) {
     var i = tabs.indexOf(document.activeElement);
     if (i < 0) return;
@@ -371,6 +427,7 @@
     scrollAtOpen = scrollY;
     trigger.setAttribute('aria-expanded', 'true');
     storageWarning();
+    if (ink && !ink.pane.hidden) ink.show(true);
     if (focusTab) {
       var activeTab = tabs.find(function (tab) { return tab.tabIndex === 0; });
       activeTab.focus({ preventScroll: true });
@@ -385,6 +442,7 @@
   }
   function close(restoreFocus) {
     if (!isOpen()) return;
+    if (ink) ink.show(false);
     var focusTrigger = restoreFocus || panel.contains(document.activeElement);
     if (sidebarObserver) sidebarObserver.disconnect();
     window.removeEventListener('resize', queuePosition);
@@ -435,6 +493,516 @@
     if (e.persisted) restorePanelState();
   });
 
+  /* ---------- 手写：视口画布与独立的本机矢量存储 ---------- */
+  function createInk() {
+    var W = 600, MIN_H = 840, STEP = 600, MARGIN = 220;
+    var canvas = el('canvas', { 'class': 'nb-ink-canvas', 'aria-label': '手写画布', text: '画布不可用，请使用文字笔记。' });
+    var cache = document.createElement('canvas');
+    var ctx, staticCtx;
+    try { ctx = canvas.getContext('2d'); staticCtx = cache.getContext('2d'); } catch (_) { return null; }
+    if (!ctx || !staticCtx || !window.PointerEvent) return null;
+
+    function button(text, attrs) { return el('button', Object.assign({ type: 'button', 'class': 'nb-btn', text: text }, attrs)); }
+    var modeTabs = ['记录', '草稿'].map(function (name, i) {
+      return button(name, { role: 'tab', id: 'nb-ink-mode-' + i, 'class': 'nb-tab', 'aria-controls': 'nb-ink-paper', 'aria-selected': String(!i), tabindex: i ? '-1' : '0' });
+    });
+    var modes = el('div', { 'class': 'nb-ink-modes', role: 'tablist', 'aria-label': '手写纸面' }, modeTabs);
+    var wideBtn = button('加宽', { 'aria-pressed': 'false' });
+    var bar = el('div', { 'class': 'nb-ink-bar' }, [modes, wideBtn]);
+    var penBtn = button('笔', { 'aria-pressed': 'true' });
+    var eraserBtn = button('橡皮', { 'aria-pressed': 'false' });
+    var colors = { ink: '默认墨色', accent: '强调色', danger: '警示色' };
+    var swatches = Object.keys(colors).map(function (name) {
+      return button('', { 'class': 'nb-btn nb-swatch', 'data-color': name, 'aria-label': colors[name], title: colors[name], 'aria-pressed': String(name === 'ink') });
+    });
+    var undo = button('撤销'), redo = button('重做'), clear = button('清空'), exportPng = button('导出');
+    var penOnlyBtn = button('仅笔', { 'aria-pressed': 'false', title: '只用触控笔书写，手指滚动纸面' });
+    var extend = button('+ 向下加长纸面', { 'class': 'nb-btn nb-ink-extend' });
+    var label = el('span', { 'class': 'nb-hint', text: '记录按页保存' });
+    var spacer = el('div', { 'class': 'nb-ink-spacer' }, [canvas, extend]);
+    var stage = el('div', { 'class': 'nb-ink-stage', role: 'region', 'aria-label': '可向下滚动的手写纸面', tabindex: '0' }, [spacer]);
+    var tools = el('div', { 'class': 'nb-ink-tools', role: 'group', 'aria-label': '笔画工具' }, [penBtn, eraserBtn].concat(swatches, [undo, redo, penOnlyBtn]));
+    var actions = el('div', { 'class': 'nb-ink-controls' }, [clear, exportPng, label]);
+    var paper = el('div', { id: 'nb-ink-paper', 'class': 'nb-ink-paper', role: 'tabpanel', 'aria-labelledby': modeTabs[0].id }, [tools, stage, actions]);
+    var pane = el('div', { id: 'nb-pane-ink', role: 'tabpanel', 'aria-labelledby': tabInk.id, hidden: '' }, [bar, paper]);
+    var savedWide = read(WIDE_KEY), tablet = matchMedia('(min-width: 960px)');
+    var savedPen = read(PEN_KEY);
+    var penOnly = savedPen === null ? navigator.maxTouchPoints > 0 && (coarsePointer.matches || anyCoarsePointer.matches) : savedPen === '1';
+    var erasing = false, color = 'ink', hintShown = false, activePane = false, mode = 0, board, live, sequence = 0;
+    var scale = 1, viewW = 0, viewH = 0, dpr = 1, frame = 0, dirty = true;
+    var memoryBoards = new Map(), db = null, opening, dbFailed = false;
+    var theme = matchMedia('(prefers-color-scheme: dark)');
+
+    function storageFailed() {
+      dbFailed = true;
+      if (activePane) setStatus('这个浏览器现在不能保存手写，这次的内容不会保存。', true);
+    }
+    function connect() {
+      if (opening) return opening;
+      opening = new Promise(function (resolve) {
+        try {
+          var req = indexedDB.open('adhd-learn-notebook-ink', 1);
+          req.onupgradeneeded = function () { req.result.createObjectStore('boards', { keyPath: 'key' }); };
+          req.onsuccess = function () {
+            if (dbFailed) { req.result.close(); resolve(null); return; }
+            db = req.result;
+            db.onversionchange = function () { db.close(); db = null; storageFailed(); };
+            resolve(db);
+          };
+          req.onerror = req.onblocked = function () { storageFailed(); resolve(null); };
+        } catch (_) { storageFailed(); resolve(null); }
+      });
+      return opening;
+    }
+    function readBoard(key) {
+      return new Promise(function (resolve) {
+        var timer = setTimeout(function () { storageFailed(); resolve(null); }, 1200);
+        function done(record) { clearTimeout(timer); resolve(record); }
+        connect().then(function () {
+          if (!db || dbFailed) { done(null); return; }
+          try {
+            var req = db.transaction('boards').objectStore('boards').get(key);
+            req.onsuccess = function () { done(req.result); };
+            req.onerror = function () { storageFailed(); done(null); };
+          } catch (_) { storageFailed(); done(null); }
+        });
+      });
+    }
+    function flush(model) {
+      if (!model || !model.pending) return;
+      clearTimeout(model.timer);
+      model.pending = false;
+      if (!db || dbFailed) return;
+      try {
+        var tx = db.transaction('boards', 'readwrite');
+        tx.onabort = storageFailed;
+        tx.objectStore('boards').put({ key: model.key, logicalHeight: model.logicalHeight, strokes: model.strokes.map(function (s) {
+          return { id: s.id, c: s.c, w: s.w, pts: s.pts };
+        }), updatedAt: Date.now() });
+      } catch (_) { storageFailed(); }
+    }
+    function save(model) {
+      clearTimeout(model.timer);
+      model.pending = true;
+      model.timer = setTimeout(function () { flush(model); }, 250);
+      if (dbFailed) storageFailed();
+    }
+    function flushAll() { memoryBoards.forEach(flush); }
+    document.addEventListener('visibilitychange', function () { if (document.hidden) flushAll(); });
+    addEventListener('pagehide', flushAll);
+
+    function extendBounds(s, x, y) {
+      s.minX = Math.min(s.minX, x); s.maxX = Math.max(s.maxX, x);
+      s.minY = Math.min(s.minY, y); s.maxY = Math.max(s.maxY, y);
+    }
+    function bounds(s) {
+      s.minX = s.minY = Infinity; s.maxX = s.maxY = -Infinity;
+      for (var i = 0; i < s.pts.length; i += 3) extendBounds(s, s.pts[i], s.pts[i + 1]);
+      return s;
+    }
+    function getBoard(i) {
+      var path = location.pathname.replace(/\/$/, '/index.html');
+      var key = i ? 'scratch' : 'page:' + path;
+      if (memoryBoards.has(key)) return memoryBoards.get(key);
+      var model = { key: key, logicalHeight: MIN_H, strokes: [], undo: [], redo: [], scroll: 0, loading: true };
+      memoryBoards.set(key, model);
+      readBoard(key).then(function (record) {
+        if (record) {
+          if (Number.isFinite(record.logicalHeight)) model.logicalHeight = Math.max(MIN_H, record.logicalHeight);
+          if (Array.isArray(record.strokes)) model.strokes = record.strokes.filter(function (s) {
+            return s && Object.prototype.hasOwnProperty.call(colors, s.c) && Number.isFinite(s.w) && Array.isArray(s.pts) && s.pts.length > 0 && s.pts.length % 3 === 0 && s.pts.every(Number.isFinite);
+          }).map(bounds);
+        }
+        model.loading = false;
+        if (model === board) {
+          state();
+          if (activePane) resize(true);
+        }
+      });
+      return model;
+    }
+    addEventListener('pageshow', function (e) {
+      if (!e.persisted || !memoryBoards.has('scratch')) return;
+      var scratch = memoryBoards.get('scratch');
+      if (board === scratch && activePane) { memoryBoards.delete('scratch'); board = null; switchBoard(1); }
+      else { memoryBoards.delete('scratch'); if (board === scratch) board = null; }
+    });
+
+    function state() {
+      var ready = board && !board.loading;
+      stage.setAttribute('aria-busy', String(!ready));
+      undo.disabled = !ready || !board.undo.length;
+      redo.disabled = !ready || !board.redo.length;
+      clear.disabled = exportPng.disabled = !ready || !board.strokes.length;
+      extend.disabled = !ready;
+      penBtn.setAttribute('aria-pressed', String(!erasing));
+      eraserBtn.setAttribute('aria-pressed', String(erasing));
+      swatches.forEach(function (b) { b.setAttribute('aria-pressed', String(!erasing && b.dataset.color === color)); });
+      penOnlyBtn.setAttribute('aria-pressed', String(penOnly));
+    }
+    function layout() {
+      var wide = savedWide === null ? tablet.matches || innerWidth >= 768 : savedWide === '1';
+      panel.classList.toggle('is-wide', activePane && wide);
+      document.body.classList.toggle('nb-wide', activePane && wide);
+      wideBtn.textContent = wide ? '窄栏' : '加宽';
+      wideBtn.setAttribute('aria-pressed', String(wide));
+      if (activePane) requestAnimationFrame(function () { resize(true); });
+    }
+    function switchBoard(i) {
+      finish(false);
+      if (board) { if (viewW && activePane) board.scroll = stage.scrollTop / scale; flush(board); }
+      mode = i;
+      board = getBoard(i);
+      modeTabs.forEach(function (t, j) { t.setAttribute('aria-selected', String(i === j)); t.tabIndex = i === j ? 0 : -1; });
+      paper.setAttribute('aria-labelledby', modeTabs[i].id);
+      label.textContent = i ? '草稿跨页共用' : '记录按页保存';
+      state();
+      resize(true);
+    }
+    modeTabs.forEach(function (t, i) { t.addEventListener('click', function () { switchBoard(i); }); });
+    modes.addEventListener('keydown', function (e) {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+      e.preventDefault();
+      var i = e.key === 'Home' ? 0 : e.key === 'End' ? 1 : 1 - mode;
+      switchBoard(i); modeTabs[i].focus();
+    });
+    wideBtn.addEventListener('click', function () {
+      savedWide = wideBtn.getAttribute('aria-pressed') === 'true' ? '0' : '1';
+      write(WIDE_KEY, savedWide); layout();
+    });
+    listenMedia(tablet, layout);
+    penOnlyBtn.addEventListener('click', function () {
+      finish(false); penOnly = !penOnly; write(PEN_KEY, penOnly ? '1' : '0'); state();
+      setStatus(penOnly ? '触控笔写字，手指滑动纸面。' : '手指可写字；两指滑动纸面。');
+    });
+    penBtn.addEventListener('click', function () { erasing = false; state(); });
+    eraserBtn.addEventListener('click', function () { erasing = true; state(); });
+    swatches.forEach(function (b) { b.addEventListener('click', function () { erasing = false; color = b.dataset.color; state(); }); });
+
+    function paperHeight() { spacer.style.height = Math.max(viewH, Math.round(board.logicalHeight * scale)) + 'px'; }
+    function resize(restoreScroll) {
+      if (!activePane || !board || !stage.clientWidth || !stage.clientHeight) return;
+      var w = stage.clientWidth, h = stage.clientHeight;
+      var nextDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+      if (!restoreScroll && w === viewW && h === viewH && dpr === nextDpr) return;
+      var logicalTop = restoreScroll ? board.scroll : stage.scrollTop / scale;
+      if (live && (viewW !== w || viewH !== h)) finish(false);
+      viewW = w; viewH = h; scale = w / W; dpr = nextDpr;
+      canvas.style.height = h + 'px';
+      canvas.width = cache.width = Math.round(w * dpr);
+      canvas.height = cache.height = Math.round(h * dpr);
+      paperHeight();
+      stage.scrollTop = logicalTop * scale;
+      requestRender(true);
+    }
+    var resizeFrame = 0;
+    if (window.ResizeObserver) new ResizeObserver(function () {
+      if (!resizeFrame) resizeFrame = requestAnimationFrame(function () { resizeFrame = 0; resize(false); });
+    }).observe(stage);
+    addEventListener('resize', function () { layout(); resize(false); });
+    stage.addEventListener('scroll', function () {
+      if (board && activePane) board.scroll = stage.scrollTop / scale;
+      requestRender(true);
+    }, { passive: true });
+    function requestRender(invalidate) {
+      dirty = dirty || invalidate;
+      if (activePane && !frame) frame = requestAnimationFrame(render);
+    }
+    function palette() {
+      var css = getComputedStyle(stage);
+      var scheme = document.documentElement.getAttribute('data-theme');
+      var dark = scheme === 'dark' || (!scheme && theme.matches);
+      function tone(value, light, night) {
+        return value && value !== 'transparent' && !/^rgba\(0,\s*0,\s*0,\s*0\)$/.test(value) ? value : dark ? night : light;
+      }
+      return {
+        bg: tone(css.backgroundColor, '#f4f0e6', '#1c211c'),
+        ink: tone(css.color, '#28362c', '#e8ecdf'),
+        border: tone(css.borderTopColor, '#dcd7c8', '#404a3e'),
+        accent: tone(getComputedStyle(swatches[1], '::before').backgroundColor, '#395d46', '#a9c9ac'),
+        danger: tone(getComputedStyle(swatches[2], '::before').backgroundColor, '#923e3d', '#f1a4a0')
+      };
+    }
+    function dots(target, x, y, width, height, tone) {
+      target.fillStyle = tone; target.beginPath();
+      for (var j = Math.ceil(y / 28) * 28; j < y + height; j += 28) {
+        for (var i = Math.ceil(x / 28) * 28; i < x + width; i += 28) {
+          target.moveTo(i + 0.9, j); target.arc(i, j, 0.9, 0, 2 * Math.PI);
+        }
+      }
+      target.fill();
+    }
+    function draw(target, stroke, tones) {
+      var p = stroke.pts, w = stroke.w;
+      if (!p.length) return;
+      target.strokeStyle = target.fillStyle = tones[stroke.c];
+      target.lineCap = target.lineJoin = 'round';
+      if (p.length === 3) {
+        target.beginPath(); target.arc(p[0], p[1], w * (0.65 + 0.7 * p[2]) / 2, 0, Math.PI * 2); target.fill(); return;
+      }
+      var x = p[0], y = p[1];
+      for (var i = 3; i < p.length; i += 3) {
+        var last = i + 3 >= p.length;
+        var midX = last ? p[i] : (p[i] + p[i + 3]) / 2;
+        var midY = last ? p[i + 1] : (p[i + 1] + p[i + 4]) / 2;
+        target.lineWidth = w * (0.65 + 0.35 * (p[i - 1] + p[i + 2]));
+        target.beginPath(); target.moveTo(x, y);
+        if (last) target.lineTo(p[i], p[i + 1]);
+        else target.quadraticCurveTo(p[i], p[i + 1], midX, midY);
+        target.stroke();
+        x = midX; y = midY;
+      }
+    }
+    var tones;
+    function render() {
+      frame = 0;
+      if (!activePane || !board || !viewW) return;
+      var factor = scale * dpr, top = stage.scrollTop / scale, height = viewH / scale;
+      if (dirty) {
+        tones = palette();
+        staticCtx.setTransform(1, 0, 0, 1, 0, 0);
+        staticCtx.fillStyle = tones.bg; staticCtx.fillRect(0, 0, cache.width, cache.height);
+        staticCtx.setTransform(factor, 0, 0, factor, 0, -stage.scrollTop * dpr);
+        dots(staticCtx, 0, top, W, height, tones.border);
+        board.strokes.forEach(function (s) { if (s.maxY >= top - 4 && s.minY <= top + height + 4) draw(staticCtx, s, tones); });
+        dirty = false;
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.drawImage(cache, 0, 0);
+      if (live && live.stroke) {
+        ctx.setTransform(factor, 0, 0, factor, 0, -stage.scrollTop * dpr);
+        draw(ctx, live.stroke, tones);
+      }
+    }
+    new MutationObserver(function () { requestRender(true); }).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    listenMedia(theme, function () { requestRender(true); });
+
+    function pos(e, box) {
+      var p = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.5;
+      return [Math.round(Math.max(0, Math.min(W, (e.clientX - box.left) / scale)) * 10) / 10,
+        Math.round(Math.max(0, (Math.min(box.bottom, Math.max(box.top, e.clientY)) - box.top + stage.scrollTop) / scale) * 10) / 10,
+        Math.round(p * 100) / 100];
+    }
+    function segmentDistance(px, py, ax, ay, bx, by) {
+      var dx = bx - ax, dy = by - ay;
+      var t = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy || 1)));
+      return (px - ax - t * dx) ** 2 + (py - ay - t * dy) ** 2;
+    }
+    function hits(s, a, b) {
+      var r = 12, rr = r * r;
+      if (s.minX > Math.max(a[0], b[0]) + r || s.maxX < Math.min(a[0], b[0]) - r ||
+          s.minY > Math.max(a[1], b[1]) + r || s.maxY < Math.min(a[1], b[1]) - r) return false;
+      var p = s.pts;
+      for (var i = 0; i < p.length; i += 3) {
+        var x = p[i], y = p[i + 1];
+        if (segmentDistance(x, y, a[0], a[1], b[0], b[1]) <= rr) return true;
+        if (i) {
+          var x0 = p[i - 3], y0 = p[i - 2];
+          if (segmentDistance(a[0], a[1], x0, y0, x, y) <= rr || segmentDistance(b[0], b[1], x0, y0, x, y) <= rr) return true;
+          var det = (b[0] - a[0]) * (y - y0) - (b[1] - a[1]) * (x - x0);
+          if (det) {
+            var t = ((x0 - a[0]) * (y - y0) - (y0 - a[1]) * (x - x0)) / det;
+            var u = ((x0 - a[0]) * (b[1] - a[1]) - (y0 - a[1]) * (b[0] - a[0])) / det;
+            if (t >= 0 && t <= 1 && u >= 0 && u <= 1) return true;
+          }
+        }
+      }
+      return false;
+    }
+    function erase(a, b) {
+      var old = board.strokes.length;
+      board.strokes = board.strokes.filter(function (s) { return !hits(s, a, b); });
+      if (old !== board.strokes.length) requestRender(true);
+    }
+    function sample(e, coalesce) {
+      var box = canvas.getBoundingClientRect();
+      var events = [];
+      if (coalesce && typeof e.getCoalescedEvents === 'function') {
+        try {
+          events = e.getCoalescedEvents().filter(function (sample) {
+            return (sample.clientX || sample.clientY) || (!e.clientX && !e.clientY);
+          });
+        } catch (_) { /* The main event is enough when coalescing is unavailable. */ }
+      }
+      if (!events.length) events = [e];
+      events.forEach(function (event) {
+        var p = pos(event, box);
+        if (live.stroke) {
+          var s = live.stroke;
+          if (!live.prev || p[0] !== live.prev[0] || p[1] !== live.prev[1]) {
+            s.pts.push(p[0], p[1], p[2]); extendBounds(s, p[0], p[1]);
+          }
+        } else erase(live.prev || p, p);
+        live.prev = p;
+      });
+      requestRender(false);
+    }
+    function record(action) {
+      board.undo.push(action);
+      if (board.undo.length > 60) board.undo.shift();
+      board.redo.length = 0;
+      save(board); state(); requestRender(true);
+    }
+    function finish(cancel) {
+      if (!live) return;
+      var current = live; live = null;
+      try { if (canvas.hasPointerCapture(current.id)) canvas.releasePointerCapture(current.id); } catch (_) {}
+      if (cancel) {
+        if (current.before) board.strokes = current.before;
+        requestRender(true); return;
+      }
+      if (current.stroke && current.stroke.pts.length) {
+        var stroke = current.stroke;
+        board.strokes.push(stroke);
+        if (stroke.maxY > board.logicalHeight - MARGIN) {
+          board.logicalHeight = Math.ceil((stroke.maxY + STEP) / 100) * 100;
+          paperHeight();
+        }
+        record({ type: 'add', stroke: stroke });
+      } else if (current.before && current.before.length !== board.strokes.length) {
+        record({ type: 'erase', before: current.before, after: board.strokes.slice() });
+      }
+    }
+    // The canvas reserves gestures on all browsers. Pointer Events distinguish drawing from panning.
+    var activeTouches = new Map(), panLastY = null;
+    function capture(e) {
+      try { canvas.setPointerCapture(e.pointerId); } catch (_) { /* The window still handles release. */ }
+    }
+    function avgY() {
+      var total = 0;
+      activeTouches.forEach(function (point) { total += point.y; });
+      return total / activeTouches.size;
+    }
+    function penActive() { return live && live.kind !== 'touch'; }
+    canvas.addEventListener('pointerdown', function (e) {
+      // 有的笔输入会退化为鼠标主键事件，沿用已实测的兼容路径。
+      if (e.pointerType === 'mouse' && e.button !== 0) return;
+      if (!board || board.loading) return;
+      if (e.pointerType === 'touch') {
+        activeTouches.set(e.pointerId, { y: e.clientY, startY: e.clientY, moved: false });
+        capture(e);
+        if (penOnly || penActive()) return;
+        if (activeTouches.size >= 2) {
+          if (live && live.kind === 'touch') finish(performance.now() - live.started < 180);
+          panLastY = avgY();
+          return;
+        }
+      }
+      if (live) finish(live.kind === 'touch' && performance.now() - live.started < 400);
+      panLastY = null;
+      if (e.cancelable) e.preventDefault();
+      capture(e);
+      live = { id: e.pointerId, kind: e.pointerType, started: performance.now(), stroke: erasing ? null : bounds({ id: Date.now() + '-' + (++sequence), c: color, w: 2.6, pts: [] }), before: erasing ? board.strokes.slice() : null };
+      sample(e, false);
+    });
+    canvas.addEventListener('pointermove', function (e) {
+      var touch = activeTouches.get(e.pointerId);
+      var drawing = live && live.id === e.pointerId;
+      if (!touch && !drawing) return;
+      if (touch) {
+        var previous = touch.y;
+        touch.y = e.clientY;
+        if (Math.abs(touch.y - touch.startY) > 4) touch.moved = true;
+      }
+      if (drawing) sample(e, true);
+      else if (touch && !penActive()) {
+        if (penOnly && activeTouches.size === 1) stage.scrollTop += previous - touch.y;
+        else if (!penOnly && activeTouches.size >= 2) {
+          var y = avgY();
+          if (panLastY !== null) stage.scrollTop += panLastY - y;
+          panLastY = y;
+        }
+      }
+    });
+    function endPointer(e) {
+      var drawing = live && live.id === e.pointerId;
+      var touch = activeTouches.get(e.pointerId);
+      if (!drawing && !touch) return;
+      activeTouches.delete(e.pointerId);
+      panLastY = activeTouches.size < 2 ? null : avgY();
+      if (e.type === 'pointerup') {
+        if (drawing) { sample(e, false); finish(false); }
+        else if (touch && !touch.moved && penOnly && !penActive() && !hintShown && !dbFailed) {
+          setStatus('仅笔已开启：手指滑动纸面，关闭后可用手指写字。'); hintShown = true;
+        }
+      } else {
+        if (drawing) finish(!live.prev || (live.stroke && live.stroke.pts.length <= 3));
+      }
+    }
+    ['pointerup', 'pointercancel', 'lostpointercapture'].forEach(function (name) { canvas.addEventListener(name, endPointer); });
+    ['pointerup', 'pointercancel'].forEach(function (name) { addEventListener(name, endPointer); });
+    ['touchstart', 'touchmove'].forEach(function (name) {
+      canvas.addEventListener(name, function (e) {
+        if (e.cancelable) e.preventDefault();
+      }, { passive: false });
+    });
+
+    function apply(action, reverse) {
+      if (action.type === 'add') {
+        if (reverse) board.strokes = board.strokes.filter(function (s) { return s !== action.stroke; });
+        else board.strokes.push(action.stroke);
+      } else board.strokes = (reverse ? action.before : action.after).slice();
+      save(board); state(); requestRender(true);
+    }
+    undo.addEventListener('click', function () {
+      finish(false);
+      if (board.undo.length) { var action = board.undo.pop(); board.redo.push(action); apply(action, true); }
+    });
+    redo.addEventListener('click', function () {
+      finish(false);
+      if (board.redo.length) { var action = board.redo.pop(); board.undo.push(action); apply(action, false); }
+    });
+    clear.addEventListener('click', function () {
+      if (!confirm('清空当前纸面？清空后仍可撤销。')) return;
+      var before = board.strokes.slice(); board.strokes = [];
+      record({ type: 'clear', before: before, after: [] });
+    });
+    extend.addEventListener('click', function () {
+      board.logicalHeight += STEP; paperHeight(); save(board);
+      stage.scrollBy({ top: Math.round(STEP * 0.55 * scale), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+      if (!dbFailed) setStatus('已向下加长纸面。');
+    });
+    exportPng.addEventListener('click', function () {
+      if (!board.strokes.length) { setStatus('当前纸面是空的。'); return; }
+      var x = Infinity, y = Infinity, right = -Infinity, bottom = -Infinity;
+      board.strokes.forEach(function (s) { x = Math.min(x, s.minX); y = Math.min(y, s.minY); right = Math.max(right, s.maxX); bottom = Math.max(bottom, s.maxY); });
+      x -= 24; y -= 24; var w = right + 24 - x, h = bottom + 24 - y;
+      var ratio = Math.min(2, 4096 / h), result = document.createElement('canvas'), tone = palette();
+      result.width = Math.max(1, Math.ceil(w * ratio)); result.height = Math.max(1, Math.round(h * ratio));
+      var out = result.getContext('2d');
+      if (!out) { setStatus('无法生成图片。', true); return; }
+      out.fillStyle = tone.bg; out.fillRect(0, 0, result.width, result.height);
+      out.setTransform(ratio, 0, 0, ratio, -x * ratio, -y * ratio);
+      if (h < 8000) dots(out, x, y, w, h, tone.border);
+      board.strokes.forEach(function (s) { draw(out, s, tone); });
+      var name = (mode ? '草稿-' : '记录-') + new Date().toISOString().slice(0, 10) + '.png';
+      result.toBlob(function (blob) {
+        if (!blob) { setStatus('无法生成图片。', true); return; }
+        var url = URL.createObjectURL(blob), link = el('a', { href: url, download: name });
+        document.body.appendChild(link); link.click(); link.remove();
+        setTimeout(function () { URL.revokeObjectURL(url); }, 3000);
+      }, 'image/png');
+    });
+
+    return { pane: pane, show: function (active) {
+      if (!active && activePane) {
+        finish(false);
+        if (board) board.scroll = stage.scrollTop / scale;
+        flushAll(); activeTouches.clear(); panLastY = null; hintShown = false;
+      }
+      activePane = active;
+      layout();
+      if (active) {
+        if (!board) switchBoard(mode);
+        if (dbFailed) storageFailed();
+      }
+    } };
+  }
+
+  syncInkVisibility();
+  window.addEventListener('resize', syncInkVisibility);
+  window.addEventListener('orientationchange', syncInkVisibility);
+  listenMedia(coarsePointer, syncInkVisibility);
+  listenMedia(anyCoarsePointer, syncInkVisibility);
   renderSectionLink();
   renderThoughts();
   restorePanelState();
