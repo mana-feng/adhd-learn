@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">adhd-learn</h1>
 <p align="center"><strong>把 AI 学习，拆成走得动的小步。</strong></p>
-<p align="center">写给没有相关专业基础、或读着读着容易分心的人。<br><strong>20 个学习板块 · 946 个阅读单元</strong></p>
+<p align="center">写给没有相关专业基础、或读着读着容易分心的人。<br><strong>19 个学习板块 · 927 个阅读单元</strong></p>
 <p align="center">
   <a href="https://adhd-learn.manafeng.com/">在线阅读</a> ·
   <a href="https://adhd-learn.manafeng.com/#practice-routes">学习路线</a> ·
@@ -113,19 +113,18 @@
 
 ## 课程地图
 
-下表按站点的八个分组组织。阅读单元数不含板块目录页；20 个板块合计 944 个，加上站点根目录的独立阅读页，共 946 个。另可直接阅读专题：[现代 Transformer：四个小升级](https://adhd-learn.manafeng.com/transformer-four-upgrades.html)。
+下表按站点的八个分组组织。阅读单元数不含板块目录页；19 个板块合计 925 个，加上站点根目录的独立阅读页，共 927 个。另可直接阅读专题：[现代 Transformer：四个小升级](https://adhd-learn.manafeng.com/transformer-four-upgrades.html)。
 
 | 分组 | 板块 | 讲什么 | 阅读单元 |
 | --- | --- | --- | ---: |
-| 设备、算力与框架 | ⚙️ [AI 基础设施](https://adhd-learn.manafeng.com/AI基础设施/index.html) | 理解显存、带宽、并行和推理服务，让模型跑得起。 | 73 |
+| 设备、算力与框架 | ⚙️ [AI 基础设施](https://adhd-learn.manafeng.com/AI基础设施/index.html) | 理解显存、带宽、并行和推理服务，让模型跑得起。 | 89 |
 | 设备、算力与框架 | 🔥 [PyTorch 这个框架本身](https://adhd-learn.manafeng.com/PyTorch这个框架本身/index.html) | 理解张量、autograd、nn.Module 与模型保存的工作方式。 | 23 |
 | 编程与数据准备 | 🔢 [NumPy 与向量化思维](https://adhd-learn.manafeng.com/NumPy与向量化思维/index.html) | 从广播、索引到内存布局，学会把数组作为整体思考。 | 41 |
-| 编程与数据准备 | 🗄️ [SQL 查询这一关](https://adhd-learn.manafeng.com/SQL查询这一关/index.html) | 把问题写成查询，避开 JOIN、NULL 和窗口函数的陷阱。 | 37 |
 | 编程与数据准备 | 🗃️ [数据这一关](https://adhd-learn.manafeng.com/数据这一关/index.html) | 处理脏数据、标注、评测集与泄漏，守住模型的输入。 | 64 |
 | 数学与模型原理 | 🔬 [机器学习的数学原理](https://adhd-learn.manafeng.com/机器学习的数学原理/index.html) | 从最大似然到反向传播，补上方法背后的「为什么」。 | 30 |
 | 数学与模型原理 | 🔍 [不靠数据的 AI](https://adhd-learn.manafeng.com/不靠数据的AI/index.html) | 从搜索、约束到贝叶斯网络，认识另一条解决问题的路。 | 55 |
 | 数学与模型原理 | 🧱 [机器学习与深度学习基础](https://adhd-learn.manafeng.com/机器学习与深度学习基础/index.html) | 从第一个预测开始，理解树模型、神经网络和训练调试。 | 54 |
-| 深度算法进阶 | 🗺️ [大模型全景导论](https://adhd-learn.manafeng.com/大模型全景导论/index.html) | 看清 Transformer、RAG、微调与多模态，找到想深入的方向。 | 35 |
+| 深度算法进阶 | 🗺️ [大模型全景导论](https://adhd-learn.manafeng.com/大模型全景导论/index.html) | 看清 Transformer、RAG、微调与多模态，找到想深入的方向。 | 37 |
 | 深度算法进阶 | 🎨 [扩散模型](https://adhd-learn.manafeng.com/扩散模型/index.html) | 从噪声与去噪，到 Latent Diffusion、CFG 和 ControlNet。 | 19 |
 | 深度算法进阶 | 🎮 [强化学习基础](https://adhd-learn.manafeng.com/强化学习基础/index.html) | 从 MDP、Q-learning 到 PPO，再理解 RLHF 与 DPO。 | 33 |
 | 专项建模与实验 | 🎯 [推荐算法](https://adhd-learn.manafeng.com/推荐算法/index.html) | 从协同过滤、工业推荐系统，到深度模型与生成式推荐。 | 71 |

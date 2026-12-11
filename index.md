@@ -115,9 +115,8 @@ markmap:
   - [AI 基础设施](AI基础设施/index.md) <!-- embed --> <!-- markmap: fold -->
   - [PyTorch 这个框架本身](PyTorch这个框架本身/index.md) <!-- embed --> <!-- markmap: fold -->
 - 编程与数据准备 <!-- markmap: fold --> <!-- #coding -->
-  - 📝 掌握数组运算、数据结构和查询，再准备训练与评估所需的数据 <!-- note -->
+  - 📝 掌握数组运算与数据结构，再准备训练与评估所需的数据 <!-- note -->
   - [NumPy 与向量化思维](NumPy与向量化思维/index.md) <!-- embed --> <!-- markmap: fold -->
-  - [SQL 查询这一关](SQL查询这一关/index.md) <!-- embed --> <!-- markmap: fold -->
   - [数据这一关](数据这一关/index.md) <!-- embed --> <!-- markmap: fold -->
 - 数学与模型原理 <!-- markmap: fold --> <!-- #foundations -->
   - 📝 从概率、搜索与推理走到模型设计、训练和泛化 <!-- note -->
