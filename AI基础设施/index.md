@@ -31,6 +31,17 @@ markmap:
   - **章节标记。** 🎁 表示拓展内容，⭐ 表示核心内容。
   - **阅读记录。** 章节回顾汇总关键结论。打卡进度与阅读位置分开看；只有相应工具已保存的位置才可恢复。
 - 卡片 <!-- markmap: fold -->
+  - 06b-新硬件与FP8-FP4低精度 ｜ 🎁 ｜
+  - 07b-编译器视角与TVM-XLA对照 ｜ 🎁 ｜
+  - 08b-推理Attention后端与CUDA-Graph ｜ 🎁 ｜
+  - 14b-长序列CP与MoE专家并行 ｜ 🎁 ｜
+  - 19b-前沿投机解码与耦合边界 ｜ 🎁 ｜
+  - 23b-性能分析与压测回归工程链 ｜ 🎁 ｜
+  - 11b-分布式训练最小实训与框架映射 ｜ 🎁 ｜
+  - 13b-前沿流水线与大Batch优化器 ｜ 🎁 ｜
+  - 25a-CUDA编程模型与访存优化 ｜ 🎁 ｜
+  - 25b-CUDA经典算子Reduce-GEMM-Softmax ｜ 🎁 ｜
+  - 25c-Triton算子实战与正确性验证 ｜ 🎁 ｜
   - 10-数据并行与AllReduce ｜ ⭐ ｜ ⏱26 分钟
   - 11-ZeRO与FSDP ｜ ⭐⭐ ｜ ⏱28 分钟
   - 12-张量并行 ｜ ⭐ ｜ ⏱26 分钟
@@ -71,17 +82,23 @@ markmap:
 
 ## 单卡优化 <!-- markmap: fold -->
 - [06 · 混合精度](06-混合精度.md) <!-- embed --> <!-- markmap: fold -->
+- [06b · 新 GPU 和低精度](06b-新硬件与FP8-FP4低精度.md) <!-- embed --> <!-- markmap: fold -->
 - [07 · 算子融合与编译](07-算子融合与编译.md) <!-- embed --> <!-- markmap: fold -->
+- [07b · 编译器视角：模型图经过了什么才成为 kernel？](07b-编译器视角与TVM-XLA对照.md) <!-- embed --> <!-- markmap: fold -->
 - [08 · FlashAttention](08-FlashAttention.md) <!-- embed --> <!-- markmap: fold -->
+- [08b · Attention 后端与图回放](08b-推理Attention后端与CUDA-Graph.md) <!-- embed --> <!-- markmap: fold -->
 - [09 · 显存优化全家桶](09-显存优化全家桶.md) <!-- embed --> <!-- markmap: fold -->
 
 ## 分布式训练与稳定性 <!-- markmap: fold -->
 - [05 · 互联与集群拓扑](05-互联与集群拓扑.md) <!-- embed --> <!-- markmap: fold -->
 - [10 · 数据并行与 AllReduce](10-数据并行与AllReduce.md) <!-- embed --> <!-- markmap: fold -->
 - [11 · ZeRO 与 FSDP](11-ZeRO与FSDP.md) <!-- embed --> <!-- markmap: fold -->
+- [11b · 分布式训练最小实训：从梯度对账到断点恢复](11b-分布式训练最小实训与框架映射.md) <!-- embed --> <!-- markmap: fold -->
 - [12 · 张量并行](12-张量并行.md) <!-- embed --> <!-- markmap: fold -->
 - [13 · 流水线并行](13-流水线并行.md) <!-- embed --> <!-- markmap: fold -->
+- [13b · 流水线拓展：拆开反向，再看大批量优化](13b-前沿流水线与大Batch优化器.md) <!-- embed --> <!-- markmap: fold -->
 - [14 · 并行策略怎么组合](14-并行策略怎么组合.md) <!-- embed --> <!-- markmap: fold -->
+- [14b · 长序列与专家并行](14b-长序列CP与MoE专家并行.md) <!-- embed --> <!-- markmap: fold -->
 - [21 · 训练稳定性与故障恢复](21-训练稳定性与故障恢复.md) <!-- embed --> <!-- markmap: fold -->
 - [22 · 数据管线与存储](22-数据管线与存储.md) <!-- embed --> <!-- markmap: fold -->
 
@@ -91,6 +108,7 @@ markmap:
 - [17 · 连续批处理与 PagedAttention](17-连续批处理与PagedAttention.md) <!-- embed --> <!-- markmap: fold -->
 - [18 · 量化](18-量化.md) <!-- embed --> <!-- markmap: fold -->
 - [19 · 投机解码](19-投机解码.md) <!-- embed --> <!-- markmap: fold -->
+- [19b · 投机解码新方案](19b-前沿投机解码与耦合边界.md) <!-- embed --> <!-- markmap: fold -->
 - [20 · 推理服务化](20-推理服务化.md) <!-- embed --> <!-- markmap: fold -->
 
 ## 模型压缩拓展 <!-- markmap: fold -->
@@ -99,7 +117,13 @@ markmap:
 
 ## 可观测性、成本与实战 <!-- markmap: fold -->
 - [23 · 可观测性与成本](23-可观测性与成本.md) <!-- embed --> <!-- markmap: fold -->
+- [23b · 性能回归工程链](23b-性能分析与压测回归工程链.md) <!-- embed --> <!-- markmap: fold -->
 - [24 · 实战与挑战项目](24-实战与挑战项目.md) <!-- embed --> <!-- markmap: fold -->
+
+## 选修：CUDA 与 Triton 算子实战 <!-- markmap: fold -->
+- [25a · CUDA 编程模型与访存优化（选修）](25a-CUDA编程模型与访存优化.md) <!-- embed --> <!-- markmap: fold -->
+- [25b · CUDA 经典算子：归约、GEMM 与 Softmax（选修）](25b-CUDA经典算子Reduce-GEMM-Softmax.md) <!-- embed --> <!-- markmap: fold -->
+- [25c · Triton 算子实战与正确性验证（选修）](25c-Triton算子实战与正确性验证.md) <!-- embed --> <!-- markmap: fold -->
 
 ## 随时查 <!-- markmap: fold -->
 - [附录 A · 速查](附录A-速查.md) <!-- embed --> <!-- markmap: fold -->

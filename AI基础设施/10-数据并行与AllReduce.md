@@ -36,19 +36,26 @@ markmap:
     - 输入与输出｜nn.DataParallel：默认沿 batch 维 scatter 输入，各副本执行，再 gather 输出。；DDP 常用每 GPU 一进程配置：不自动切分输入；调用方用采样器或其他数据分配方式喂各 rank，输出通常留在各进程。
     - 反向与更新｜nn.DataParallel：副本梯度归约回原模块；最终尺度还取决于输出上的 loss 归约。；DDP 常用每 GPU 一进程配置：反向触发梯度桶 all-reduce，各 rank 依相同更新规则更新；已有分桶/重叠和 no_sync 见下一节。
     - 使用范围｜nn.DataParallel：常用于单机多 GPU。；DDP 常用每 GPU 一进程配置：可单机多 GPU，也可多机；不是“只有多机才用 DDP”。PyTorch 通常推荐多 GPU 训练用 DDP。
-    - 比较前提 ｜ 两者都不自动分摊模型状态。对齐模型、精度、有效 batch、loss 缩放与数据后再测通信和端到端时间；不能预先承诺固定倍数加速。
+  - 比较前提：两者都不自动分摊模型状态。对齐模型、精度、有效 batch、loss 缩放与数据后再测通信和端到端时间；不能预先承诺固定倍数加速。
   - 只做数据划分手算：2 张卡、全局 batch=8。DP 的一个进程接 8 个样本再分成 4+4；DDP 的两个 rank 各喂 4 个，合计仍是 8，而不是每 rank 各喂 8 后继续称全局 batch=8。现有代码中的 DistributedSampler 和 set_epoch() 负责相应数据划分/顺序，no_sync() 的使用见下节。
   - 不等量时，均值不能再随便平均：假设两个 rank 的有效样本数为 2、6，局部样本均值梯度分别为 1、3。简单平均是 2；按样本权重计算才是 (2×1+6×3)/8=2.5。真实任务还要对齐 token/mask 和 loss 分母；这只是标量手算，不是多卡训练结果。
   - 已有选型速查见 Kaggle 04 · 分布式训练；包装后的存储键见 PyTorch 06 · state_dict 键，这里不重复那两章。
-  - 依据：DataParallel API、DDP API、DDP 设计说明。本段没有运行分布式训练或性能测试。
-- 💻 代码（python，16 行） <!-- markmap: fold -->
+  - 依据：[DataParallel API](<https://docs.pytorch.org/docs/2.14/generated/torch.nn.DataParallel.html>)、[DDP API](<https://docs.pytorch.org/docs/2.14/generated/torch.nn.parallel.DistributedDataParallel.html>)、[DDP 设计说明](<https://docs.pytorch.org/docs/2.14/notes/ddp.html>)。本段没有运行分布式训练或性能测试。
+- 💻 代码（python，23 行） <!-- markmap: fold -->
   - ```python
-    # PyTorch DDP：标准写法
+    # 🧩 骨架：用 torchrun 启动；需提供 dataset、model、micro_bs、E。
+    # batch 需放到本 rank 设备，model(batch) 在此代表返回标量损失。
+    import os
+    import torch
+    from torch.utils.data import DataLoader
     import torch.distributed as dist
     from torch.nn.parallel import DistributedDataParallel as DDP
 
+    local_rank = int(os.environ["LOCAL_RANK"])
+    torch.cuda.set_device(local_rank)
     dist.init_process_group("nccl")
     model = DDP(model.to(local_rank), device_ids=[local_rank])
+    # 在这里把自己的优化器 opt 绑定到 model.parameters()，并清空初始梯度。
 
     sampler = torch.utils.data.distributed.DistributedSampler(dataset)
     loader = DataLoader(dataset, sampler=sampler, batch_size=micro_bs)
@@ -241,7 +248,7 @@ markmap:
 - DP 范式不是 nn.DataParallel 类名。DDP 也能单机多卡，输入分片由调用方安排；有效样本数不等时需核对梯度权重。
 - 同步训练由最慢 rank 和暴露通信共同决定；挂住时逐 rank 核对迭代数、collective 序列、进程/数据状态和 NCCL 日志，不凭 GPU 利用率猜唯一根因。
 - 分层通信要让不同本地 rank 分担不同分片，不是派一个代表带完整梯度；最终收益必须在真实拓扑上测。
-- 下一节 11-ZeRO与FSDP.md
+- 下一章：[11 · ZeRO 与 FSDP](11-ZeRO与FSDP.md)。
 - 条件与依据 <!-- markmap: fold -->
   - Ring 的 $2(N-1)D/N$ 是每 rank 的发送量，接收量相同；不能把两者合计后仍称作发送量。$\alpha$-$B_{eff}$ 时间式是假设分片平衡、用单一有效带宽近似、暂不计重叠的教学模型，不是性能承诺。分层方案需各本地 rank 对应分片跨机归约；“只派一个代表”不会自动使整机网络流量降到 1/8。no_sync() 示例还需导入 contextlib.nullcontext 并处理不足一个累积窗口的尾批；各 rank 的 dropout 不同本身不是错误，复现需要可追踪的随机数流。
-  - 参考：PyTorch DistributedDataParallel、NCCL Collectives。本页未运行真实多卡训练或网络性能测试。
+  - 参考：[PyTorch DistributedDataParallel](<https://docs.pytorch.org/docs/stable/generated/torch.nn.parallel.DistributedDataParallel.html>)、[NCCL Collectives](<https://docs.nvidia.com/deeplearning/nccl/user-guide/docs/usage/collectives.html>)。本页未运行真实多卡训练或网络性能测试。

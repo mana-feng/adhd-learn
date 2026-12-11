@@ -127,6 +127,7 @@ markmap:
     out = F.scaled_dot_product_attention(q, k, v, is_causal=True)
 
     # DDP 梯度累积
+    from contextlib import nullcontext
     ctx = nullcontext() if is_last else model.no_sync()
 
     # vLLM
@@ -134,12 +135,13 @@ markmap:
               enable_prefix_caching=True, kv_cache_dtype="fp8",
               enable_chunked_prefill=True)
     ```
-- 💻 代码（bash，9 行） <!-- markmap: fold -->
+- 💻 代码（bash，10 行） <!-- markmap: fold -->
   - ```bash
     # 环境变量
     export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True   # 抗碎片
     export NCCL_DEBUG=INFO                                    # 看实际通信路径
-    export TORCH_NCCL_BLOCKING_WAIT=1                         # 超时报错而非挂死
+    # 超时由进程组的 timeout 配置；默认非阻塞模式也可以超时。
+    # 按需调试阻塞等待（可能影响计算/通信重叠）：export TORCH_NCCL_BLOCKING_WAIT=1
     export TORCH_LOGS="graph_breaks,recompiles"               # 查 compile 断图
 
     # 诊断命令
@@ -152,11 +154,14 @@ markmap:
   - 列：症状 ｜ 下一步 ｜ 正文
   - MFU 比同口径基线低｜下一步：时间线先区分等待、通信和算子。；正文：04、22
   - 单卡快多卡慢｜下一步：核对拓扑、实际链路和通信时间。；正文：05、14
-  - batch=1 仍 OOM 或看似够｜下一步：查峰值、其他占用、工作区和分配快照。；正文：09、11
+  - batch=1 仍 OOM 或看似够｜下一步：查峰值、其他占用、工作区和分配快照。；正文：[09 · 显存优化](09-显存优化全家桶.md)、[11 · 峰值](11-ZeRO与FSDP.md#peak-memory)
   - AMP / compile 没提速｜下一步：看实际精度、内核、重编译和同负载计时。；正文：06、07
   - FlashAttention 未选中｜下一步：查设备、dtype、形状、掩码及后端。；正文：08
   - FSDP / 保存时显存高｜下一步：查包裹粒度、同时聚合的参数和保存格式。；正文：11、21
-  - 推理吞吐低 / TPOT 毛刺｜下一步：对照队列、Prefill 干扰、KV 预算与逐段耗时。；正文：16–17
+  - 推理吞吐低｜下一步：对照到达量、队列、KV 预算和抢占。；正文：[17 · 连续批处理](17-连续批处理与PagedAttention.md)
+  - TTFT 升高｜下一步：对照同一请求的排队、Prefill 和发送。；正文：[23 · 逐段追踪](23-可观测性与成本.md#serving-signals-trace)
+  - TPOT 毛刺｜下一步：对齐 token 间隔与 Prefill、抢占、发送事件。；正文：[17-4 · 调度](17-4.md)
+  - 尾延迟抖动｜下一步：固定窗口，按长度和终态查看尾部请求。；正文：[20-3 · SLO](20-3.md#s2)
   - 训练卡住或 loss 尖峰｜下一步：定位各 rank 进展；对齐批次、非有限值和日志。；正文：10、21
   - 恢复后精度异常｜下一步：比对下一批样本、训练状态与恢复记录。；正文：21
 
@@ -262,7 +267,7 @@ markmap:
     - α = 0.8，k = 4：3.3616 ÷ 1.4 ≈ 2.40 倍。α = 0.5，k = 4：1.9375 ÷ 1.4 ≈ 1.38 倍。
     - α = 0.5，k = 8：1.99609375 ÷ 1.8 ≈ 1.11 倍。
     - 在 α = 0.5 时，与 k = 4 相比，k = 8 多付的草稿成本抵不过额外产出。在这道题的假设下，1.11 倍仍快于普通逐步生成。换模型、负载或批处理设置时，接受率、验证开销和可用计算资源都要重新量。见 19 投机解码。
-- 量化后显存：14B 这一整套账 <!-- markmap: fold --> <!-- #14b -->
+- 10\. 量化后显存：14B 这一整套账 <!-- markmap: fold --> <!-- #14b -->
   - 14B 模型的 FP16、INT8、INT4 权重各占多少？沿用第 1 题的训练口径，持久项要多少？再算 80 GB 卡给引擎 90% 容量时的 INT4 推理：40 层、8 个 KV 头、头维度 128，每请求缓存 4,096 token，KV 分别采用 FP16 和 FP8。
   - ▸ 答案与解析 <!-- markmap: fold -->
     - 算一算
@@ -280,7 +285,7 @@ markmap:
   - Transformer / attention｜相关：全景导论主线 2 · 模型怎样看懂一句话
   - 推理成本与部署｜相关：智能体工程教程
   - 先测再优化的方法论｜相关：ML 基础 11、Kaggle
-- 回到首页
+- [回到板块目录](index.md)
 - 条件与依据 <!-- markmap: fold -->
   - 硬件规格使用标称峰值，链路带宽区分单向和双向汇总。练习容量只计题设项目，线上还需核对工作区、元数据和 SLO。第 5、6、8 题使用权重流量模型，计算后的速率或耗时是该模型的估算值。
-  - NVIDIA GPU 性能背景 · DeepSpeed ZeRO 文档 · NCCL Tests 带宽口径
+  - [NVIDIA GPU 性能背景](<https://docs.nvidia.com/deeplearning/performance/dl-performance-gpu-background/index.html>) · [DeepSpeed ZeRO 文档](<https://www.deepspeed.ai/tutorials/zero/>) · [NCCL Tests 带宽口径](<https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md>)

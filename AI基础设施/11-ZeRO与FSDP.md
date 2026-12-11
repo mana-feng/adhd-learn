@@ -71,7 +71,7 @@ markmap:
 - 📊 表：Stage ｜ 显存倍数 ｜ 通信量 vs DDP ｜ 什么时候用 <!-- markmap: fold -->
   - 1｜显存倍数：16P / (4P+12P/N)，N 很大时趋近 4 倍；通信量 vs DDP：理论字节量可与 DDP 同阶；调度和时延不同；什么时候用：优化器状态占比高，且通信/实现验证通过
   - 2｜显存倍数：16P / (2P+14P/N)，N 很大时趋近 8 倍；通信量 vs DDP：论文消息量模型中可与 DDP 相当；什么时候用：参数能常驻，但梯度和优化器状态需要分片
-  - 3｜显存倍数：静态模型状态约为 DDP 的 $1/N$；通信量 vs DDP：还需按单元 AllGather 参数；成本依调度而变；什么时候用：完整参数不能常驻，且能接受更多通信/调度复杂度
+  - 3｜显存倍数：相对 DDP 约为 $N$ 倍缩减（静态模型状态约为 DDP 的 $1/N$）；通信量 vs DDP：还需按单元 AllGather 参数；成本依调度而变；什么时候用：完整参数不能常驻，且能接受更多通信/调度复杂度
 - 最反直觉也最重要的一点：在 ZeRO 论文的等字节消息量模型中，Stage 1/2 可以不比普通数据并行传更多总字节；但集合通信次数、消息大小、等待与重叠方式仍可能不同，所以“字节量相当”不等于“耗时免费”。
 - 为什么？回忆第 5 章那个恒等式：AllReduce = ReduceScatter + AllGather
 - 💻 代码（4 行） <!-- markmap: fold -->
@@ -82,7 +82,7 @@ markmap:
                  = RS + AG   ⭐ 论文消息量模型中总字节相当
     ```
 - ZeRO-2 的核心调度是把梯度的 AllReduce 拆成 ReduceScatter 和参数的 AllGather，并在中间由各 rank 更新自己的状态分片。这解释了为什么理论总字节量可以相当；真实时间还要实测启动延迟、带宽、分桶和重叠。
-- 在等分 Ring、参数与梯度通信大小相等的简化模型中，设完整消息为 S 字节、组内有 N 个 rank，每次 AllGather 或 ReduceScatter 每 rank 发送量 Ψ = (N−1)S/N。DDP 与理想 ZeRO-1/2 各发送 2Ψ；ZeRO-3 / FULL_SHARD 若前后向各聚合一次，再做一次梯度归约分散，共 3Ψ。若 S = 8 GB、N = 4，Ψ = 6 GB，两种发送量分别为 12 和 18 GB；接收另计。换 dtype、重分片或集合策略后要重算。[依据：ZeRO 原论文 §7](<https://arxiv.org/abs/1910.02054>)
+- 在等分 Ring、参数与梯度通信大小相等的简化模型中，设完整消息为 S 字节、组内有 N 个 rank，每次 AllGather 或 ReduceScatter 每 rank 发送量 Ψ = (N−1)S/N。DDP 与理想 ZeRO-1/2 各发送 2Ψ；ZeRO-3 / FULL_SHARD 若前后向各聚合一次，再做一次梯度归约分散，共 3Ψ。若 S = 8 GB、N = 4，Ψ = 6 GB，两种发送量分别为 12 和 18 GB；接收另计。这里的 $\Psi$ 指每 rank 单次操作的发送字节数，原论文用该符号记参数总数。换 dtype、重分片或集合策略后要重算。[依据：ZeRO 原论文 §7](<https://arxiv.org/abs/1910.02054>)
 
 ## 三、Stage 3 怎么工作（FSDP 的核心） <!-- markmap: fold --> <!-- #stage-3-fsdp -->
 - 完全分片数据并行（Fully Sharded Data Parallel，FSDP）是 PyTorch 对参数、梯度和优化器状态分片的一套实现。把一组参数当作一个包裹单元（FSDP unit）后，FULL_SHARD 的一轮训练可以这样读：
@@ -92,11 +92,12 @@ markmap:
 - 3\. 前向：用完整参数计算；按 FULL_SHARD 的重分片策略，前向后释放完整参数。
 - 4\. 反向前：再次 AllGather 该单元的完整参数。
 - 5\. 反向：计算局部梯度；ReduceScatter 在 rank 间归约并留下各自负责的梯度分片。
-- 看实现时，把「切成分片」和「为本次计算临时聚合」标在时间线上。用 [PyTorch FSDP2 教程](<https://docs.pytorch.org/tutorials/intermediate/FSDP_tutorial.html>)对照 `fully_shard` 的放置位置。下方示例是 FSDP1 的 `FullyShardedDataParallel`，FSDP2 则用 `fully_shard` 和 `DTensor` 按参数分片。再用 [ZeRO 中文视频与讲义](<https://github.com/Infrasys-AI/AIInfra/blob/main/README.md>)对照不同阶段各自分了哪类状态。
 - 6\. 更新：每个 rank 只用本地梯度分片更新本地优化器状态和参数分片。
+- 看实现时，把「切成分片」和「为本次计算临时聚合」标在时间线上。用 [PyTorch FSDP2 教程](<https://docs.pytorch.org/tutorials/intermediate/FSDP_tutorial.html>)对照 `fully_shard` 的放置位置。下方示例是 FSDP1 的 `FullyShardedDataParallel`，FSDP2 则用 `fully_shard` 和 `DTensor` 按参数分片。再用 [ZeRO 中文视频与讲义](<https://github.com/Infrasys-AI/AIInfra/blob/main/README.md>)对照不同阶段各自分了哪类状态。
 - 不要把所有策略都画成同一条线：SHARD_GRAD_OP 会在前向前恢复参数，并把完整参数保留到反向结束后再重分片；它通常比 FULL_SHARD 多占显存、少一次反向前的参数 AllGather。策略名和具体行为应以目标 PyTorch 版本文档为准。
 - 静态 14 GB，为什么峰值仍可能 28 GB <!-- markmap: fold --> <!-- #peak-memory -->
-  - 峰值不是 $M_3=16P/N$ 一项。一个便于排查的教学账本是：
+  - 峰值要看同一时刻有哪些张量仍在场。
+  - 🖼 图：沿竖虚线数同一时刻在场的内容；横条是存活区间，不是容量。依据：[PyTorch FSDP 的反向预取](<https://docs.pytorch.org/docs/stable/fsdp.html#torch.distributed.fsdp.BackwardPrefetch>)。 <!-- fig: 11-fsdp-peak -->
   - $$M_{peak}\approx M_{shard}+kM_{unit}+M_{act}+M_{work}+M_{buffer}$$
   - $M_{shard}$：本 rank 常驻的分片模型状态。
   - $M_{unit}$：一个包裹单元恢复为完整参数后占的显存。
@@ -110,11 +111,7 @@ markmap:
   - 结论：14 GB 是静态模型状态，不是“14 GB 显卡就能训练”。改序列长度、micro batch、wrap 粒度或预取策略，峰值都会变。
   - 这就是为什么它叫 Fully Sharded Data Parallel：从“每卡一份完整模型”变成“静态时每卡一片，按包裹单元临时恢复”。它能把静态模型状态降到约 $1/N$，代价是参数恢复与梯度分片通信；通信字节、轮数和暴露时间随策略、wrap 粒度、拓扑与重叠而变，不能用一个固定倍数概括所有实现。
 - 预取：让通信藏起来 <!-- markmap: fold --> <!-- #_3 -->
-  - 结果对照
-  - 朴素做法：算第 L 层时才去 AllGather 第 L 层 → 计算等待通信
-  - ✅ 预取（prefetch）：
-  - 算第 L 层的同时，提前发出第 L+1 层的参数 AllGather
-  - 可能隐藏一部分通信等待 → 也可能让两个完整单元同时在场、抬高峰值
+  - 不预取时等用到下一单元再聚合；预取可把通信和当前计算重叠，代价是图中两组完整参数可能同时占显存。
   - PyTorch 的 limit_all_gathers 等限流机制会约束可提前发出的 AllGather，避免 CPU 线程把过多完整参数同时压进显存。前向预取主要面向执行顺序稳定的静态图；是否提升吞吐必须在目标版本和模型上测量。
   - 💻 代码（python，23 行） <!-- markmap: fold -->
     - ```python
@@ -239,7 +236,7 @@ markmap:
 - HYBRID_SHARD 是拓扑折中，不是多机默认最优。机内做完整分片，跨机同步同一分片的复制组；必须与 FULL_SHARD 在真实集群上比较。
 - 省不同显存要用不同工具：ZeRO/FSDP 管重复模型状态，activation checkpointing 管激活，CPU offload 用主存和传输换 GPU 空间。
 - checkpoint 要按分片方式保存，并做真实恢复与续训测试；“文件写出来了”不等于可恢复。
-- 下一节 12-张量并行.md
+- 下一章：[12 · 张量并行](12-张量并行.md)。
 - 条件与依据 <!-- markmap: fold -->
   - 本页 16 字节/参数采用 BF16 参数与梯度、FP32 主参数和 AdamW 两个 FP32 动量的教学假设；换优化器或精度策略要重算。FSDP 生命周期、wrap、限流、CPU offload 和状态字典行为具有版本差异，应以目标版本文档为准。消息量结论来自 ZeRO 的理论模型，不是耗时承诺；所有容量算例均未计分配器碎片和未列出的框架缓冲。
-  - ZeRO 原论文；PyTorch FSDP 官方文档；PyTorch Distributed Checkpoint 官方教程
+  - [ZeRO 原论文](<https://arxiv.org/abs/1910.02054>)；[PyTorch FSDP 官方文档](<https://docs.pytorch.org/docs/stable/fsdp.html>)；[PyTorch Distributed Checkpoint 官方教程](<https://docs.pytorch.org/tutorials/recipes/distributed_checkpoint_recipe.html>)
