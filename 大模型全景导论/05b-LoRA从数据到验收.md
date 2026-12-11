@@ -13,13 +13,13 @@ markmap:
 
 ## loss下降后，怎样证明数据、重载与任务三道门都过了？
 
-## 沿监督token边界→资源与训练条件→新进程重载及未见题比较，保留全部调用示意和未验收状态。
+## 🖼 图：按编号看每关要核对什么；箭头只表示顺序，不表示已通过。依据：[聊天模板](https://huggingface.co/docs/transformers/v4.46.3/en/chat_templating#can-i-use-chat-templates-in-training)、[标签掩码](https://huggingface.co/docs/transformers/v4.46.3/en/model_doc/llama#transformers.LlamaForCausalLM.forward)、[PEFT 检查点](https://github.com/huggingface/peft/blob/v0.13.2/docs/source/developer_guides/checkpoint.md#peft-files)、[留出评测](https://scikit-learn.org/1.6/common_pitfalls.html#data-leakage)。 <!-- fig: 05b-LoRA从数据到验收-01 -->
 
 ## 本章给出数据、训练与保存重载的验收契约。完整实验工程与运行记录未随本站分发；以下命令是调用方式示意，不能在空目录直接运行。需先自行实现对应脚本并准备数据与环境。
 
 ## 一句话带走：数据能被训练、适配器能被重载、任务真的变好，是三道不同的门。
 
-## 你看到 loss 下降，很容易想宣布微调成功。先缓一缓：模型也可能只记住了训练集，或者正在学习错误的角色标记。本章陪你把一段虚构设备报修文本变成三个 JSON 字段，留下能检查的证据。
+## 训练损失（loss）下降，模型也可能只记住了训练集或学错了角色标记。练习目标是从虚构设备报修文本提取三个 JSON 字段。
 
 ## 本章示例目录记作 examples/lora-lab/，使用独立于知识助手的环境。14 条原创英文样本按来源簇划分：训练8条、开发2条、未见验收4条。设备问题映射成 power/noise/network/display，对应 check_power/inspect_mount/check_cable。这是教学练习，不是维修建议，也不能用14题证明生产能力。
 
@@ -62,7 +62,7 @@ markmap:
       ```
   - manifest保存基座名/revision、语料/配置/tokenizer/模板哈希、固定探针输入与生成token。评测在新进程加载精确基座和适配器，拒绝身份或哈希不一致；固定探针要求同精度greedy生成的token完全一致。这个严门槛是本练习的选择，跨平台不一致需要重新调查，不能删掉检查。
   - 接着同题同解码跑原始基座、强提示词、LoRA三条路线。逐题保留输出、JSON有效性、字段正确数、严格任务正确、时间，再检查算术与常识两道通用回归题。预先冻结门槛：LoRA严格正确率至少75%，严格超过两条基线，通用回归不下降；自动结果仍需人工看失败样本和回归输出。两道回归题覆盖极窄，不能替代真实部署评测。
-  - 如果提示词更好，就保留这个结果。loss下降、运行变快、任务正确是三个不同指标。本次没有三条路线实际输出，所以质量状态只能是“未验收”；下一次有效证据应是反向传播日志、新进程token重载一致记录和全部未见题比较。
+  - 损失、速度和正确率不能混用；若提示词更好，如实保留。三条路线尚无实跑输出，任务仍未验收；除图中证据外，还需留存反向传播日志。
   - 检查点 6：适配器目录存在，为什么还不算完成？ <!-- markmap: fold -->
     - 适配器依赖对应基座；目录存在不能证明基座revision正确，也不能证明新进程重载输出一致。
   - 检查点 7：loss下降、验收正确率不变，该选哪个结论？ <!-- markmap: fold -->
