@@ -148,3 +148,4 @@ markmap:
 
 ## 想核查公式时
 - [Pre-LN 分析](<https://arxiv.org/abs/2002.04745>) · [RMSNorm](<https://arxiv.org/abs/1910.07467>) · [GLU 变体](<https://arxiv.org/abs/2002.05202>) · [RoPE](<https://arxiv.org/abs/2104.09864>)。本页图解和滑块是教学示意，没有在此运行模型或训练实验。
+- 这四项之外，注意力的缓存表示也可以改变。选读：[注意力如何减少 KV 缓存](大模型全景导论/02g-注意力如何减少KV缓存.md)。

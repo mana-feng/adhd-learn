@@ -3,7 +3,7 @@
 </p>
 <h1 align="center">adhd-learn</h1>
 <p align="center"><strong>把 AI 学习，拆成走得动的小步。</strong></p>
-<p align="center">写给没有相关专业基础、或读着读着容易分心的人。<br><strong>19 个学习板块 · 927 个阅读单元</strong></p>
+<p align="center">写给没有相关专业基础、或读着读着容易分心的人。<br><strong>19 个学习板块 · 941 个阅读单元</strong></p>
 <p align="center">
   <a href="https://adhd-learn.manafeng.com/">在线阅读</a> ·
   <a href="https://adhd-learn.manafeng.com/#practice-routes">学习路线</a> ·
@@ -113,7 +113,7 @@
 
 ## 课程地图
 
-下表按站点的八个分组组织。阅读单元数不含板块目录页；19 个板块合计 925 个，加上站点根目录的独立阅读页，共 927 个。另可直接阅读专题：[现代 Transformer：四个小升级](https://adhd-learn.manafeng.com/transformer-four-upgrades.html)。
+下表按站点的八个分组组织。阅读单元数不含板块目录页；19 个板块合计 939 个，加上站点根目录的独立阅读页，共 941 个。另可直接阅读专题：[现代 Transformer：四个小升级](https://adhd-learn.manafeng.com/transformer-four-upgrades.html)。
 
 | 分组 | 板块 | 讲什么 | 阅读单元 |
 | --- | --- | --- | ---: |
@@ -124,7 +124,7 @@
 | 数学与模型原理 | 🔬 [机器学习的数学原理](https://adhd-learn.manafeng.com/机器学习的数学原理/index.html) | 从最大似然到反向传播，补上方法背后的「为什么」。 | 30 |
 | 数学与模型原理 | 🔍 [不靠数据的 AI](https://adhd-learn.manafeng.com/不靠数据的AI/index.html) | 从搜索、约束到贝叶斯网络，认识另一条解决问题的路。 | 55 |
 | 数学与模型原理 | 🧱 [机器学习与深度学习基础](https://adhd-learn.manafeng.com/机器学习与深度学习基础/index.html) | 从第一个预测开始，理解树模型、神经网络和训练调试。 | 54 |
-| 深度算法进阶 | 🗺️ [大模型全景导论](https://adhd-learn.manafeng.com/大模型全景导论/index.html) | 看清 Transformer、RAG、微调与多模态，找到想深入的方向。 | 37 |
+| 深度算法进阶 | 🗺️ [大模型全景导论](https://adhd-learn.manafeng.com/大模型全景导论/index.html) | 看清 Transformer、RAG、微调与多模态，找到想深入的方向。 | 51 |
 | 深度算法进阶 | 🎨 [扩散模型](https://adhd-learn.manafeng.com/扩散模型/index.html) | 从噪声与去噪，到 Latent Diffusion、CFG 和 ControlNet。 | 19 |
 | 深度算法进阶 | 🎮 [强化学习基础](https://adhd-learn.manafeng.com/强化学习基础/index.html) | 从 MDP、Q-learning 到 PPO，再理解 RLHF 与 DPO。 | 33 |
 | 专项建模与实验 | 🎯 [推荐算法](https://adhd-learn.manafeng.com/推荐算法/index.html) | 从协同过滤、工业推荐系统，到深度模型与生成式推荐。 | 71 |
