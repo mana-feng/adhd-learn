@@ -63,7 +63,7 @@ markmap:
 - 写出 Oᵢ ← 只写一次
 - 难点：softmax 需要全局的最大值和求和，怎么分块？ <!-- markmap: fold --> <!-- #softmax -->
   - 对照
-  - 标准 softmax：softmax(x)ᵢ = e^(xᵢ - max) / Σ e^(xⱼ - max)
+  - 标准 softmax：$\operatorname{softmax}(x)_i=e^{x_i-\max}/\sum_j e^{x_j-\max}$
   - ↑ 需要看完【所有】元素才知道
   - 解法：online softmax（增量修正）
   - 增量修正怎么做（想看再点） <!-- markmap: fold -->
@@ -185,7 +185,7 @@ markmap:
   - 1\. 花在那个 n×n 的中间矩阵上。在本章的简化账本里，n=4096 时每个 BF16 中间矩阵为 32 MiB，S/P 的四次往返约 128 MiB，而 Q/K/V/O 合计 4 MiB；128÷132≈97%。这只是为了看清数量级，不是完整 kernel profiler 统计。
   - 2\. 主要矩阵运算仍是 O(n²d)，并可能增加缩放修正与重算。论文的两级存储模型把 HBM 视为慢存储、SRAM 视为快存储；$M$ 是 SRAM 可容纳的标量元素数，范围 $d≤M≤nd$。$O(n²d²/M)$ 是该模型下 HBM元素访问次数的渐近上界，不是额外显存复杂度，也不是实测字节。换成字节还要乘元素大小并考虑实现常数。
   - 3\. 分块 + 在片上完成：把 Q/K/V 切成能装进 Shared Memory 的小块，在片上算完 softmax 和乘 V，只把最终的 O 写回 HBM——那个 n×n 矩阵从来没进过 HBM。靠片上高速存储（容量与带宽依 GPU 而变）。
-  - 4\. online softmax（增量修正）：维护 running max 和 running sum，每遇到更大的最大值就把之前累积的结果乘 e^(m−m_new) 打折再加新块贡献。最后必须用未归一化加权和除以指数和：O=U/ℓ。代价是缩放修正与可能的重算，增量并非固定比例。
+  - 4\. online softmax（增量修正）：维护 running max 和 running sum，每遇到更大的最大值就把之前累积的结果乘 $e^{m-m^{new}}$ 打折再加新块贡献。最后必须用未归一化加权和除以指数和：O=U/ℓ。代价是缩放修正与可能的重算，增量并非固定比例。
   - 5\. 朴素实现要额外保存 O(n²) 的中间矩阵；FlashAttention 把额外保存量降到 O(nd)，固定头维度 d 时常简写为 O(n)。这移除了关键显存障碍，但主要矩阵运算仍是 O(n²d)，所以长上下文仍受计算、层数、batch、硬件和并行约束。
   - 6\. 重算：前向后仍需保留或可访问 Q/K/V、输出 O 和逐行 softmax 统计量 m、ℓ（或等价的 log-sum-exp），反向还会收到上游梯度 dO。内核重新遍历 Q/K 块得到 $S=QK^T/√d$，再用逐行统计量重建 P，随后结合 P、Q、K、V 与 dO 分块累积 dQ、dK、dV。这样避免保存和读取完整 n×n 的 P，带宽受限时可能比读回它更划算。
   - 7\. 因为 dtype、头维度、stride、mask、设备与构建支持都随框架和内核版本变化。最常见的错误是“调用了 SDPA 就等于用了 Flash”。测试时用 sdpa_kernel(SDPBackend.FLASH_ATTENTION) 限定目标后端，让不支持原因显式暴露；纯因果场景优先用 is_causal=True。
