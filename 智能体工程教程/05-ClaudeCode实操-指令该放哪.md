@@ -147,10 +147,11 @@ markmap:
 - 3\. 改一条 hook：找出一条「每次都要…」的规则，改成 hook
 
 ## 延伸阅读 <!-- markmap: fold --> <!-- #_16 -->
-- Claude Code 智能体编码最佳实践
-- 引导 Claude Code：何时用 CLAUDE.md / Skills / Hooks / 子 Agent
-- 循环工程入门
-- 用 Skills 构建验证循环
+- ▸ 展开查看延伸阅读 <!-- markmap: fold -->
+  - Claude Code 智能体编码最佳实践
+  - 引导 Claude Code：何时用 CLAUDE.md / Skills / Hooks / 子 Agent
+  - 循环工程入门
+  - 用 Skills 构建验证循环
 
 ## 第一批实践：从阅读到验收 <!-- markmap: fold --> <!-- #first-batch-practice -->
 - 同样的受控修改练习可以在 05b · Codex 实战 中继续。先限定文件，再复现失败、查看差异与验证；具体 App、CLI、IDE 的入口分别核对。

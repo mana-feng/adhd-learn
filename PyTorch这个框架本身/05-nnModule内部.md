@@ -718,15 +718,16 @@ markmap:
 - 和你心算的对不上，就去查注册表。 参数量少一大截、state_dict 条数少一半，这两个数字比 loss 曲线诚实得多。
 
 ## 这一章连到哪里 <!-- markmap: fold --> <!-- #_9 -->
-- 📊 表：相关的地方 ｜ 为什么 <!-- markmap: fold -->
-  - 06 · state_dict 到底装了什么｜为什么：下一章。本章讲谁会被找到（进不进那三个表），那一章讲找到之后长什么样、怎么存怎么取，以及加载报错怎么读
-  - 02 · autograd 怎么建图｜为什么：第二节那三个没注册的层梯度是真的算出来了的 —— 因为 autograd 只看图不看注册表。另外 02 章说过 optimizer.zero_grad() 只清「这个优化器管着的」参数，管着谁正是本章决定的
-  - 04 · detach 与 no_grad｜为什么：冻结 backbone 的写法是遍历 parameters() 把 requires_grad\_ 关掉 —— 能这么遍历，靠的就是本章的注册表；反过来，没注册的层你连冻都冻不了
-  - 07 · train() / eval() 改了什么｜为什么：第一节 m.\_\_dict\_\_ 里那个 training 就是下下章的全部主角；而 BN 的 running_mean 是 buffer，正落在本章那张表「进 \_buffers、不进 \_parameters」那一格
-  - 09 · 自己写一个 autograd 算子｜为什么：两个 forward 不是一回事：那一章写的是 autograd.Function 的 forward，要配一个 backward；本章说的是 nn.Module 的 forward，反向由 autograd 自动来
-  - 01 · 张量到底是什么｜为什么：.to() 改的 dtype / device 就是说明书上那两个字段；本章讲的是「怎么一次改掉几百个张量的这两个字段，以及谁会被漏下」
-  - 《机器学习与深度学习基础》15 · PyTorch 实战手册｜为什么：那份模板里 model = make_model().to(device) 和 xb, yb = xb.to(device), yb.to(device) 是两种写法 —— 第四节实测了为什么模型那行可以不接返回值、数据那行必须接
-  - 《机器学习与深度学习基础》附录C 第 5 题｜为什么：手写 BatchNorm 时 running_mean 用 register_buffer 而不是 Parameter（那里的理由是「不参与梯度更新，但必须跟着 state_dict 存盘」）—— 本章第一节那张表就是这句话的完整版，还多出一格 persistent=False
+- ▸ 展开查看站内去向 <!-- markmap: fold -->
+  - 📊 表：相关的地方 ｜ 为什么 <!-- markmap: fold -->
+    - 06 · state_dict 到底装了什么｜为什么：下一章。本章讲谁会被找到（进不进那三个表），那一章讲找到之后长什么样、怎么存怎么取，以及加载报错怎么读
+    - 02 · autograd 怎么建图｜为什么：第二节那三个没注册的层梯度是真的算出来了的 —— 因为 autograd 只看图不看注册表。另外 02 章说过 optimizer.zero_grad() 只清「这个优化器管着的」参数，管着谁正是本章决定的
+    - 04 · detach 与 no_grad｜为什么：冻结 backbone 的写法是遍历 parameters() 把 requires_grad\_ 关掉 —— 能这么遍历，靠的就是本章的注册表；反过来，没注册的层你连冻都冻不了
+    - 07 · train() / eval() 改了什么｜为什么：第一节 m.\_\_dict\_\_ 里那个 training 就是下下章的全部主角；而 BN 的 running_mean 是 buffer，正落在本章那张表「进 \_buffers、不进 \_parameters」那一格
+    - 09 · 自己写一个 autograd 算子｜为什么：两个 forward 不是一回事：那一章写的是 autograd.Function 的 forward，要配一个 backward；本章说的是 nn.Module 的 forward，反向由 autograd 自动来
+    - 01 · 张量到底是什么｜为什么：.to() 改的 dtype / device 就是说明书上那两个字段；本章讲的是「怎么一次改掉几百个张量的这两个字段，以及谁会被漏下」
+    - 《机器学习与深度学习基础》15 · PyTorch 实战手册｜为什么：那份模板里 model = make_model().to(device) 和 xb, yb = xb.to(device), yb.to(device) 是两种写法 —— 第四节实测了为什么模型那行可以不接返回值、数据那行必须接
+    - 《机器学习与深度学习基础》附录C 第 5 题｜为什么：手写 BatchNorm 时 running_mean 用 register_buffer 而不是 Parameter（那里的理由是「不参与梯度更新，但必须跟着 state_dict 存盘」）—— 本章第一节那张表就是这句话的完整版，还多出一格 persistent=False
 
 ## ✅ 检查点 <!-- markmap: fold --> <!-- #_10 -->
 - 1\. self.w = nn.Parameter(...)、self.register_buffer("r", ...)、self.plain = torch.zeros(2) 三者分别进哪里？哪些进 parameters()、哪些进 state_dict()？

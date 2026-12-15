@@ -306,14 +306,15 @@ markmap:
 - 注意：第一格那条最值钱，因为它同时踩了两个坑：以为冻结参数就冻住了整层，以及以为 model.train() 只影响需要梯度的层。附录C 第 5 题提过一句「微调冻结主干时记得 bn.eval()」—— 第三节那段实测就是它的证据。
 
 ## 这一章连到哪里 <!-- markmap: fold --> <!-- #_3 -->
-- 📊 表：相关的地方 ｜ 为什么 <!-- markmap: fold -->
-  - 06 · state_dict 到底装了什么｜为什么：running_mean 是 buffer，会跟着 state_dict 存盘 —— 所以第四节那个污染是持久的、会被带进部署环境
-  - 04 · detach / no_grad / requires_grad｜为什么：第五节那张四象限表里「不建图」那一列的机制，正题在那一章
-  - 08 · DataLoader｜为什么：第六节末尾那条 Expected more than 1 value per channel 的诱因是 drop_last=False，DataLoader 那边还有一串同类的「最后一个 batch」问题
-  - 《机器学习与深度学习基础》10 · 正则化全家桶｜为什么：那里讲 Dropout 和 BN 为什么有用、以及「同一输入跑两次」的自检技巧；本章第四节实测出了那条技巧的盲区（对 BN 无效）
-  - 《机器学习与深度学习基础》附录C 第 5、6 题｜为什么：BatchNorm / Dropout 的手写实现和数学（inverted dropout 除 $1-p$、running_var 存无偏方差）；本章只讲框架什么时候替你调用它们
-  - 《机器学习与深度学习基础》15 · PyTorch 实战手册｜为什么：训练模板里「训练用 train / 验证用 eval / 验证包 no_grad」三行的完整理由，在本章第五节那张表
-  - 《AI基础设施》18 · 量化｜为什么：第三节的 momentum=None（累积平均）正是校准场景要的形态：batch 少、但统计量必须准
+- ▸ 展开查看站内去向 <!-- markmap: fold -->
+  - 📊 表：相关的地方 ｜ 为什么 <!-- markmap: fold -->
+    - 06 · state_dict 到底装了什么｜为什么：running_mean 是 buffer，会跟着 state_dict 存盘 —— 所以第四节那个污染是持久的、会被带进部署环境
+    - 04 · detach / no_grad / requires_grad｜为什么：第五节那张四象限表里「不建图」那一列的机制，正题在那一章
+    - 08 · DataLoader｜为什么：第六节末尾那条 Expected more than 1 value per channel 的诱因是 drop_last=False，DataLoader 那边还有一串同类的「最后一个 batch」问题
+    - 《机器学习与深度学习基础》10 · 正则化全家桶｜为什么：那里讲 Dropout 和 BN 为什么有用、以及「同一输入跑两次」的自检技巧；本章第四节实测出了那条技巧的盲区（对 BN 无效）
+    - 《机器学习与深度学习基础》附录C 第 5、6 题｜为什么：BatchNorm / Dropout 的手写实现和数学（inverted dropout 除 $1-p$、running_var 存无偏方差）；本章只讲框架什么时候替你调用它们
+    - 《机器学习与深度学习基础》15 · PyTorch 实战手册｜为什么：训练模板里「训练用 train / 验证用 eval / 验证包 no_grad」三行的完整理由，在本章第五节那张表
+    - 《AI基础设施》18 · 量化｜为什么：第三节的 momentum=None（累积平均）正是校准场景要的形态：batch 少、但统计量必须准
 
 ## ✅ 检查点 <!-- markmap: fold --> <!-- #_4 -->
 - 1\. model.eval() 具体改了什么？它是递归的吗？返回值是什么？
