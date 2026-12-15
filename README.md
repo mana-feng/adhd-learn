@@ -144,6 +144,8 @@
 | `main` | 从[总纲](index.md)进入各板块的 Markdown；[Astro 工程](site/README.md)维护模板、图示、控件和公共资源。 |
 | `gh-pages` | 只发布构建生成的 HTML 与配套资源，GitHub Pages 从分支根目录发布。 |
 
+[教程设计 Skill](skill/README.md) 提供可复用的教学设计指南、三种 Markdown 大纲模板和只读检查脚本。可在其他项目中单独使用，模板不参与本站课程发布。
+
 在仓库根目录运行（需 Python 和与项目依赖兼容的 Node.js）：
 
 ```powershell
