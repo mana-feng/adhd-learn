@@ -45,6 +45,8 @@ SUB_DOT = re.compile(r"^·\s+")
 STRUCTURED_ITEM = re.compile(r"^(?:[①②③④⑤⑥⑦⑧⑨⑩]|·\s|❌|✅|⚠️|\*\*[^*\n]{1,22}\*\*)")
 QUIZ_TAG = re.compile(r"^❓\s*(?:（([^）]{1,6})）)?\s*(?:\d+[.、．]\s*)?(.*)$", re.S)
 OPTION = re.compile(r"^([A-H])[.、．]\s*(.*)$", re.S)
+JUDGMENT_OPTION = re.compile(r"^([✓✗])[.、．]\s*(.+)$", re.S)
+JUDGMENT_KEYS = {"✓": "t", "✗": "f"}
 CODE = re.compile(r"^💻 代码(?:：(.*?))?(?:（([^，）]+)，(\d+) 行）|（(\d+) 行）)?$")
 POINT = "💡 要点："
 COMPARISON = "📊 对照"
@@ -158,13 +160,23 @@ def code(t, m):
     return result
 
 
+def is_quiz_question(t):
+    m = QUIZ_TAG.match(title(t))
+    # 不带题型、没有子项的「❓」也可以是正文提示，不应渲染成空答题卡。
+    return bool(m and (m.group(1) or kids(t)))
+
+
 def question(t):
     m = QUIZ_TAG.match(title(t))
     q = {"kind": m.group(1) or "单选", "stem": m.group(2).strip(), "options": [], "answer": "", "explain": []}
     for c in kids(t):
         s = title(c)
+        judgment = JUDGMENT_OPTION.match(s) if q["kind"] == "判断" else None
         o = OPTION.match(s)
-        if o and not kids(c):
+        if judgment and not kids(c):
+            q["options"].append(judgment.group(2).strip())
+            q.setdefault("optionKeys", []).append(JUDGMENT_KEYS[judgment.group(1)])
+        elif o and not kids(c):
             q["options"].append(o.group(2).strip())
         elif s.startswith("▸"):
             for x in kids(c):
@@ -305,10 +317,12 @@ def block(t):
     if m:
         return code(t, m)
     if s.startswith("✅") and has_questions(t):
-        qs = [question(c) for c in ks if title(c).startswith("❓")]
+        qs = [question(c) for c in ks if is_quiz_question(c)]
         R.note("quiz")
         return {"t": "quiz", "title": s.lstrip("✅ ").strip() or "检查点", "href": link(t), "src": t.get("src"), "questions": qs}
     if s.startswith("❓"):
+        if not is_quiz_question(t):
+            return {"t": "p", "text": s}
         R.note("quiz")
         return {"t": "quiz", "title": "", "questions": [question(t)]}
     if s.startswith("▸"):
@@ -420,7 +434,7 @@ def block_kind(t):
 
 
 def has_questions(t):
-    return any(title(c).startswith("❓") for c in kids(t))
+    return any(is_quiz_question(c) for c in kids(t))
 
 
 # ------------------------------------------------------------------ 页面
@@ -761,6 +775,7 @@ def catalog_page(mt, mdir):
 def catalog(root, pages):
     """首页和各板块目录页用的结构：分组 → 页面（按 XMind 顺序）。"""
     by_id = {id(t): p for p, t, _ in pages}
+    topics_by_path = {p: t for p, t, _ in pages}
 
     def page_refs(t):
         out = []
@@ -797,7 +812,14 @@ def catalog(root, pages):
                 refs = [by_id[id(c)] for c in kids(st) if id(c) in by_id] or page_refs(st) or \
                     ([find_page_topic(st)] if find_page_topic(st) else [])
                 if refs:
-                    sec.append({"title": title(st), "pages": list(dict.fromkeys(refs))})
+                    refs = list(dict.fromkeys(refs))
+                    # 目录顶层顺序原样保留；展开真正嵌在章下的独立子页，不猜文件名前缀。
+                    # 跨板块迁移的章节仍用大纲指定的路径和父子关系。
+                    subpages = {
+                        p: list(dict.fromkeys(q for q in page_refs(topics_by_path[p]) if q != p))
+                        for p in refs
+                    }
+                    sec.append({"title": title(st), "pages": refs, "subpages": subpages})
             modules[mdir] = {"title": title(mt), "dir": mdir, "groups": sec, "page": catalog_page(mt, mdir)}
             mods.append(mdir)
         # 首页用：分类的锚点（<!-- #锚点 -->）和一行小标题（📝 … <!-- note -->，outline.py 记在 notes 里）

@@ -113,6 +113,7 @@ markmap:
 - 一个已经过期过一次的点：这套装饰器早期叫 FastMCP（from mcp.server.fastmcp import FastMCP），SDK 的 2.x 改名成了 MCPServer；本章实测于 mcp 2.1.1。
 - 好在报错很直白：旧写法会拿到 ModuleNotFoundError: No module named 'mcp.server.fastmcp'，后面直接跟着「FastMCP was renamed to MCPServer」和迁移链接。
 - 这两个最小工具的迁移很短，但不能据此推断整个应用只改 import。Client、授权、会话与结果类型需要按官方迁移指南逐项核对。
+- **路线练习：** 按本节示例启动服务后，记录工具列表和本地传输方式。没连上则记录为「未验证」。 [返回Agent 工程路线 · 第 3 步](00b-学习路线与实验状态.md#route-agent)。
 
 ## 三、三类东西在代码里长什么样 <!-- markmap: fold --> <!-- #_3 -->
 - 上一章那张表说 Server 能暴露 Tools / Resources / Prompts。在 SDK 里就是三个装饰器：

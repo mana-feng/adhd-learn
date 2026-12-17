@@ -17,16 +17,27 @@ const pages = import.meta.glob('../../content/xmind/**/*.json', { eager: true, i
 const bySlug = new Map(Object.values(pages).filter((p) => p.slug).map((p) => [p.slug + '.html', p]));
 const stem = (path) => path.split('/').pop().replace(/\.html$/, '');
 const href = (path) => (path.startsWith(m.dir + '/') ? path.slice(m.dir.length + 1) : '../' + path);
+const formatChapter = (path) => {
+  const p = bySlug.get(path);
+  const title = p?.title ?? stem(path);
+  const parts = title.match(/^(\d+[a-z]?(?:-[a-z0-9]+)?)\s*·\s*(.+)$/i);
+  const optional = title.match(/选读|选修|拓展|附录/)?.[0];
+  return { href: href(path), title, label: parts?.[2] ?? title, number: parts?.[1], optional, isNew: p?.urlPending };
+};
 const groups = m.groups.map((g, i) => ({
   ...g,
   id: `stage-${i + 1}`,
+  badgeNumber: (g.title.match(/^阶段\s*(\d+)/)?.[1] ?? String(i + 1)).padStart(2, "0"),
   cards: g.pages.map((path) => {
-    const p = bySlug.get(path);
     const c = (pg.cards || {})[stem(path)] || {};
-    return { href: href(path), md: stem(path) + '.md', title: p?.title ?? stem(path), badge: c.badge || '📄', time: c.time || '', isNew: p?.urlPending };
+    return {
+      ...formatChapter(path), md: stem(path) + '.md', badge: c.badge || '📄', time: c.time || '',
+      children: (g.subpages?.[path] || []).map(formatChapter),
+    };
   }),
 }));
 const total = groups.reduce((n, g) => n + g.cards.length, 0);
+const subCount = groups.reduce((n, g) => n + g.cards.reduce((sum, c) => sum + c.children.length, 0), 0);
 const files = [...new Set(groups.flatMap((g) => g.cards.map((c) => c.md)))];
 // 按钮：第一个是主按钮，其余是次按钮
 const button = (b, i) => inline(b).replace('<a href', `<a class="cta${i ? ' secondary' : ''}" href`);
@@ -72,7 +83,7 @@ const pageScript = `(function(){
 <link rel="apple-touch-icon" href="../assets/apple-touch-icon.png">
 <link rel="stylesheet" href="../assets/site.css">
 <link rel="stylesheet" href="../assets/catalog.css">
-{hasFigures && <link rel="stylesheet" href="../assets/lesson-figures.css">}
+{hasFigures && <link rel="stylesheet" href="../assets/lesson-figures.css">}<link rel="stylesheet" href="../assets/catalog-flow.css">
 </head><body class="catalog-page" data-module={m.dir}>
 <div id="scrollbar"></div>
 <header class="site"><div class="inner">
@@ -111,16 +122,33 @@ const pageScript = `(function(){
         </figure>) : e.items.length === 1 ? <p set:html={inline(e.items[0])} /> : <ul>{e.items.map((x) => <li set:html={inline(x)} />)}</ul>}
 </section>)}
 <h2 class="catalog-heading" id="catalog">完整目录</h2>
-<p class="catalog-count">{total} 个阅读单元，分 {groups.length} 组。顺着读，或只查需要的一章。</p>
-{groups.length > 1 && <nav class="stage-nav" aria-label="阶段">{groups.map((g) => <a href={`#${g.id}`} set:html={inline(g.title)} />)}</nav>}
-{groups.map((g) => <section class="stage" id={g.id}>
-  <h2 set:html={inline(g.title)} />
-  <div class="cards">{g.cards.map((c) => <a class="card" href={c.href} data-md={c.md}>
-    <span class="check">☐</span><span class="badge">{c.badge}</span>
-    <span class="cname"><Fragment set:html={inline(c.title)} />{c.isNew && <span class="new">新页</span>}</span>
-    {c.time && <span class="time">{c.time}</span>}
-  </a>)}</div>
-</section>)}
+<div class="catalog-flow">
+  <p class="catalog-count">{groups.length} 个阶段 · {total} 个章级入口{subCount > 0 && ` · ${subCount} 个独立子节`}</p>
+  <p class="catalog-flow-guide">按原目录从上往下读。缩进是章内子节；标了选读、选修、拓展或附录的内容可以按需查阅。</p>
+  {groups.length > 1 && <nav class="stage-nav" aria-label="跳到阅读阶段">{groups.map((g) => <a href={`#${g.id}`} set:html={inline(g.title)} />)}</nav>}
+  <ol class="catalog-flow-stages" role="list" aria-label="从上往下的课程阅读顺序">
+    {groups.map((g) => <li class="catalog-flow-stage stage" id={g.id}>
+      <h3 class="catalog-flow-stage-title"><span class="catalog-flow-step" aria-hidden="true">{g.badgeNumber}</span><span set:html={inline(g.title)} /></h3>
+      <ol class="catalog-flow-chapters" role="list">
+        {g.cards.map((c) => <li class:list={['catalog-flow-node', {'catalog-flow-optional': c.optional}]}>
+          <a class="catalog-flow-chapter card" href={c.href} data-md={c.md}>
+            <span class="check">☐</span><span class="badge" aria-hidden="true">{c.badge}</span>
+            <span class="cname">{c.number && <><span class="catalog-flow-code">{c.number}</span><span class="catalog-flow-code-separator" aria-hidden="true"> · </span></>}<Fragment set:html={inline(c.label)} />{c.isNew && <span class="new">新页</span>}</span>
+            {c.optional && <span class="catalog-flow-flag">{c.optional}</span>}
+            {c.time && <span class="time">{c.time}</span>}
+          </a>
+          {c.children.length > 0 && <ol class="catalog-flow-substeps" role="list">
+            {c.children.map((sub) => <li><a class="catalog-flow-subpage" href={sub.href}>
+              {sub.number && <span class="catalog-flow-code">{sub.number}</span>}
+              <span class="catalog-flow-label" set:html={inline(sub.label)} />
+              {sub.optional && <span class="catalog-flow-flag">{sub.optional}</span>}
+            </a></li>)}
+          </ol>}
+        </li>)}
+      </ol>
+    </li>)}
+  </ol>
+</div>
 <footer class="catalog-foot">打卡记录只存在你自己的浏览器里 · <a href="../index.html">返回总目录</a></footer>
 </main>
 <script is:inline set:html={pageScript}></script>

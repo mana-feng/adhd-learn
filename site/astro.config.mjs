@@ -8,6 +8,7 @@ import rehypeDisplayMathP from './src/lib/display-math-p.mjs';
 import { codehiliteTheme, codehiliteTransformer } from './src/lib/codehilite.mjs';
 
 import { fileURLToPath } from 'node:url';
+import { checkRequiredRoutes } from './scripts/check-required-routes.mjs';
 
 // 网站工程放在 课程大纲/site/，内容来自 课程大纲/*.md，输出到 课程大纲/webpage-rebuild/。
 // 不读仓库里的旧 HTML 和 assets/：所有页面都从大纲生成，样式和脚本在 public/assets/，图在 figures/。
@@ -27,5 +28,13 @@ export default defineConfig({
     rehypePlugins: [[rehypeKatex, { strict: 'ignore' }], rehypeDisplayMathP, rehypeRawHrefs],
     shikiConfig: { theme: codehiliteTheme, transformers: [codehiliteTransformer] },
   },
-  integrations: [mdx()],
+  integrations: [mdx(), {
+    name: 'check-required-routes',
+    hooks: {
+      'astro:build:done': ({ dir, logger }) => {
+        const count = checkRequiredRoutes(fileURLToPath(dir));
+        logger.info('必读入口检查通过：' + count + ' 步');
+      },
+    },
+  }],
 });

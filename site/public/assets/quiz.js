@@ -56,10 +56,11 @@
   const quizzes = [...document.querySelectorAll('.ml-quiz')];
   if (!quizzes.length) return;
   const words = {t: '正确', f: '错误'};
+  const scorable = '.ml-q[data-answer]';
   function score(quiz) {
-    const all = quiz.querySelectorAll('.ml-q').length;
-    const done = quiz.querySelectorAll('.ml-q[data-state]').length;
-    const right = quiz.querySelectorAll('.ml-q[data-state="right"]').length;
+    const all = quiz.querySelectorAll(scorable).length;
+    const done = quiz.querySelectorAll(scorable + '[data-state]').length;
+    const right = quiz.querySelectorAll(scorable + '[data-state="right"]').length;
     const out = quiz.querySelector('.ml-quiz-score');
     const again = quiz.querySelector('.ml-quiz-reset');
     if (out) {
@@ -75,6 +76,7 @@
   function answer(question, button) {
     if (question.hasAttribute('data-state')) return;
     const correct = question.getAttribute('data-answer');
+    if (!correct) return;
     const right = button.getAttribute('data-choice') === correct;
     question.setAttribute('data-state', right ? 'right' : 'wrong');
     question.querySelectorAll('.ml-q-options button').forEach(option => {
@@ -98,7 +100,7 @@
     score(question.closest('.ml-quiz'));
   }
   function reset(quiz) {
-    quiz.querySelectorAll('.ml-q').forEach(question => {
+    quiz.querySelectorAll(scorable).forEach(question => {
       question.removeAttribute('data-state');
       question.querySelectorAll('.ml-q-options button').forEach(option => {
         option.classList.remove('is-answer', 'is-chosen');
@@ -113,12 +115,12 @@
       if (explain) explain.open = false;
     });
     score(quiz);
-    const first = quiz.querySelector('.ml-q-options button');
+    const first = quiz.querySelector(scorable + ' .ml-q-options button');
     if (first) first.focus();
   }
   quizzes.forEach(quiz => {
     quiz.classList.add('is-ready');
-    quiz.querySelectorAll('.ml-q-options button').forEach(option => option.setAttribute('aria-pressed', 'false'));
+    quiz.querySelectorAll(scorable + ' .ml-q-options button').forEach(option => option.setAttribute('aria-pressed', 'false'));
     quiz.addEventListener('click', event => {
       if (event.target.closest('.ml-quiz-reset')) { reset(quiz); return; }
       const option = event.target.closest('.ml-q-options button');
