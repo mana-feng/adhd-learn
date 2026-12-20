@@ -38,7 +38,8 @@ ROOTS = ("课程目录", "跨课专题", "开始学习")
 with open(os.path.join(PILOT, "data", "hidden-modules.json"), encoding="utf-8") as config:
     HIDDEN_MODULES = set(json.load(config))
 
-LEGACY_LABEL = re.compile(r"^([^\s：:$]{1,8})：\s*(.+)$", re.S)
+# 显式粗体交给行内渲染器，避免把 **标签：** 从冒号处拆开。
+LEGACY_LABEL = re.compile(r"^(?!\*\*)([^\s：:$]{1,8})：\s*(.+)$", re.S)
 LABEL = re.compile(r"^(?!https?://)(?!\d+[.、．])([^，。！？；,;!$：:\n]{1,18})(：)(\s*)(.+)$", re.S)
 STEP_MARK = re.compile(r"^[①②③④⑤⑥⑦⑧⑨⑩]\s*")
 SUB_DOT = re.compile(r"^·\s+")
@@ -322,7 +323,10 @@ def block(t):
         return {"t": "quiz", "title": s.lstrip("✅ ").strip() or "检查点", "href": link(t), "src": t.get("src"), "questions": qs}
     if s.startswith("❓"):
         if not is_quiz_question(t):
-            return {"t": "p", "text": s}
+            prompt = {"t": "p", "text": s}
+            if anchor := own_anchor(t):
+                prompt["anchor"] = anchor
+            return prompt
         R.note("quiz")
         return {"t": "quiz", "title": "", "questions": [question(t)]}
     if s.startswith("▸"):
@@ -732,10 +736,69 @@ def home_page(root):
     return d
 
 
+def course_tree(node, mdir):
+    """教材目录：篇 → 章 → 可选主题 → 带独立 id 的数字小节。选段只引用原文，不改变原文 URL。"""
+    parts, identifiers = [], set()
+    chapter_no = 0
+    for part in kids(node):
+        chapters = []
+        for chapter in kids(part):
+            chapter_no += 1
+            name, goal, check = title(chapter).split("｜")
+            prefix, label = name.split(" · ", 1)
+            if prefix != f"第 {chapter_no} 章":
+                raise ValueError(f"章号不连续：{name}")
+            lessons = []
+            for group in kids(chapter):
+                grouped = not re.match(r"^\d+\.\d+ · ", title(group))
+                for item in kids(group) if grouped else [group]:
+                    identity = item.get("id", "")
+                    number, rest = title(item).split(" · ", 1)
+                    lesson, tag = rest.split("｜")
+                    if (not re.fullmatch(r"u[0-9]+", identity) or identity in identifiers
+                            or number != f"{chapter_no}.{len(lessons) + 1}"):
+                        raise ValueError(f"小节编号或稳定 ID 错误：{title(item)} / {identity}")
+                    identifiers.add(identity)
+                    question, takeaway, *entries = kids(item)
+                    readings, blocks, explanations = [], [], []
+                    reference_only = False
+                    for entry in entries:
+                        target = site_path(entry.get("href"))
+                        match = CODE.match(title(entry))
+                        if title(entry).startswith("讲解："):
+                            explanations.append({"title": title(entry)[3:], "blocks": [
+                                {"t": "p", "text": title(x)} for x in kids(entry)
+                            ]})
+                        elif title(entry) == "仅引用原文":
+                            reference_only = True
+                        elif target:
+                            path, anchor = target
+                            if not path.startswith(mdir + "/") or not path.endswith(".html"):
+                                raise ValueError(f"教材选段路径无效：{path}")
+                            readings.append({"slug": path[:-5], "anchor": unquote(anchor)})
+                        elif match:
+                            blocks.append(code(entry, match))
+                        else:
+                            blocks.append({"t": "p", "label": "依据" if entry.get("href") else "",
+                                           "text": title(entry), "href": entry.get("href")})
+                    if not readings:
+                        raise ValueError(f"缺少教材选段：{number}")
+                    lessons.append({"id": identity, "number": number, "title": lesson, "tag": tag,
+                                    "group": title(group) if grouped else "", "question": title(question),
+                                    "takeaway": title(takeaway), "readings": readings, "blocks": blocks, "explanations": explanations,
+                                    "referenceOnly": reference_only})
+            chapters.append({"title": label, "number": chapter_no, "goal": goal, "check": check, "lessons": lessons})
+        parts.append({"title": title(part), "chapters": chapters})
+    return parts
+
+
 def catalog_page(mt, mdir):
     """板块 index.md 里「📄 目录页」这一组 → 目录页的封面、按钮、补充说明和卡片的图标、时长。"""
     d = {"kicker": "", "title": "", "question": "", "dek": [], "outcome": "", "intro": [], "buttons": [],
          "extras": [], "cards": {}, "homeCard": ""}
+    tree = next((c for c in kids(mt) if title(c) == "📄 教材目录"), None)
+    if tree:
+        d["tree"] = course_tree(tree, mdir)
     cfg = next((c for c in kids(mt) if title(c).startswith("📄")), None)
     for c in kids(cfg) if cfg else []:
         s = title(c)
@@ -746,6 +809,19 @@ def catalog_page(mt, mdir):
                 d[k].append(m.group(2).strip())
             else:
                 d[k] = m.group(2).strip()
+        elif s == "分篇目录":
+            # 每章用第一张原页的文件名定位。实际顺序、跨课链接与子页仍来自 embed。
+            d["volumes"] = []
+            for part in kids(c):
+                chapters = []
+                for item in kids(part):
+                    start, name, check = (v.strip() for v in title(item).split("｜"))
+                    if not all((start, name, check)):
+                        raise ValueError(f"{mdir} 分章缺少起始页、标题或自测题")
+                    chapters.append({"start": start, "title": name, "check": check})
+                if not chapters:
+                    raise ValueError(f"{mdir} 分篇不能为空")
+                d["volumes"].append({"title": title(part), "chapters": chapters})
         elif s == "卡片":
             for x in kids(c):
                 parts = [q.strip() for q in re.split(r"\s*｜\s*", title(x))]
@@ -808,9 +884,25 @@ def catalog(root, pages):
             for st in kids(mt):
                 if title(st).startswith("📄"):
                     continue
-                # 只列阶段下直接挂的章节；拆出的子页从章节点页进入
-                refs = [by_id[id(c)] for c in kids(st) if id(c) in by_id] or page_refs(st) or \
-                    ([find_page_topic(st)] if find_page_topic(st) else [])
+                # 显式主题组只取直属章页。章内 embed 仍由 subpages 收集，避免重复计入进度。
+                topic_starts = {}
+                if any(title(c).startswith("主题组：") for c in kids(st)):
+                    refs = []
+                    for group in kids(st):
+                        label, _, goal = title(group).removeprefix("主题组：").partition("｜")
+                        if not title(group).startswith("主题组：") or not label.strip() or not kids(group):
+                            raise ValueError(f"{mdir} / {title(st)} 的主题组需要标题与章节")
+                        for i, item in enumerate(kids(group)):
+                            path = by_id.get(id(item))
+                            if not path or path in refs:
+                                raise ValueError(f"{mdir} / {label} 的章节缺失或重复：{title(item)}")
+                            if i == 0:
+                                topic_starts[path] = {"title": label.strip(), "goal": goal.strip()}
+                            refs.append(path)
+                else:
+                    # 只列阶段下直接挂的章节；拆出的子页从章节点页进入
+                    refs = [by_id[id(c)] for c in kids(st) if id(c) in by_id] or page_refs(st) or \
+                        ([find_page_topic(st)] if find_page_topic(st) else [])
                 if refs:
                     refs = list(dict.fromkeys(refs))
                     # 目录顶层顺序原样保留；展开真正嵌在章下的独立子页，不猜文件名前缀。
@@ -819,7 +911,10 @@ def catalog(root, pages):
                         p: list(dict.fromkeys(q for q in page_refs(topics_by_path[p]) if q != p))
                         for p in refs
                     }
-                    sec.append({"title": title(st), "pages": refs, "subpages": subpages})
+                    stage = {"title": title(st), "pages": refs, "subpages": subpages}
+                    if topic_starts:
+                        stage["topicStarts"] = topic_starts
+                    sec.append(stage)
             modules[mdir] = {"title": title(mt), "dir": mdir, "groups": sec, "page": catalog_page(mt, mdir)}
             mods.append(mdir)
         # 首页用：分类的锚点（<!-- #锚点 -->）和一行小标题（📝 … <!-- note -->，outline.py 记在 notes 里）
@@ -955,11 +1050,18 @@ def main():
         for d, m in cat["modules"].items():
             m["page"] = cpages[d]
             m["progressKey"] = MODULE_KEYS.get(d)
-            m["pageCount"] = len(by_module.get(d, []))
+            # 目录读数按独立小节计算，保留原始页作为参考链接，不重复计数。
+            if "tree" in m["page"]:
+                m["pageCount"] = sum(len(ch["lessons"]) for part in m["page"]["tree"] for ch in part["chapters"])
+            else:
+                m["pageCount"] = len(by_module.get(d, []))
         # 首页：链接按站点根目录的 index.html 的位置换成相对路径
         cat["topics"] = topics
         cat["home"] = inline_hrefs(home_page(sheets[0]["rootTopic"]), "index.html")
-        cat["pageCount"] = len(written)
+        cat["pageCount"] = len(written) + sum(
+            m["pageCount"] - len(by_module.get(d, []))
+            for d, m in cat["modules"].items() if "tree" in m["page"]
+        )
         json.dump(cat, f, ensure_ascii=False, indent=1)
     with open(os.path.join(OUT, "_report.json"), "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=1)

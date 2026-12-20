@@ -1,0 +1,149 @@
+---
+import { inline } from '../../lib/inline.mjs';
+import CatalogNotes from './CatalogNotes.astro';
+const { course, pages } = Astro.props;
+const page = course.page;
+const library = !course.progressKey;
+const parts = structuredClone(page.volumes);
+const chapters = parts.flatMap(p => p.chapters);
+const originals = [], references = [];
+let current, guide, next = 0;
+function link(path) {
+  const p = pages.get(path);
+  if (!p) throw new Error('目录缺少原页 '+path);
+  const href = path.startsWith(course.dir+'/') ? path.slice(course.dir.length+1) : '../'+path;
+  const stem = path.split('/').pop().slice(0,-5);
+  const title = p.title.replace(/^(?:逻辑\s*)?\d+[a-z]?(?:-[^·\s]+)?\s*·\s*/i,'');
+  const row = { href, stem, original:p.title, title, progress:p.progress, time:page.cards[stem]?.time };
+  originals.push(row);
+  return row;
+}
+for (const [i,g] of course.groups.entries()) {
+  let anchor = 'stage-'+(i+1);
+  for (const path of g.pages) {
+    const main = link(path);
+    const children = (g.subpages[path] || []).map(link);
+    if (main.stem.startsWith('00-')) { guide = main; continue; }
+    if (g.title === '随时查') {
+      references.push(main,...children);
+      main.anchor = anchor;
+      anchor = undefined;
+      continue;
+    }
+    if (chapters[next]?.start === main.stem) {
+      current = chapters[next++];
+      current.number = next;
+      current.rows = [];
+    }
+    if (!current) throw new Error('缺少起始章节 '+path);
+    main.anchor = anchor;
+    anchor = undefined;
+    for (const row of [main,...children]) {
+      row.number = current.number+'.'+(current.rows.length+1);
+      row.tag = library ? '笔记' : /选修|选读|拓展/.test(g.title+row.original) ? '选读'
+        : /实战|挑战|案例|练习/.test(row.original) ? '实战' : row === main ? '主讲' : '详解';
+      current.rows.push(row);
+    }
+  }
+  if (anchor && guide) guide.anchor = anchor;
+}
+if (next !== chapters.length) throw new Error('分章顺序有误 '+course.dir+' '+chapters[next].start);
+const rows = chapters.flatMap(c=>c.rows);
+const tracked = rows.filter(r=>r.progress);
+const numeral = '一二三四五六七八九十';
+---
+<div class="book indexed">
+  <slot />
+  {tracked.length>0 && <div class="dash" aria-label="小节阅读进度">
+    <strong id="pct">0%</strong><div class="track"><div class="fill" id="fill"></div></div>
+    <span id="dashLabel">共 {tracked.length} 节可打卡</span>
+  </div>}
+  <div id="catalog" class="tree-head"><h2>完整目录</h2>
+    <span>{parts.length} 篇 · {chapters.length} {library?'个主题':'章'} · {rows.length} {library?'篇笔记':'节'}</span>
+  </div>
+  <nav class="parts" aria-label="按篇跳转">
+    {parts.map((p,i)=><a href={'#part-'+(i+1)}><span>{String(i+1).padStart(2,'0')}</span>{p.title}
+      <small>{p.chapters[0].number}{p.chapters.length>1?'–'+p.chapters.at(-1).number:''} {library?'主题':'章'}</small></a>)}
+  </nav>
+  <div class="tree-links">
+    {guide && <a id={guide.anchor} href={guide.href}>使用指南</a>}
+    {references.length>0 && <a href="#reference">附录与速查</a>}
+    <a href="#originals">{library?'原文索引':'查找旧编号'}</a>
+  </div>
+  {!library && <p class="number-guide">目录按学习顺序编号，打开后沿用原页标题和打卡记录。{tracked.length<rows.length && '未设打卡的资料不计入进度。'}</p>}
+  {parts.map((p,i)=><section class="volume" id={'part-'+(i+1)}>
+    <h2>第{numeral[i] || i+1}篇 · {p.title}</h2>
+    {p.chapters.map(c=><details class="chapter" id={'chapter-'+c.number} open={c.number===1}>
+      <summary><span class="number">{library?'主题 '+c.number:'第 '+c.number+' 章'}</span>
+        <strong>{c.title}</strong><span class="count">{c.rows.length} {library?'篇':'节'}</span></summary>
+      <ol role="list">{c.rows.map(r=><li>
+        <a id={r.anchor} class="unit" href={r.href} data-key={r.progress?.key} data-md={r.progress?.file}>
+          <span class="check" aria-hidden="true">{r.progress?'○':'·'}</span>
+          <span class="unit-num">{r.number}</span>
+          <span class="unit-name"><Fragment set:html={inline(r.title)} />{r.time && <small> {r.time}</small>}</span>
+          <span class="type">{r.tag}</span>
+        </a>
+      </li>)}</ol>
+      <p class="test"><strong>{library?'查阅提示':'本章自测'}</strong>　{c.check}</p>
+    </details>)}
+  </section>)}
+  {references.length>0 && <section id="reference" class="appendices"><h2>附录与速查</h2>
+    {references.map((r,i)=><a id={r.anchor} class="reference" href={r.href} set:html={inline(/^附录/.test(r.original)?r.original:'附录 '+String.fromCharCode(65+i)+' · '+r.title)} />)}
+  </section>}
+  <details id="originals" class="legacy-index">
+    <summary>原文索引 <span class="count">{originals.length} 页</span></summary>
+    {originals.map(r=><a class="reference" href={r.href} set:html={inline(r.original)} />)}
+  </details>
+  {page.extras.length>0 && !library && <p class="number-guide">以下补充说明沿用原文编号，可在上方原文索引中查找。</p>}
+  <CatalogNotes extras={page.extras} />
+</div>
+<script is:inline>
+(function(){
+  const book=document.querySelector('.indexed');
+  const rows=Array.from(book.querySelectorAll('.unit[data-md]'));
+  function refresh(){
+    if(!rows.length)return;
+    const logs=new Map();
+    let done=0,next;
+    for(const a of rows){
+      const {key,md}=a.dataset;
+      if(!logs.has(key)){
+        let record;
+        try{record=JSON.parse(localStorage.getItem(key));}catch{}
+        logs.set(key,record||{});
+      }
+      const read=!!logs.get(key)[md];
+      a.classList.toggle('done',read);
+      const check=a.querySelector('.check');
+      check.textContent=read?'✓':'○';
+      check.removeAttribute('aria-hidden');
+      check.setAttribute('aria-label',read?'已读':'未读');
+      if(read)done++;else next??=a;
+    }
+    const pct=Math.round(done/rows.length*100)+'%';
+    book.querySelector('#pct').textContent=pct;
+    book.querySelector('#fill').style.width=pct;
+    book.querySelector('#dashLabel').textContent='已读 '+done+' / '+rows.length+' 节';
+    const go=book.querySelector('#continue');
+    go.hidden=!done||!next;
+    if(next){
+      go.href=next.href;
+      go.textContent='继续阅读 '+next.querySelector('.unit-num').textContent;
+    }
+  }
+  function reveal(){
+    const hash=location.hash.slice(1);
+    const old=/^stage-(\d+)$/.exec(hash);
+    const node=document.getElementById(hash);
+    if(node && (old||node.tagName==='DETAILS')){
+      const details=node.closest('details');
+      if(details)details.open=true;
+      node.scrollIntoView({block:'start',behavior:'instant'});
+    }
+  }
+  refresh();reveal();
+  addEventListener('hashchange',reveal);
+  addEventListener('pageshow',refresh);
+  addEventListener('storage',refresh);
+})();
+</script>

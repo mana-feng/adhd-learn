@@ -32,18 +32,25 @@
   var KEY = body.dataset.progressKey, FILE = body.dataset.progressFile;
   var doneBtns = document.querySelectorAll('.js-done-btn');
   function loadDone() { try { return JSON.parse(store.get(KEY)) || {}; } catch (e) { return {}; } }
+  // Split units inherit an existing completion until individually overridden.
+  var prior = JSON.parse(body.dataset.progressPrior || '[]');
+  function isDone(p) {
+    if (Object.prototype.hasOwnProperty.call(p, FILE)) return !!p[FILE];
+    return prior.length > 0 && prior.every(function (f) { return !!p[f]; });
+  }
   function paintDone() {
-    var d = !!loadDone()[FILE];
+    var d = isDone(loadDone());
     doneBtns.forEach(function (b) {
       b.classList.toggle('done', d);
-      b.textContent = d ? (b.dataset.long ? '✅ 已完成本章（点击撤销）' : '✅ 已完成') : (b.dataset.long ? '完成了？点这里打卡 ✔' : '☐ 打卡');
+      b.textContent = d ? (b.dataset.long ? (prior.length ? '✅ 已完成本节（点击撤销）' : '✅ 已完成本章（点击撤销）') : '✅ 已完成') : (b.dataset.long ? '完成了？点这里打卡 ✔' : '☐ 打卡');
     });
   }
   if (KEY && FILE) {
     doneBtns.forEach(function (b) {
       b.addEventListener('click', function () {
         var p = loadDone();
-        if (p[FILE]) delete p[FILE]; else p[FILE] = Date.now();
+        if (prior.length) p[FILE] = isDone(p) ? false : Date.now();
+        else if (p[FILE]) delete p[FILE]; else p[FILE] = Date.now();
         store.set(KEY, JSON.stringify(p));
         paintDone();
       });

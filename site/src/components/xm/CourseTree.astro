@@ -1,0 +1,121 @@
+---
+import { courseUnits } from '../../lib/course-tree.mjs';
+import CatalogNotes from './CatalogNotes.astro';
+const { module: course, pages } = Astro.props;
+const { tree, ...page } = course.page;
+const units = courseUnits(course);
+const lookup = new Map(units.map(u => [u.id, u]));
+const chapters = tree.flatMap(p => p.chapters);
+const jump = n => units.find(u => u.number === n)?.id + '.html';
+const originals = [...pages.values()].filter(p => p.module === course.dir);
+const entry = code => originals.find(p => p.file.startsWith(code + '-')).file + '.html';
+const formerStages = ['start',1,7,14,11,18,28,30,'reference'];
+---
+<div class="book" data-key={course.progressKey}>
+  <section class="hero" id="start">
+    <p class="mg-kicker">{page.kicker}</p>
+    <h1>{page.title}</h1>
+    <p class="mg-question">{page.question}</p>
+    <p class="mg-dek">{page.dek[0]}</p>
+    <div class="actions">
+      <a class="cta" href={jump('1.1')}>开始第一节 →</a>
+      <a class="cta secondary" href={entry('00b')+'#1'}>按目标选路线</a>
+      <a class="cta secondary" href={jump('12.1')}>Harness 运行总图</a>
+      <a class="catalog-jump" href="#catalog">完整目录 ↓</a>
+    </div>
+  </section>
+  <div class="dash" aria-label="小节阅读进度">
+    <strong id="pct">0%</strong><div class="track"><div class="fill" id="fill"></div></div>
+    <span id="dashLabel">共 {units.length} 节</span>
+    <a id="continue" hidden></a>
+  </div>
+  <div class="tree-head" id="catalog"><h2>完整目录</h2><span>{tree.length} 篇 · {chapters.length} 章 · {units.length} 节</span></div>
+  <nav class="parts" aria-label="按篇跳转">
+    {tree.map((part, i) => <a href={'#part-'+(i+1)}>
+      <span>{String(i+1).padStart(2,'0')}</span>{part.title.split(' · ')[1]}
+      <small>{part.chapters[0].number}–{part.chapters.at(-1).number} 章</small>
+    </a>)}
+  </nav>
+  <div class="tree-links"><a href={entry('00')}>使用指南</a><a href="#reference">附录 A–D</a><a href="#originals">查找旧编号</a></div>
+  {tree.map((part,i) => <section id={'part-'+(i+1)} class="volume">
+    <h2>{part.title}</h2>
+    {part.chapters.map(ch => <details class="chapter" id={'chapter-'+ch.number} open={ch.number===1}>
+      <summary>
+        <span class="number">第 {ch.number} 章</span><strong>{ch.title}</strong>
+        <span class="count">{ch.lessons.length} 节</span>
+      </summary>
+      <div class="branches">
+        <p class="goal">{ch.goal}</p>
+        <ol role="list">{ch.lessons.map((item,j) => {
+          const u = lookup.get(item.id);
+          return <li>
+            {u.group && u.group!==ch.lessons[j-1]?.group && <h3>{u.group}</h3>}
+            <a class="unit" data-md={u.progressId} data-prior={JSON.stringify(u.prior)} href={u.id+'.html'}>
+              <span class="check" aria-hidden="true">○</span>
+              <span class="unit-num">{u.number}</span>
+              <span class="unit-name">{u.title}</span>
+              <span class="type">{u.tag}</span>
+            </a>
+          </li>;
+        })}</ol>
+        <p class="test"><strong>本章自测</strong>　{ch.check}</p>
+      </div>
+    </details>)}
+  </section>)}
+  <section class="appendices" id="reference"><h2>附录 · 工程速查</h2>
+    {originals.filter(p=>p.file.startsWith('附录')).map(p => <a class="reference" href={p.file+'.html'}>{p.title}</a>)}
+  </section>
+  <details id="originals" class="legacy-index"><summary>原文索引与旧编号 <span class="count">{originals.length} 页</span></summary>
+    <p class="goal">保留初版的页面、页内链接和打卡记录。正文中未更新的旧编号可在这里查找。分节默认继承对应原文的完成状态，单独打卡后以该节记录为准。</p>
+    {originals.sort((a,b)=>a.file.localeCompare(b.file,'zh-CN',{numeric:true})).map(p=><a class="reference" href={p.file+'.html'}>{p.title}</a>)}
+  </details>
+  <CatalogNotes extras={page.extras} />
+</div>
+<script is:inline define:vars={{formerStages}}>
+(function () {
+  const book = document.querySelector('.book');
+  const rows = Array.from(book.querySelectorAll('.unit'));
+  function refresh() {
+    let log = {};
+    try { log = JSON.parse(localStorage.getItem(book.dataset.key)) || {}; } catch {}
+    let done=0, next;
+    for (const a of rows) {
+      const prior=JSON.parse(a.dataset.prior);
+      const id=a.dataset.md;
+      const finished=Object.prototype.hasOwnProperty.call(log,id) ? !!log[id] : prior.every(f=>!!log[f]);
+      a.classList.toggle('done',finished);
+      a.querySelector('.check').textContent=finished?'✓':'○';
+      a.querySelector('.check').setAttribute('aria-label',finished?'已读':'未读');
+      a.querySelector('.check').removeAttribute('aria-hidden');
+      if(finished) done++; else if(!next) next=a;
+    }
+    const pct=Math.round(done/rows.length*100)+'%';
+    book.querySelector('#pct').textContent=pct;
+    book.querySelector('#fill').style.width=pct;
+    book.querySelector('#dashLabel').textContent='已读 '+done+' / '+rows.length+' 节';
+    const go=book.querySelector('#continue');
+    go.hidden=!done||!next;
+    if(next) {
+      go.href=next.href;
+      go.textContent='继续阅读 '+next.querySelector('.unit-num').textContent+' · '+next.querySelector('.unit-name').textContent;
+    }
+  }
+  function reveal() {
+    let id=location.hash.slice(1);
+    const old=/^stage-(\d+)$/.exec(id);
+    if(old) {
+      const dest=formerStages[Number(old[1])-1];
+      id=typeof dest==='number'?'chapter-'+dest:dest;
+    }
+    const node=document.getElementById(id);
+    if(node && (old || node.tagName==='DETAILS')){
+      if(node.tagName==='DETAILS') node.open=true;
+      node.scrollIntoView({block:'start',behavior:'instant'});
+    }
+  }
+  refresh();reveal();
+  addEventListener('hashchange',reveal);
+  addEventListener('pageshow',refresh);
+  addEventListener('storage',refresh);
+})();
+</script>

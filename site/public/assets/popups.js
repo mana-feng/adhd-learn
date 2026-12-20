@@ -187,18 +187,37 @@
       });
       cands.sort(function (a, b) { return a.s - b.s || (b.e - b.s) - (a.e - a.s); });
       var out = [], end = -1;
-      cands.forEach(function (c) { if (out.length < remaining && c.s >= end && !used[c.t.id]) { out.push(c); end = c.e; used[c.t.id] = true; } });
+      cands.forEach(function (c) {
+        if (!remaining || c.s < end || used[c.t.id]) return;
+        out.push(c);
+        end = c.e;
+        used[c.t.id] = true;
+        if (!c.t.optional) remaining--;
+      });
       return out;
     }
     var root = document.querySelector('main');
     var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes = [], n;
     while ((n = walker.nextNode())) nodes.push(n);
-    var used = Object.create(null), count = 0;
+    // 先为原有术语留出名额，新增的可选术语只使用本页剩余的名额。
+    var used = Object.create(null), count = 0, pending = [];
     nodes.forEach(function (node) {
       if (count >= MAX_TERMS || skip(node)) return;
       var text = node.nodeValue;
       if (!text || !text.trim()) return;
-      var ms = matches(text, used, MAX_TERMS - count);
+      var found = matches(text, used, MAX_TERMS - count);
+      if (!found.length) return;
+      found.forEach(function (m) { if (!m.t.optional) count++; });
+      pending.push({ node: node, found: found });
+    });
+    pending.forEach(function (entry) {
+      var node = entry.node, text = node.nodeValue;
+      var ms = entry.found.filter(function (m) {
+        if (!m.t.optional) return true;
+        if (count >= MAX_TERMS) return false;
+        count++;
+        return true;
+      });
       if (!ms.length) return;
       var frag = document.createDocumentFragment(), cur = 0;
       ms.forEach(function (m) {
@@ -210,7 +229,6 @@
         b.setAttribute('aria-label', '查看术语：' + text.slice(m.s, m.e));
         frag.appendChild(b);
         cur = m.e;
-        count++;
       });
       frag.appendChild(document.createTextNode(text.slice(cur)));
       node.parentNode.replaceChild(frag, node);
