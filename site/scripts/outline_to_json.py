@@ -761,6 +761,7 @@ def course_tree(node, mdir):
                     identifiers.add(identity)
                     question, takeaway, *entries = kids(item)
                     readings, blocks, explanations = [], [], []
+                    self_check = None
                     reference_only = False
                     for entry in entries:
                         target = site_path(entry.get("href"))
@@ -769,6 +770,14 @@ def course_tree(node, mdir):
                             explanations.append({"title": title(entry)[3:], "blocks": [
                                 {"t": "p", "text": title(x)} for x in kids(entry)
                             ]})
+                        elif title(entry).startswith("自检："):
+                            prompt = title(entry)[3:].strip()
+                            if self_check or not prompt or len(kids(entry)) != 1:
+                                raise ValueError(f"{number} 需要一道自检题和一条解析")
+                            answer, = kids(entry)
+                            if not title(answer) or kids(answer):
+                                raise ValueError(f"{number} 自检解析须为单条非空文本，不支持嵌套子项")
+                            self_check = {"question": prompt, "answer": title(answer)}
                         elif title(entry) == "仅引用原文":
                             reference_only = True
                         elif target:
@@ -786,7 +795,7 @@ def course_tree(node, mdir):
                     lessons.append({"id": identity, "number": number, "title": lesson, "tag": tag,
                                     "group": title(group) if grouped else "", "question": title(question),
                                     "takeaway": title(takeaway), "readings": readings, "blocks": blocks, "explanations": explanations,
-                                    "referenceOnly": reference_only})
+                                    "referenceOnly": reference_only, **({"selfCheck": self_check} if self_check else {})})
             chapters.append({"title": label, "number": chapter_no, "goal": goal, "check": check, "lessons": lessons})
         parts.append({"title": title(part), "chapters": chapters})
     return parts

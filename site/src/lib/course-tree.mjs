@@ -62,10 +62,19 @@ export function buildCoursePages(module, bySlug) {
       }
     }
     const originals = [...sources.values()];
+    // Reference-only units need a direct route to each omitted section.
+    const links = new Map();
+    for (const ref of u.referenceOnly ? u.readings : originals) {
+      const source = sources.get(ref.slug);
+      const anchor = u.referenceOnly && ref.anchor;
+      const section = anchor && source.sections.find(s => s.anchor === anchor);
+      const url = ref.slug + '.html' + (anchor ? '#' + encodeURIComponent(anchor) : '');
+      links.set(url, paragraph('查看原文 · ' + (section ? section.title : source.title), url));
+    }
     const blocks = [
-      paragraph(u.question),
-      {t:'details', title:'展开核对回答', blocks:[paragraph(u.takeaway)]},
-      ...originals.map(s => paragraph('查看原文 · ' + s.title, s.slug + '.html')),
+      paragraph(u.selfCheck?.question ?? u.question),
+      {t:'details', title:'展开核对回答', blocks:[paragraph(u.selfCheck?.answer ?? u.takeaway)]},
+      ...links.values(),
     ];
     add('自检与原文', blocks);
     const used = new Set(originals.flatMap(s => s.uses));
