@@ -138,7 +138,7 @@ def flatten(nodes):
         yield from flatten(node.children)
 
 
-def md_audit(source, warn, check_code):
+def md_audit(source, warn, check_code, record=None):
     root, frontmatter = parse_md(source)
     nodes = list(flatten(root.children))
     catalog = any(n.tag == "heading" and clean_md(n.text) == "📄 目录页" for n in nodes)
@@ -190,6 +190,9 @@ def md_audit(source, warn, check_code):
             if detected:
                 warn(node.line, "疑似未用反引号标记的代码：" + "、".join(detected))
         if not node.folded:
+            if (record and not catalog and not is_heading and not (table or table_header)
+                    and not text.startswith(("依据：", "🖼", "💻", "🎛"))):
+                record(node.line, text)
             main_chunks.append(text)
         scan_text = text.split("依据：", 1)[0] if text.startswith("🖼 图：") else text
         if (is_heading or node.folded or text.startswith(("结论：", "💡", "🖼 图："))) and not (table and not table_header):
@@ -252,14 +255,21 @@ def hidden_for_count(node):
     return node.tag in SKIP_TAGS or bool(SKIP_CLASSES.intersection((node.attrs.get("class") or "").split()))
 
 
-def html_text(node):
+def html_text(node, *, keep_math=False):
+    if keep_math and (node.tag == "math" or
+                      {"katex", "katex-display"}.intersection((node.attrs.get("class") or "").split())):
+        # Prefer the original TeX over KaTeX's two rendered copies.
+        source = next((n for n in flatten(node.children) if n.tag == "annotation"
+                       and n.attrs.get("encoding") == "application/x-tex"), node)
+        formula = "".join(n.text for n in flatten(source.children) if n.tag == "text")
+        return "$" + formula.strip() + "$"
     if hidden_for_count(node):
         return " "
     if node.tag == "text":
         return node.text
     if node.tag == "br":
         return " "
-    return "".join(html_text(child) for child in node.children)
+    return "".join(html_text(child, keep_math=keep_math) for child in node.children)
 
 
 def host_of(url):
@@ -269,7 +279,7 @@ def host_of(url):
         return None
 
 
-def html_audit(source, warn):
+def html_audit(source, warn, record=None):
     parser = HTMLTree()
     parser.feed(source)
     parser.close()
@@ -311,7 +321,10 @@ def html_audit(source, warn):
             return
         if quiz_level is None:
             if node.tag == "p":
-                length = count(html_text(node))
+                text = html_text(node)
+                if record and not text.strip().startswith(("依据：", "查看原文")):
+                    record(node.line, html_text(node, keep_math=True))
+                length = count(text)
                 paragraph_lengths.append(length)
                 if length > 80:
                     warn(node.line, f"段落为 {length} 字，超过 80 字的参考预算。")
@@ -364,7 +377,9 @@ def main():
     cli.add_argument("paths", type=Path, nargs="+", help="目标文件或只含教程的目录")
     cli.add_argument("--check-code", action="store_true", help="提示 Markdown 中疑似未标记的行内代码")
     cli.add_argument("--json", action="store_true", help="输出结构化统计与提示")
+    cli.add_argument("--duplicates", action="store_true", help="按格式分开检查跨文件重复的正文段落，至少 24 个计数单位")
     args = cli.parse_args()
+    seen = {}
     files = []
     for path in inputs(cli, args.paths):
         try:
@@ -377,7 +392,18 @@ def main():
             warnings.append({"line": line, "message": message})
 
         is_md = path.suffix.lower() == ".md"
-        result = md_audit(source, warn, args.check_code) if is_md else html_audit(source, warn)
+        def record(line, text):
+            # Preserve punctuation, case, numbers and operators. Compare like formats only.
+            normalized = " ".join(text.split())
+            if count(normalized) < 24:
+                return
+            first, number = seen.setdefault((is_md, normalized), (path, line))
+            if first != path:
+                warn(line, f"跨页重复候选，与 {first.as_posix()}:{number} 相同。请核对是否为必要回顾。")
+
+        callback = record if args.duplicates else None
+        result = (md_audit(source, warn, args.check_code, callback) if is_md
+                  else html_audit(source, warn, callback))
         files.append({"file": path.as_posix(), "format": "md" if is_md else "html",
                       **result, "warnings": sorted(warnings, key=lambda item: item["line"])})
     if args.json:

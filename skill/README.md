@@ -13,6 +13,7 @@
 | 内容 | 从哪里开始 |
 | --- | --- |
 | 工作模式、方法与验收入口 | [SKILL.md](./adhd-tutorial-design/SKILL.md) |
+| 讲解跳步、复用原文、读完不会独立做 | [示范、预测与错因反馈](./adhd-tutorial-design/references/07-guided-practice.md) |
 | Markmap 字段、Astro 接入与 HTML 输出 | [载体规范](./adhd-tutorial-design/references/05-carrier-md-astro-html.md) |
 | 可复制大纲 | [通用单页](./adhd-tutorial-design/resources/templates/tutorial-page-outline.md) · [对比选型](./adhd-tutorial-design/resources/templates/comparison-decision-outline.md) · [系列目录](./adhd-tutorial-design/resources/templates/module-catalog-outline.md) |
 | 只读静态检查 | [check_tutorial.py](./adhd-tutorial-design/scripts/check_tutorial.py) · [验收指南](./adhd-tutorial-design/references/06-verification-and-audit.md) |
